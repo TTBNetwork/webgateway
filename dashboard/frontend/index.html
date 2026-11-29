@@ -7,13 +7,7 @@
     <meta name="theme-color" content="#181818">
     <meta name="description" content="WebGateway control plane">
     <title>WebGateway Console</title>
-    <script>
-      try {
-        if (localStorage.getItem('wg.theme') === 'light') {
-          document.documentElement.dataset.theme = 'light'
-        }
-      } catch {}
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="app"></div>

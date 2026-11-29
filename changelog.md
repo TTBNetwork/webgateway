@@ -610,3 +610,21 @@
   Headless Chromium 在 mock API 下检查深/浅色、登录、五类弹窗、390/768/1024/1440/1920 与英文布局，
   无横向溢出与前端运行时错误（仅 mock 的 401 控制台记录）。
 - 未改后端；站点卡片暂不展示 per-site 今日指标（当前 /api/websites 不返回该数据）。
+
+### 部署到 192.168.2.8（2026-11-29 17:03Z）
+- 目标机 `webgateway`（192.168.2.8，Ubuntu 26.04，systemd）：dashboard :3000、gateway 80/443，
+  外部 PostgreSQL `192.168.2.254:7777/webgateway_local`，schema 6 未变，本次无数据库迁移。
+- 备份：`/opt/webgateway/backup/20261129T170327Z/`（dashboard/gateway/webgateway-mnt、panel.tar.gz、
+  dashboard.env、gateway.env、SHA256SUMS）；切换前的面板另保留为 `panel.old-*`。
+- 部署内容：HEAD `c6cadba` 的 release dashboard/gateway 与前端 dist；
+  dashboard `62597d51…`、gateway `5fbfded…`；面板资源 `index-DrKfRflI.js` / `index-DiuQGAbp.css`。
+- 修复：面板 CSP 为 `script-src 'self'`，`index.html` 的主题预加载内联脚本被浏览器拦截
+  （控制台 CSP 报错，浅色用户仍会闪黑）。改为同源外部脚本 `public/theme-init.js`，在 bundle 前同步执行；
+  实测阻断 bundle 后 `data-theme=light` 仍生效。
+- 重启顺序：dashboard → `/health` 2s 内 `status=ok` / schema 6（迁移幂等）→ gateway →
+  `dashboard_gateways_online=1`，配置同步 6 hosts / 1 certificate。
+- 验证：Playwright 真实登录（面板 TOTP）并遍历总览、站点、证书、DNS、日志、节点、用户、设置，
+  打开站点新增弹窗、切换深/浅色；无 JS 运行时错误（仅登录前 `/api/auth/me` 的预期 401），各页无横向溢出。
+  gateway `alist.local.atxa.top` HTTP 200、HTTP/2 200、证书 `*.local.atxa.top` 正常解密加载；
+  未知 Host 404；访问日志丢弃、配置同步失败、后端不健康计数均为 0；两端 `NRestarts=0`。
+- 回滚：停止 gateway → 用备份恢复 bin 与 panel.tar.gz → 启动 dashboard（校验 schema）→ 启动 gateway。
