@@ -93,10 +93,7 @@ onUnmounted(() => {
 <template>
   <div class="card qps-card">
     <div class="card-header">
-      <div>
-        <h3>{{ t('dashboard.qpsTitle') }}</h3>
-        <p>{{ t('dashboard.qpsSubtitle') }}</p>
-      </div>
+      <h3>{{ t('dashboard.qpsTitle') }}</h3>
       <span class="badge badge-muted">{{ latest.toFixed(2) }} QPS</span>
     </div>
     <QpsChart :points="points" />

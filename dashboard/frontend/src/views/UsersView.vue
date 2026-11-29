@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
+import AppModal from '../components/AppModal.vue'
 import EmptyState from '../components/EmptyState.vue'
 import SelectField from '../components/SelectField.vue'
-import StatusBadge from '../components/StatusBadge.vue'
 import { api, type UserSummary } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatDate } from '../format'
@@ -120,57 +120,28 @@ usePolling(load, 30_000)
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.users') }}</p>
-        <h2>{{ t('users.title') }}</h2>
-        <p class="page-subtitle">{{ t('users.subtitle') }}</p>
-      </div>
-      <div class="button-row">
-        <button class="btn" type="button" @click="openForm">
-          <AppIcon name="plus" :size="16" />
-          {{ t('users.add') }}
-        </button>
-        <span class="pill-note">{{ t('websites.autoRefresh') }}</span>
-      </div>
+    <header class="page-head">
+      <h2>{{ t('users.title') }}</h2>
+      <button class="btn primary" type="button" @click="openForm">
+        <AppIcon name="plus" :size="15" />
+        {{ t('users.add') }}
+      </button>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
     </div>
 
-    <div v-if="newSecret" class="card" style="margin-bottom: 18px">
-      <div class="form-success" style="margin-bottom: 8px">
-        {{ t('users.secretOnce', { username: newSecretUser }) }}
-      </div>
-      <code style="display: block; padding: 10px; font-size: 13px; word-break: break-all">
+    <div v-if="newSecret" class="card">
+      <div class="form-success">{{ t('users.secretOnce', { username: newSecretUser }) }}</div>
+      <code class="code" style="display: block; margin-top: 8px; word-break: break-all">
         {{ newSecret }}
       </code>
       <button class="btn small" type="button" style="margin-top: 10px" @click="newSecret = ''">
         {{ t('common.close') }}
       </button>
     </div>
-
-    <section v-if="showForm" class="card" style="display: grid; gap: 14px; margin-bottom: 18px">
-      <div style="display: grid; gap: 6px">
-        <label class="field-label">{{ t('users.username') }}</label>
-        <input v-model="username" class="input" :placeholder="t('users.usernameHint')" />
-      </div>
-      <div style="display: grid; gap: 6px">
-        <label class="field-label">{{ t('users.role') }}</label>
-        <SelectField v-model="role" :options="roleOptions" />
-      </div>
-      <div v-if="formError" class="form-error">{{ formError }}</div>
-      <div class="button-row">
-        <button class="btn" type="button" :disabled="submitting" @click="create">
-          {{ submitting ? t('users.creating') : t('users.create') }}
-        </button>
-        <button class="btn small" type="button" @click="showForm = false">
-          {{ t('certs.cancel') }}
-        </button>
-      </div>
-    </section>
 
     <div v-if="loading && items.length === 0" class="loading">{{ t('common.loading') }}…</div>
 
@@ -189,12 +160,10 @@ usePolling(load, 30_000)
             <tr v-for="user in items" :key="user.id">
               <td>
                 <div class="entity">
-                  <div class="entity-icon"><AppIcon name="users" :size="18" /></div>
+                  <span class="user-avatar">{{ user.username.slice(0, 1).toUpperCase() }}</span>
                   <div>
                     <strong>{{ user.username }}</strong>
-                    <div class="muted small-text">
-                      {{ user.id }} · {{ t('users.tokenVersion') }} {{ user.token_version }}
-                    </div>
+                    <div class="muted small-text mono">{{ user.id }}</div>
                   </div>
                 </div>
               </td>
@@ -205,25 +174,20 @@ usePolling(load, 30_000)
                   :disabled="isSelf(user)"
                   @update:model-value="(value) => updateRole(user, String(value))"
                 />
-                <StatusBadge
-                  :status="user.role === 'admin' ? 'online' : 'info'"
-                  :label="user.role"
-                />
               </td>
               <td class="muted">
                 {{ formatDate(user.last_login) }}
-                <div class="small-text">{{ formatDate(user.created_at) }}</div>
               </td>
               <td>
                 <div class="button-row">
-                  <button class="btn small" type="button" @click="resetTotp(user)">
+                  <button class="btn small text" type="button" @click="resetTotp(user)">
                     {{ t('users.resetTotp') }}
                   </button>
-                  <button class="btn small" type="button" @click="revoke(user)">
+                  <button class="btn small text" type="button" @click="revoke(user)">
                     {{ t('users.revoke') }}
                   </button>
                   <button
-                    class="btn small"
+                    class="btn small text danger"
                     type="button"
                     :disabled="isSelf(user)"
                     @click="remove(user)"
@@ -236,14 +200,30 @@ usePolling(load, 30_000)
           </tbody>
         </table>
       </div>
-      <p class="card-footnote">{{ t('users.footnote') }}</p>
     </div>
 
-    <EmptyState
-      v-else-if="!loading"
-      icon="users"
-      :title="t('users.empty')"
-      :hint="t('users.emptyHint')"
-    />
+    <EmptyState v-else-if="!loading" icon="users" :title="t('users.empty')" />
+
+    <AppModal v-if="showForm" :title="t('users.add')" @close="showForm = false">
+      <div class="form-grid">
+        <label class="field field-wide">
+          <span class="field-label">{{ t('users.username') }}</span>
+          <input v-model="username" class="input" :placeholder="t('users.usernameHint')" />
+        </label>
+        <label class="field field-wide">
+          <span class="field-label">{{ t('users.role') }}</span>
+          <SelectField v-model="role" :options="roleOptions" />
+        </label>
+      </div>
+      <div v-if="formError" class="form-error">{{ formError }}</div>
+      <template #footer>
+        <button class="btn" type="button" @click="showForm = false">
+          {{ t('certs.cancel') }}
+        </button>
+        <button class="btn primary" type="button" :disabled="submitting" @click="create">
+          {{ submitting ? t('users.creating') : t('users.create') }}
+        </button>
+      </template>
+    </AppModal>
   </div>
 </template>

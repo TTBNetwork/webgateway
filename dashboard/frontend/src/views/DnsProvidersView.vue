@@ -96,20 +96,16 @@ async function remove(item: DnsProvider): Promise<void> {
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.dns') }}</p>
-        <h2>{{ t('dns.title') }}</h2>
-        <p class="page-subtitle">{{ t('dns.subtitle') }}</p>
-      </div>
-      <button v-if="canAdmin" class="btn" type="button" @click="openCreate">
-        <AppIcon name="plus" :size="16" />
+    <header class="page-head">
+      <h2>{{ t('dns.title') }}</h2>
+      <button v-if="canAdmin" class="btn primary" type="button" @click="openCreate">
+        <AppIcon name="plus" :size="15" />
         {{ t('dns.add') }}
       </button>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
     </div>
 
@@ -130,7 +126,7 @@ async function remove(item: DnsProvider): Promise<void> {
             <tr v-for="item in items" :key="item.id">
               <td>
                 <div class="entity">
-                  <div class="entity-icon"><AppIcon name="dns" :size="18" /></div>
+                  <span class="entity-icon"><AppIcon name="dns" :size="17" /></span>
                   <div>
                     <strong>{{ item.name || item.id }}</strong>
                     <div class="muted small-text mono">{{ item.id }}</div>
@@ -139,17 +135,21 @@ async function remove(item: DnsProvider): Promise<void> {
               </td>
               <td>
                 <span class="badge badge-info">{{ item.kind }}</span>
-                <div v-if="item.from_env" class="muted small-text">{{ t('dns.fromEnv') }}</div>
               </td>
               <td>
                 <div class="chips">
-                  <span v-for="domain in item.domains" :key="domain" class="chip">{{
-                    domain
-                  }}</span>
+                  <span v-for="domain in item.domains" :key="domain" class="chip">
+                    {{ domain }}
+                  </span>
                 </div>
               </td>
               <td>
-                <button v-if="canAdmin" class="btn small" type="button" @click="remove(item)">
+                <button
+                  v-if="canAdmin"
+                  class="btn small text danger"
+                  type="button"
+                  @click="remove(item)"
+                >
                   {{ t('dns.delete') }}
                 </button>
               </td>
@@ -159,12 +159,7 @@ async function remove(item: DnsProvider): Promise<void> {
       </div>
     </div>
 
-    <EmptyState
-      v-else-if="!loading"
-      icon="dns"
-      :title="t('dns.empty')"
-      :hint="t('dns.emptyHint')"
-    />
+    <EmptyState v-else-if="!loading" icon="dns" :title="t('dns.empty')" />
 
     <AppModal v-if="showForm" :title="t('dns.add')" @close="showForm = false">
       <div class="form-grid">
@@ -188,14 +183,15 @@ async function remove(item: DnsProvider): Promise<void> {
           <span class="field-label">{{ t('dns.secretKey') }}</span>
           <input v-model="secretKey" class="input" type="password" autocomplete="new-password" />
         </label>
-        <p class="muted small-text field-wide">{{ t('dns.secretHint') }}</p>
         <div v-if="formError" class="form-error field-wide">{{ formError }}</div>
       </div>
       <template #footer>
-        <button class="btn" type="button" :disabled="submitting" @click="submit">
+        <button class="btn" type="button" @click="showForm = false">
+          {{ t('certs.cancel') }}
+        </button>
+        <button class="btn primary" type="button" :disabled="submitting" @click="submit">
           {{ submitting ? t('dns.creating') : t('dns.create') }}
         </button>
-        <button class="btn" type="button" @click="showForm = false">{{ t('certs.cancel') }}</button>
       </template>
     </AppModal>
   </div>

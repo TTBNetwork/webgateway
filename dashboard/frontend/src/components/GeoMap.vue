@@ -194,13 +194,9 @@ const option = computed<Record<string, unknown>>(() => {
 <template>
   <section class="card geo-card">
     <div class="card-header geo-header">
-      <div>
-        <h3>{{ t('dashboard.geoTitle') }}</h3>
-        <p>{{ t('dashboard.geoSubtitle') }}</p>
-      </div>
+      <h3>{{ t('dashboard.geoTitle') }}</h3>
       <div class="geo-modes">
         <span class="geo-mode is-active">2D</span>
-        <span class="geo-scope">{{ t('dashboard.geoGlobal') }}</span>
       </div>
     </div>
 

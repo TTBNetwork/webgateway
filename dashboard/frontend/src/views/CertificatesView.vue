@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
+import AppModal from '../components/AppModal.vue'
 import EmptyState from '../components/EmptyState.vue'
 import SelectField from '../components/SelectField.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -38,13 +39,6 @@ const providerOptions = computed(() =>
   })),
 )
 
-function providerLabel(item: Certificate): string {
-  const provider = providers.value.find((value) => value.id === item.dns_provider_id)
-  return provider
-    ? provider.name || provider.domains.join(', ') || provider.id
-    : (item.dns_provider_id ?? '')
-}
-
 function certificateStatus(item: Certificate): CertStatus {
   if (item.status === 'pending') return 'pending'
   if (item.status === 'expired') return 'expired'
@@ -68,7 +62,7 @@ function statusLabel(status: CertStatus): string {
 function expiryHint(expires: string | null): string {
   const days = daysUntil(expires)
   if (days === null) return '—'
-  return t('certs.daysLeft', { days })
+  return days < 0 ? t('certs.daysExpired', { days: Math.abs(days) }) : t('certs.daysLeft', { days })
 }
 
 function parseHosts(value: string): string[] {
@@ -184,111 +178,18 @@ usePolling(load, 20_000)
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.certificates') }}</p>
-        <h2>{{ t('certs.title') }}</h2>
-        <p class="page-subtitle">{{ t('certs.subtitle') }}</p>
-      </div>
-      <div class="button-row">
-        <button class="btn" type="button" @click="openForm">
-          <AppIcon name="certificates" :size="16" />
-          {{ t('certs.add') }}
-        </button>
-        <span class="pill-note">{{ t('websites.autoRefresh') }}</span>
-      </div>
+    <header class="page-head">
+      <h2>{{ t('certs.title') }}</h2>
+      <button class="btn primary" type="button" @click="openForm">
+        <AppIcon name="plus" :size="15" />
+        {{ t('certs.add') }}
+      </button>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
     </div>
-
-    <section v-if="showForm" class="card" style="display: grid; gap: 14px; margin-bottom: 18px">
-      <div class="button-row">
-        <button
-          class="segment"
-          :class="{ active: mode === 'auto' }"
-          type="button"
-          @click="mode = 'auto'"
-        >
-          {{ t('certs.auto') }}
-        </button>
-        <button
-          class="segment"
-          :class="{ active: mode === 'manual' }"
-          type="button"
-          @click="mode = 'manual'"
-        >
-          {{ t('certs.manual') }}
-        </button>
-      </div>
-      <p class="muted small-text">
-        {{ mode === 'auto' ? t('certs.autoHint') : t('certs.manualHint') }}
-      </p>
-
-      <div style="display: grid; gap: 6px">
-        <label class="field-label">{{ t('certs.name') }}</label>
-        <input v-model="name" class="input" :placeholder="t('certs.nameHint')" />
-      </div>
-
-      <div style="display: grid; gap: 6px">
-        <label class="field-label">{{ t('certs.hosts') }}</label>
-        <input v-model="hosts" class="input" :placeholder="t('certs.hostsHint')" />
-      </div>
-
-      <template v-if="mode === 'auto'">
-        <div style="display: grid; gap: 6px">
-          <label class="field-label">{{ t('certs.email') }}</label>
-          <input v-model="email" class="input" placeholder="admin@example.com" />
-        </div>
-        <div style="display: grid; gap: 6px">
-          <label class="field-label">{{ t('certs.dnsProvider') }}</label>
-          <SelectField v-model="dnsProviderId" :options="providerOptions" />
-          <small class="muted">{{ t('certs.dnsProviderHint') }}</small>
-        </div>
-        <div style="display: grid; gap: 6px">
-          <label class="field-label">{{ t('certs.zone') }}</label>
-          <input v-model="zone" class="input" :placeholder="t('certs.zoneHint')" />
-        </div>
-        <p class="muted small-text">{{ t('certs.proxyHint') }}</p>
-      </template>
-
-      <template v-else>
-        <div style="display: grid; gap: 6px">
-          <label class="field-label">{{ t('certs.fullchain') }}</label>
-          <textarea
-            v-model="fullchain"
-            class="input"
-            rows="6"
-            style="font-family: ui-monospace, monospace"
-            placeholder="-----BEGIN CERTIFICATE-----"
-          ></textarea>
-        </div>
-        <div style="display: grid; gap: 6px">
-          <label class="field-label">{{ t('certs.privateKey') }}</label>
-          <textarea
-            v-model="privateKey"
-            class="input"
-            rows="6"
-            style="font-family: ui-monospace, monospace"
-            placeholder="-----BEGIN PRIVATE KEY-----"
-          ></textarea>
-        </div>
-      </template>
-
-      <div v-if="formError" class="form-error">{{ formError }}</div>
-      <div v-if="formSuccess" class="form-success">{{ formSuccess }}</div>
-
-      <div class="button-row">
-        <button class="btn" type="button" :disabled="submitting" @click="submit">
-          {{ submitting ? t('certs.submitting') : t('certs.submit') }}
-        </button>
-        <button class="btn small" type="button" @click="showForm = false">
-          {{ t('certs.cancel') }}
-        </button>
-      </div>
-    </section>
 
     <div v-if="loading && items.length === 0" class="loading">{{ t('common.loading') }}…</div>
 
@@ -307,18 +208,13 @@ usePolling(load, 20_000)
             <tr v-for="item in items" :key="item.id">
               <td>
                 <div class="entity">
-                  <div class="entity-icon"><AppIcon name="certificates" :size="18" /></div>
+                  <span class="entity-icon"><AppIcon name="certificates" :size="17" /></span>
                   <div>
                     <strong>{{ item.name || item.id }}</strong>
                     <div class="chips">
                       <span v-for="host in item.hostnames" :key="host" class="chip">{{
                         host
                       }}</span>
-                    </div>
-                    <div class="muted small-text">
-                      {{ item.auto_renew ? t('certs.auto') : t('certs.manual') }}
-                      <span v-if="item.dns_zone"> · {{ item.dns_zone }}</span>
-                      <span v-if="providerLabel(item)"> · {{ providerLabel(item) }}</span>
                     </div>
                   </div>
                 </div>
@@ -330,14 +226,13 @@ usePolling(load, 20_000)
                   "
                   :label="statusLabel(certificateStatus(item))"
                 />
-                <div class="muted small-text">{{ expiryHint(item.expires_at) }}</div>
-                <div v-if="item.last_error" class="form-error" style="margin-top: 6px">
+                <div v-if="item.last_error" class="small-text text-danger" style="margin-top: 4px">
                   {{ item.last_error }}
                 </div>
               </td>
               <td class="muted">
                 {{ formatDate(item.expires_at) }}
-                <div class="small-text">{{ formatDate(item.created_at) }}</div>
+                <div class="small-text">{{ expiryHint(item.expires_at) }}</div>
               </td>
               <td>
                 <div class="button-row">
@@ -349,7 +244,7 @@ usePolling(load, 20_000)
                   >
                     {{ t('certs.reissue') }}
                   </button>
-                  <button class="btn small" type="button" @click="remove(item)">
+                  <button class="btn small text danger" type="button" @click="remove(item)">
                     {{ t('certs.delete') }}
                   </button>
                 </div>
@@ -358,14 +253,88 @@ usePolling(load, 20_000)
           </tbody>
         </table>
       </div>
-      <p class="card-footnote">{{ t('certs.readonly') }}</p>
     </div>
 
-    <EmptyState
-      v-else-if="!loading"
-      icon="certificates"
-      :title="t('certs.empty')"
-      :hint="t('certs.emptyHint')"
-    />
+    <EmptyState v-else-if="!loading" icon="certificates" :title="t('certs.empty')" />
+
+    <AppModal v-if="showForm" :title="t('certs.add')" wide @close="showForm = false">
+      <div class="segmented">
+        <button
+          class="segment"
+          :class="{ active: mode === 'auto' }"
+          type="button"
+          @click="mode = 'auto'"
+        >
+          {{ t('certs.auto') }}
+        </button>
+        <button
+          class="segment"
+          :class="{ active: mode === 'manual' }"
+          type="button"
+          @click="mode = 'manual'"
+        >
+          {{ t('certs.manual') }}
+        </button>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">{{ t('certs.name') }}</span>
+          <input v-model="name" class="input" :placeholder="t('certs.nameHint')" />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('certs.hosts') }}</span>
+          <input v-model="hosts" class="input" :placeholder="t('certs.hostsHint')" />
+        </label>
+
+        <template v-if="mode === 'auto'">
+          <label class="field">
+            <span class="field-label">{{ t('certs.email') }}</span>
+            <input v-model="email" class="input" placeholder="admin@example.com" />
+          </label>
+          <label class="field">
+            <span class="field-label">{{ t('certs.dnsProvider') }}</span>
+            <SelectField v-model="dnsProviderId" :options="providerOptions" />
+          </label>
+          <label class="field field-wide">
+            <span class="field-label">{{ t('certs.zone') }}</span>
+            <input v-model="zone" class="input" :placeholder="t('certs.zoneHint')" />
+          </label>
+        </template>
+
+        <template v-else>
+          <label class="field field-wide">
+            <span class="field-label">{{ t('certs.fullchain') }}</span>
+            <textarea
+              v-model="fullchain"
+              class="input code"
+              rows="6"
+              placeholder="-----BEGIN CERTIFICATE-----"
+            ></textarea>
+          </label>
+          <label class="field field-wide">
+            <span class="field-label">{{ t('certs.privateKey') }}</span>
+            <textarea
+              v-model="privateKey"
+              class="input code"
+              rows="6"
+              placeholder="-----BEGIN PRIVATE KEY-----"
+            ></textarea>
+          </label>
+        </template>
+      </div>
+
+      <div v-if="formError" class="form-error">{{ formError }}</div>
+      <div v-if="formSuccess" class="form-success">{{ formSuccess }}</div>
+
+      <template #footer>
+        <button class="btn" type="button" @click="showForm = false">
+          {{ t('certs.cancel') }}
+        </button>
+        <button class="btn primary" type="button" :disabled="submitting" @click="submit">
+          {{ submitting ? t('certs.submitting') : t('certs.submit') }}
+        </button>
+      </template>
+    </AppModal>
   </div>
 </template>

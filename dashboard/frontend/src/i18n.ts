@@ -218,7 +218,7 @@ const zh = {
 
   'certs.title': '证书',
   'certs.subtitle': 'TLS 证书与到期状态。',
-  'certs.hostnames': 'Hostnames',
+  'certs.hostnames': '域名',
   'certs.expires': '到期时间',
   'certs.created': '创建时间',
   'certs.status': '状态',
@@ -229,6 +229,7 @@ const zh = {
   'certs.expired': '已过期',
   'certs.unknown': '未知',
   'certs.daysLeft': '{days} 天后到期',
+  'certs.daysExpired': '已过期 {days} 天',
   'certs.readonly': '自动签发、手动上传与自动续期已启用；到期前 30 天会重新签发。',
   'certs.email': '联系邮箱',
   'certs.add': '添加证书',
@@ -347,7 +348,7 @@ const en: Record<MessageKey, string> = {
   'nav.settings': 'Settings',
   'nav.dns': 'DNS providers',
   'nav.groupOverview': 'Statistics',
-  'nav.groupTraffic': 'Sites',
+  'nav.groupTraffic': 'Websites',
   'nav.groupInfra': 'Nodes',
   'nav.groupSystem': 'System',
 
@@ -567,6 +568,7 @@ const en: Record<MessageKey, string> = {
   'certs.expired': 'Expired',
   'certs.unknown': 'Unknown',
   'certs.daysLeft': 'Expires in {days} days',
+  'certs.daysExpired': 'Expired {days} days ago',
   'certs.readonly':
     'Automatic issuance, manual upload and auto-renewal are enabled; certificates renew 30 days before expiry.',
   'certs.email': 'Email',

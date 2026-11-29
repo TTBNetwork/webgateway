@@ -33,17 +33,12 @@ usePolling(load, 20_000)
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.gateways') }}</p>
-        <h2>{{ t('gateways.title') }}</h2>
-        <p class="page-subtitle">{{ t('gateways.subtitle') }}</p>
-      </div>
-      <span class="pill-note">{{ t('websites.autoRefresh') }}</span>
+    <header class="page-head">
+      <h2>{{ t('gateways.title') }}</h2>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
     </div>
 
@@ -53,7 +48,7 @@ usePolling(load, 20_000)
       <article v-for="gateway in items" :key="gateway.id" class="card gateway-card">
         <div class="gateway-head">
           <div class="entity">
-            <div class="entity-icon"><AppIcon name="gateways" :size="18" /></div>
+            <span class="entity-icon"><AppIcon name="gateways" :size="17" /></span>
             <div>
               <strong>{{ gateway.name || gateway.id }}</strong>
               <div class="muted small-text">{{ location(gateway) }}</div>
@@ -82,11 +77,6 @@ usePolling(load, 20_000)
       </article>
     </div>
 
-    <EmptyState
-      v-else-if="!loading"
-      icon="gateways"
-      :title="t('gateways.empty')"
-      :hint="t('gateways.emptyHint')"
-    />
+    <EmptyState v-else-if="!loading" icon="gateways" :title="t('gateways.empty')" />
   </div>
 </template>

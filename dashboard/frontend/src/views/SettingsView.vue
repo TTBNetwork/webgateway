@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import AppIcon from '../components/AppIcon.vue'
 import { api } from '../api'
 import { errorMessage } from '../format'
 import { t } from '../i18n'
 import { prefs } from '../prefs'
-import { navigate } from '../router'
-import { clearSession, session } from '../session'
+import { session } from '../session'
 import { notifySuccess } from '../toast'
 
 const canAdmin = computed(() => ['admin', 'service'].includes(session.user?.role ?? ''))
@@ -40,11 +38,6 @@ async function saveProxy(): Promise<void> {
 
 onMounted(loadProxy)
 
-function signOut(): void {
-  clearSession()
-  navigate('/login')
-}
-
 function setTheme(theme: 'dark' | 'light'): void {
   prefs.theme = theme
 }
@@ -56,21 +49,14 @@ function setLocale(locale: 'zh' | 'en'): void {
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.settings') }}</p>
-        <h2>{{ t('settings.title') }}</h2>
-        <p class="page-subtitle">{{ t('settings.subtitle') }}</p>
-      </div>
+    <header class="page-head">
+      <h2>{{ t('settings.title') }}</h2>
     </header>
 
     <div class="settings-grid">
       <section class="card setting-card">
         <div class="card-header">
-          <div>
-            <h3>{{ t('settings.appearance') }}</h3>
-            <p>{{ t('settings.theme') }} / {{ t('settings.language') }}</p>
-          </div>
+          <h3>{{ t('settings.appearance') }}</h3>
         </div>
 
         <div class="setting-row">
@@ -120,10 +106,7 @@ function setLocale(locale: 'zh' | 'en'): void {
 
       <section class="card setting-card">
         <div class="card-header">
-          <div>
-            <h3>{{ t('settings.security') }}</h3>
-            <p>{{ t('settings.account') }} / {{ t('settings.role') }}</p>
-          </div>
+          <h3>{{ t('settings.security') }}</h3>
         </div>
 
         <dl class="kv">
@@ -136,23 +119,11 @@ function setLocale(locale: 'zh' | 'en'): void {
             <dd class="mono">{{ session.user?.role ?? '—' }}</dd>
           </div>
         </dl>
-
-        <p class="small-text muted">{{ t('settings.tokenHint') }}</p>
-
-        <div class="button-row">
-          <button class="btn danger-ghost" type="button" @click="signOut">
-            <AppIcon name="logout" :size="16" />
-            {{ t('settings.signOut') }}
-          </button>
-        </div>
       </section>
 
       <section v-if="canAdmin" class="card setting-card">
         <div class="card-header">
-          <div>
-            <h3>{{ t('settings.acmeProxy') }}</h3>
-            <p>{{ t('settings.acmeProxyHint') }}</p>
-          </div>
+          <h3>{{ t('settings.acmeProxy') }}</h3>
         </div>
 
         <div class="proxy-form">
@@ -167,35 +138,6 @@ function setLocale(locale: 'zh' | 'en'): void {
           </button>
         </div>
         <p v-if="proxyError" class="form-error">{{ proxyError }}</p>
-        <p v-else class="muted small-text">{{ t('settings.acmeProxyAdmin') }}</p>
-      </section>
-
-      <section class="card setting-card">
-        <div class="card-header">
-          <div>
-            <h3>{{ t('settings.about') }}</h3>
-            <p>{{ t('app.footer') }}</p>
-          </div>
-        </div>
-
-        <dl class="kv">
-          <div>
-            <dt>{{ t('settings.backend') }}</dt>
-            <dd class="mono">/api</dd>
-          </div>
-          <div>
-            <dt>{{ t('settings.schema') }}</dt>
-            <dd class="mono">v6</dd>
-          </div>
-          <div>
-            <dt>{{ t('settings.version') }}</dt>
-            <dd class="mono">0.1.0</dd>
-          </div>
-          <div>
-            <dt>{{ t('settings.token') }}</dt>
-            <dd>{{ session.user ? t('settings.tokenStored') : t('settings.tokenMissing') }}</dd>
-          </div>
-        </dl>
       </section>
     </div>
   </div>

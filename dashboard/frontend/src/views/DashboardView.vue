@@ -12,7 +12,6 @@ import { t } from '../i18n'
 interface Metric {
   label: string
   value: string
-  hint?: string
   tone?: 'warning' | 'danger'
 }
 
@@ -40,28 +39,18 @@ const metricGroups = computed<Metric[][]>(() => {
   if (!data) return []
   return [
     [
-      {
-        label: t('dashboard.requestCount'),
-        value: formatNumber(data.requests_today),
-        hint: t('dashboard.today'),
-      },
-      {
-        label: t('dashboard.uniqueIPs'),
-        value: formatNumber(data.unique_ips_today),
-        hint: t('dashboard.ipHint'),
-      },
+      { label: t('dashboard.requestCount'), value: formatNumber(data.requests_today) },
+      { label: t('dashboard.uniqueIPs'), value: formatNumber(data.unique_ips_today) },
     ],
     [
       {
         label: t('dashboard.backendErrors'),
         value: formatNumber(data.backend_errors_today),
-        hint: t('dashboard.backendErrorHint'),
         tone: data.backend_errors_today > 0 ? 'danger' : undefined,
       },
       {
         label: t('dashboard.backendErrorRate'),
         value: rates.value.backend.toFixed(2) + '%',
-        hint: t('dashboard.rateOfRequests'),
         tone: rates.value.backend > 0 ? 'danger' : undefined,
       },
     ],
@@ -69,13 +58,11 @@ const metricGroups = computed<Metric[][]>(() => {
       {
         label: t('dashboard.e4xxCount'),
         value: formatNumber(data.e4xx_today),
-        hint: t('dashboard.rateOfRequests'),
         tone: data.e4xx_today > 0 ? 'warning' : undefined,
       },
       {
         label: t('dashboard.e4xxRate'),
         value: rates.value.e4xx.toFixed(2) + '%',
-        hint: t('dashboard.rateOfRequests'),
         tone: rates.value.e4xx > 0 ? 'warning' : undefined,
       },
     ],
@@ -83,13 +70,11 @@ const metricGroups = computed<Metric[][]>(() => {
       {
         label: t('dashboard.e5xxCount'),
         value: formatNumber(data.e5xx_today),
-        hint: t('dashboard.rateOfRequests'),
         tone: data.e5xx_today > 0 ? 'danger' : undefined,
       },
       {
         label: t('dashboard.e5xxRate'),
         value: rates.value.e5xx.toFixed(2) + '%',
-        hint: t('dashboard.rateOfRequests'),
         tone: rates.value.e5xx > 0 ? 'danger' : undefined,
       },
     ],
@@ -137,18 +122,13 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.dashboard') }}</p>
-        <h2>{{ t('dashboard.title') }}</h2>
-        <p class="page-subtitle">{{ t('dashboard.subtitle') }}</p>
-      </div>
-      <span class="pill-note">{{ t('dashboard.autoRefresh') }}</span>
+    <header class="page-head">
+      <h2>{{ t('dashboard.title') }}</h2>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
-      <span>{{ t('common.error') }}: {{ error }}</span>
+      <AppIcon name="alert" :size="16" />
+      <span>{{ error }}</span>
     </div>
 
     <div v-if="!summary && loading" class="loading">{{ t('common.loading') }}…</div>
@@ -166,7 +146,6 @@ onMounted(() => {
               <strong class="v1-metric-value" :class="metric.tone ? 'text-' + metric.tone : ''">
                 {{ metric.value }}
               </strong>
-              <span v-if="metric.hint" class="stat-hint">{{ metric.hint }}</span>
             </div>
           </article>
         </div>
@@ -192,60 +171,16 @@ onMounted(() => {
         <div class="dashboard-stack">
           <QpsPanel />
 
-          <div class="card">
+          <section class="card traffic-card">
             <div class="card-header">
-              <div>
-                <h3>{{ t('dashboard.breakdown') }}</h3>
-                <p>{{ t('dashboard.requests') }} / {{ t('dashboard.responses') }}</p>
-              </div>
+              <h3>{{ t('dashboard.traffic24h') }}</h3>
             </div>
-            <dl class="metric-list">
-              <div>
-                <dt>{{ t('dashboard.requests') }}</dt>
-                <dd>{{ formatNumber(summary.requests_today) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('dashboard.responses') }}</dt>
-                <dd>{{ formatNumber(summary.responses_today) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('dashboard.e4xx') }}</dt>
-                <dd class="text-warning">{{ formatNumber(summary.e4xx_today) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('dashboard.e5xx') }}</dt>
-                <dd class="text-danger">{{ formatNumber(summary.e5xx_today) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('dashboard.requestSize') }}</dt>
-                <dd>{{ formatBytes(summary.requests_size_today) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('dashboard.responseSize') }}</dt>
-                <dd>{{ formatBytes(summary.response_size_today) }}</dd>
-              </div>
-            </dl>
-          </div>
+            <TrafficChart :points="summary.traffic" />
+          </section>
         </div>
-      </section>
-
-      <section class="card chart-card traffic-card">
-        <div class="card-header">
-          <div>
-            <h3>{{ t('dashboard.traffic24h') }}</h3>
-            <p>{{ t('dashboard.requests') }} · hourly</p>
-          </div>
-          <span class="badge badge-info">{{ t('dashboard.requestsHint') }}</span>
-        </div>
-        <TrafficChart :points="summary.traffic" />
       </section>
     </template>
 
-    <EmptyState
-      v-else-if="!loading && !error"
-      icon="dashboard"
-      :title="t('common.empty')"
-      :hint="t('dashboard.subtitle')"
-    />
+    <EmptyState v-else-if="!loading && !error" icon="dashboard" :title="t('common.empty')" />
   </div>
 </template>

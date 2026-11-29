@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import NavIcon from '../components/NavIcon.vue'
 import CertificatesView from '../views/CertificatesView.vue'
@@ -70,7 +70,7 @@ const views = {
   '/settings': SettingsView,
 }
 
-const menuOpen = ref(false)
+const drawerOpen = ref(false)
 const isAdmin = computed(() => ['admin', 'service'].includes(session.user?.role ?? ''))
 const groups = computed<NavGroup[]>(() =>
   menuGroups
@@ -81,21 +81,26 @@ const groups = computed<NavGroup[]>(() =>
     .filter((group) => group.items.length > 0),
 )
 const activeView = computed(() => views[route.path as keyof typeof views] ?? NotFoundView)
-const activeGroup = computed(
-  () => groups.value.find((group) => group.items.some((item) => item.path === route.path))?.key,
+const activeGroup = computed(() =>
+  groups.value.find((group) => group.items.some((item) => item.path === route.path)),
 )
+const activeItem = computed(() => activeGroup.value?.items.find((item) => item.path === route.path))
 const openMenu = ref<MessageKey | null>(null)
 
 watch(
   activeGroup,
-  (key) => {
-    if (key && groups.value.find((group) => group.key === key)?.items.length === 1) {
-      openMenu.value = null
-    } else if (key) {
-      openMenu.value = key
-    }
+  (group) => {
+    if (!group) return
+    openMenu.value = group.items.length > 1 ? group.key : null
   },
   { immediate: true },
+)
+
+watch(
+  () => route.path,
+  () => {
+    drawerOpen.value = false
+  },
 )
 
 function groupForPath(path: string): NavGroup | undefined {
@@ -114,8 +119,6 @@ function toggleGroup(key: MessageKey): void {
     return
   }
   openMenu.value = key
-  // Opening a section from outside it should also activate its first page;
-  // otherwise the user sees an open menu with no second-level item selected.
   if (!group.items.some((item) => item.path === route.path)) {
     const first = group.items[0]
     if (first) go(first.path)
@@ -123,7 +126,7 @@ function toggleGroup(key: MessageKey): void {
 }
 
 function go(path: string): void {
-  menuOpen.value = false
+  drawerOpen.value = false
   const group = groupForPath(path)
   if (group && group.items.length > 1) openMenu.value = group.key
   navigate(path)
@@ -146,19 +149,82 @@ async function logout(): Promise<void> {
   clearSession()
   navigate('/login')
 }
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') drawerOpen.value = false
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
   <div class="app-shell">
-    <aside class="sidebar" :class="{ 'is-open': menuOpen }">
-      <button class="brand" type="button" @click="go('/')">
-        <span class="brand-mark"><NavIcon name="shield" :size="20" /></span>
-        <span class="brand-text">
-          <strong>{{ t('app.name') }}</strong>
-          <small>{{ t('app.tagline') }}</small>
-        </span>
+    <header class="app-header">
+      <button
+        class="icon-btn menu-btn"
+        type="button"
+        :aria-label="t('common.actions')"
+        :aria-expanded="drawerOpen"
+        @click="drawerOpen = !drawerOpen"
+      >
+        <AppIcon name="menu" :size="19" />
       </button>
 
+      <button class="brand" type="button" :aria-label="t('app.name')" @click="go('/')">
+        <span class="brand-mark"><NavIcon name="shield" :size="18" /></span>
+        <span class="brand-name">{{ t('app.name') }}</span>
+      </button>
+
+      <span class="header-divider" aria-hidden="true"></span>
+
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <span v-if="activeGroup" class="breadcrumb-group">{{ t(activeGroup.key) }}</span>
+        <AppIcon
+          v-if="activeItem && activeGroup && activeGroup.items.length > 1"
+          name="chevron"
+          :size="12"
+        />
+        <span
+          v-if="activeItem && activeGroup && activeGroup.items.length > 1"
+          class="breadcrumb-page"
+        >
+          {{ t(activeItem.key) }}
+        </span>
+      </nav>
+
+      <div class="header-actions">
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('common.theme')"
+          :aria-label="t('common.theme')"
+          @click="toggleTheme"
+        >
+          <AppIcon :name="prefs.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
+        </button>
+        <button
+          class="lang-btn"
+          type="button"
+          :title="t('common.language')"
+          :aria-label="t('common.language')"
+          @click="toggleLocale"
+        >
+          {{ prefs.locale === 'zh' ? 'EN' : '中' }}
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('common.logout')"
+          :aria-label="t('common.logout')"
+          @click="logout"
+        >
+          <AppIcon name="logout" :size="17" />
+        </button>
+      </div>
+    </header>
+
+    <aside class="sidebar" :class="{ 'is-open': drawerOpen }">
       <nav class="nav" aria-label="Main navigation">
         <div v-for="group in groups" :key="group.key" class="nav-block">
           <button
@@ -183,7 +249,7 @@ async function logout(): Promise<void> {
             >
               <NavIcon :name="group.icon" :size="18" />
               <span>{{ t(group.key) }}</span>
-              <AppIcon class="nav-caret" name="chevron" :size="14" />
+              <AppIcon class="nav-caret" name="chevron" :size="13" />
             </button>
             <div class="nav-sub-wrap" :class="{ open: openMenu === group.key }">
               <div class="nav-sub-clip">
@@ -197,6 +263,7 @@ async function logout(): Promise<void> {
                     :aria-current="route.path === item.path ? 'page' : undefined"
                     @click="go(item.path)"
                   >
+                    <span class="nav-dot" aria-hidden="true"></span>
                     <span>{{ t(item.key) }}</span>
                   </button>
                 </div>
@@ -207,62 +274,22 @@ async function logout(): Promise<void> {
       </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-status">
-          <span class="status-dot"></span>
-          <span>{{ session.user?.username ?? 'service' }}</span>
-        </div>
-        <small>{{ session.user?.role ?? 'service' }}</small>
+        <span class="user-avatar">{{
+          (session.user?.username ?? '?').slice(0, 1).toUpperCase()
+        }}</span>
+        <span class="user-copy">
+          <strong>{{ session.user?.username ?? '—' }}</strong>
+          <small>{{ session.user?.role ?? '—' }}</small>
+        </span>
       </div>
     </aside>
 
     <div class="app-main">
-      <header class="topbar">
-        <button
-          class="icon-btn menu-btn"
-          type="button"
-          :aria-label="t('common.actions')"
-          @click="menuOpen = !menuOpen"
-        >
-          <AppIcon name="menu" :size="20" />
-        </button>
-
-        <div class="topbar-title">
-          <p class="breadcrumb">
-            <span class="breadcrumb-root">{{ t('app.name') }}</span>
-            <span class="breadcrumb-sep">/</span>
-            <strong>{{ activeGroup ? t(activeGroup) : t('app.name') }}</strong>
-          </p>
-        </div>
-
-        <div class="topbar-actions">
-          <button class="icon-btn" type="button" :title="t('common.theme')" @click="toggleTheme">
-            <AppIcon :name="prefs.theme === 'dark' ? 'sun' : 'moon'" :size="18" />
-          </button>
-          <button
-            class="lang-btn"
-            type="button"
-            :title="t('common.language')"
-            @click="toggleLocale"
-          >
-            {{ prefs.locale === 'zh' ? 'EN' : '中' }}
-          </button>
-          <button class="ghost-btn logout-btn" type="button" @click="logout">
-            <AppIcon name="logout" :size="16" />
-            <span>{{ t('common.logout') }}</span>
-          </button>
-        </div>
-      </header>
-
       <main class="content">
         <component :is="activeView" />
       </main>
-
-      <footer class="footer">
-        <span>{{ t('app.footer') }}</span>
-        <span>schema v6 · 3000/api</span>
-      </footer>
     </div>
 
-    <div v-if="menuOpen" class="sidebar-backdrop" @click="menuOpen = false"></div>
+    <div v-if="drawerOpen" class="sidebar-backdrop" @click="drawerOpen = false"></div>
   </div>
 </template>

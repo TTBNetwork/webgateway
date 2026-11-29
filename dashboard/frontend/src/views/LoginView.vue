@@ -44,39 +44,38 @@ function toggleLocale(): void {
 
 <template>
   <div class="login-page">
-    <div class="login-glow"></div>
-
-    <div class="login-topbar">
-      <span class="login-wordmark">{{ t('login.brand') }}</span>
-      <div class="login-topbar-actions">
-        <button class="icon-btn" type="button" @click="toggleTheme">
-          <AppIcon :name="prefs.theme === 'dark' ? 'sun' : 'moon'" :size="18" />
+    <header class="login-header">
+      <div class="login-brand">
+        <span class="brand-mark"><NavIcon name="shield" :size="18" /></span>
+        <span>{{ t('app.name') }}</span>
+      </div>
+      <div class="header-actions">
+        <button
+          class="icon-btn"
+          type="button"
+          :title="t('common.theme')"
+          :aria-label="t('common.theme')"
+          @click="toggleTheme"
+        >
+          <AppIcon :name="prefs.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
         </button>
-        <button class="lang-btn" type="button" @click="toggleLocale">
+        <button
+          class="lang-btn"
+          type="button"
+          :title="t('common.language')"
+          :aria-label="t('common.language')"
+          @click="toggleLocale"
+        >
           {{ prefs.locale === 'zh' ? 'EN' : '中' }}
         </button>
       </div>
-    </div>
+    </header>
 
-    <div class="login-content">
-      <section class="login-brand">
-        <span class="login-badge">{{ t('login.badge') }}</span>
-        <h1>{{ t('app.name') }}</h1>
-        <p class="login-tagline">{{ t('app.tagline') }}</p>
-        <ul class="login-points">
-          <li><AppIcon name="check" :size="15" /> HTTP/3 · gRPC · WebSocket</li>
-          <li><AppIcon name="check" :size="15" /> Sites · Certificates · Gateways</li>
-          <li><AppIcon name="check" :size="15" /> Access logs · Stats · Cache</li>
-        </ul>
-      </section>
-
+    <main class="login-main">
       <section class="login-card">
         <div class="login-card-head">
           <span class="brand-mark"><NavIcon name="shield" :size="20" /></span>
-          <div>
-            <h2>{{ t('login.title') }}</h2>
-            <p>{{ t('login.subtitle') }}</p>
-          </div>
+          <h1>{{ t('login.title') }}</h1>
         </div>
 
         <form class="login-form" @submit.prevent="submit">
@@ -106,11 +105,10 @@ function toggleLocale(): void {
           />
 
           <button class="btn primary full" type="submit" :disabled="loading">
-            <AppIcon name="arrow" :size="16" />
             {{ loading ? t('login.submitting') : t('login.submit') }}
           </button>
         </form>
       </section>
-    </div>
+    </main>
   </div>
 </template>

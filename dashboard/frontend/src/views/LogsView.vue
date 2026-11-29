@@ -70,29 +70,23 @@ watch(limit, () => {
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.logs') }}</p>
-        <h2>{{ t('logs.title') }}</h2>
-        <p class="page-subtitle">{{ t('logs.subtitle') }}</p>
-      </div>
-      <span class="pill-note">{{ t('logs.autoRefresh') }}</span>
+    <header class="page-head">
+      <h2>{{ t('logs.title') }}</h2>
     </header>
 
     <div class="toolbar">
       <label class="search-box">
-        <AppIcon name="search" :size="16" />
+        <AppIcon name="search" :size="15" />
         <input v-model="search" type="search" :placeholder="t('logs.search')" />
       </label>
       <label class="select-box">
         <span>{{ t('logs.limit') }}</span>
         <SelectField v-model="limit" :options="limitOptions" />
       </label>
-      <span class="pill-note">{{ t('logs.readonly') }}</span>
     </div>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
     </div>
 
@@ -122,7 +116,7 @@ watch(limit, () => {
               <td class="muted nowrap">{{ formatDate(item.requested_at) }}</td>
               <td>
                 <div class="log-target">
-                  <span class="method mono">{{ item.method }}</span>
+                  <span class="method">{{ item.method }}</span>
                   <div>
                     <strong>{{ item.host }}</strong>
                     <div class="muted small-text mono">{{ item.path }}</div>
@@ -142,19 +136,17 @@ watch(limit, () => {
           </tbody>
         </table>
       </div>
-      <p class="card-footnote">{{ t('logs.clickHint') }}</p>
     </div>
 
     <EmptyState
       v-else-if="!loading"
       icon="logs"
       :title="search ? t('common.empty') : t('logs.empty')"
-      :hint="search ? t('logs.search') : t('logs.emptyHint')"
     />
 
     <AppModal v-if="selected" :title="t('logs.detail')" wide @close="selected = null">
       <div class="detail-head">
-        <span class="method mono">{{ selected.method }}</span>
+        <span class="method">{{ selected.method }}</span>
         <StatusBadge :status="selected.status" />
         <span class="mono">{{ selected.host }}{{ selected.path }}</span>
       </div>
@@ -181,10 +173,6 @@ watch(limit, () => {
             {{ formatBytes(selected.request_size) }} /
             {{ selected.response_size === null ? '—' : formatBytes(selected.response_size) }}
           </dd>
-        </div>
-        <div>
-          <dt>ID</dt>
-          <dd class="mono small-text">{{ selected.id }}</dd>
         </div>
       </dl>
 

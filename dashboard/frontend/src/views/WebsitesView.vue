@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import AppModal from '../components/AppModal.vue'
+import InfoTip from '../components/InfoTip.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { api, type Website, type WebsiteInput } from '../api'
 import { usePolling } from '../composables/usePolling'
@@ -61,6 +62,27 @@ const filtered = computed(() => {
 
 function backendCount(value: unknown): number {
   return Array.isArray(value) ? value.length : 0
+}
+
+function siteTitle(item: Website): string {
+  return item.name || item.hosts[0] || item.id
+}
+
+function hostSummary(item: Website): string {
+  const [first, ...rest] = item.hosts
+  if (!first) return '—'
+  return rest.length > 0 ? first + ' +' + String(rest.length) : first
+}
+
+function portSummary(item: Website): string {
+  if (item.ports.length === 0) return '—'
+  return item.ports.map((port) => (port === 443 ? '443/HTTPS' : String(port))).join(' · ')
+}
+
+function upstream(item: Website): string {
+  const list = Array.isArray(item.backends) ? (item.backends as Array<Record<string, unknown>>) : []
+  const first = list[0]?.url
+  return typeof first === 'string' && first ? first : '—'
 }
 
 function cacheEnabled(item: Website): boolean {
@@ -299,100 +321,75 @@ usePolling(load)
 
 <template>
   <div class="page">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">{{ t('nav.websites') }}</p>
-        <h2>{{ t('websites.title') }}</h2>
-        <p class="page-subtitle">{{ t('websites.subtitle') }}</p>
-      </div>
-      <div class="button-row">
-        <span class="pill-note">{{ t('websites.autoRefresh') }}</span>
-        <button v-if="canAdmin" class="btn" type="button" @click="openCreate">
-          <AppIcon name="plus" :size="16" />
+    <header class="page-head">
+      <h2>{{ t('websites.title') }}</h2>
+      <div class="page-actions">
+        <label class="search-box">
+          <AppIcon name="search" :size="15" />
+          <input v-model="search" type="search" :placeholder="t('websites.search')" />
+        </label>
+        <button v-if="canAdmin" class="btn primary" type="button" @click="openCreate">
+          <AppIcon name="plus" :size="15" />
           {{ t('websites.add') }}
         </button>
       </div>
     </header>
 
     <div v-if="error" class="error-banner">
-      <AppIcon name="alert" :size="18" />
+      <AppIcon name="alert" :size="16" />
       <span>{{ error }}</span>
-    </div>
-
-    <div class="toolbar">
-      <label class="search-box">
-        <AppIcon name="search" :size="16" />
-        <input v-model="search" type="search" :placeholder="t('websites.search')" />
-      </label>
-      <span class="pill-note">{{ canAdmin ? t('websites.adminMode') : t('common.readonly') }}</span>
     </div>
 
     <div v-if="loading && items.length === 0" class="loading">{{ t('common.loading') }}…</div>
 
-    <div v-else-if="filtered.length" class="card table-card">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>{{ t('websites.hosts') }}</th>
-              <th>{{ t('websites.ports') }}</th>
-              <th>{{ t('websites.backends') }}</th>
-              <th>{{ t('websites.cache') }} / {{ t('websites.health') }}</th>
-              <th>{{ t('websites.updated') }}</th>
-              <th v-if="canAdmin">{{ t('common.actions') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in filtered" :key="item.id">
-              <td>
-                <div class="entity">
-                  <div class="entity-icon"><AppIcon name="websites" :size="18" /></div>
-                  <div>
-                    <strong>{{ item.name || item.id }}</strong>
-                    <div class="chips">
-                      <span v-for="host in item.hosts" :key="host" class="chip">{{ host }}</span>
-                    </div>
-                  </div>
-                </div>
-              </td>
-              <td>
-                <span v-for="port in item.ports" :key="port" class="chip mono">{{ port }}</span>
-              </td>
-              <td>
-                <span class="badge badge-info">{{ backendCount(item.backends) }}</span>
-              </td>
-              <td>
-                <div class="chips">
-                  <span v-if="cacheEnabled(item)" class="chip">{{ t('websites.cache') }}</span>
-                  <span v-if="healthEnabled(item)" class="chip">{{ t('websites.health') }}</span>
-                  <span v-if="!cacheEnabled(item) && !healthEnabled(item)" class="muted small-text"
-                    >—</span
-                  >
-                </div>
-              </td>
-              <td class="muted">{{ formatDate(item.updated_at) }}</td>
-              <td v-if="canAdmin">
-                <div class="button-row">
-                  <button class="btn small" type="button" @click="openEdit(item)">
-                    {{ t('websites.edit') }}
-                  </button>
-                  <button class="btn small" type="button" @click="remove(item)">
-                    {{ t('websites.delete') }}
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="card-footnote">{{ t('websites.readonly') }}</p>
+    <div v-else-if="filtered.length" class="site-grid">
+      <article v-for="item in filtered" :key="item.id" class="card site-card">
+        <div class="site-card-head">
+          <div class="site-title">
+            <span class="entity-icon"><AppIcon name="websites" :size="17" /></span>
+            <div>
+              <h3 :title="siteTitle(item)">{{ siteTitle(item) }}</h3>
+              <small :title="item.hosts.join(', ')">{{ hostSummary(item) }}</small>
+            </div>
+          </div>
+        </div>
+
+        <dl class="site-fields">
+          <dt>{{ t('websites.ports') }}</dt>
+          <dd :title="portSummary(item)">{{ portSummary(item) }}</dd>
+          <dt>{{ t('websites.backends') }}</dt>
+          <dd :title="upstream(item)">
+            {{ upstream(item) }}
+            <span v-if="backendCount(item.backends) > 1" class="site-count">
+              +{{ backendCount(item.backends) - 1 }}
+            </span>
+          </dd>
+        </dl>
+
+        <div class="site-features">
+          <span v-if="cacheEnabled(item)" class="chip">{{ t('websites.cache') }}</span>
+          <span v-if="healthEnabled(item)" class="chip">{{ t('websites.health') }}</span>
+          <span v-if="!cacheEnabled(item) && !healthEnabled(item)" class="chip">—</span>
+        </div>
+
+        <footer class="site-card-foot">
+          <span>{{ formatDate(item.updated_at) }}</span>
+          <div v-if="canAdmin" class="button-row">
+            <button class="btn small text" type="button" @click="openEdit(item)">
+              {{ t('websites.edit') }}
+            </button>
+            <button class="btn small text danger" type="button" @click="remove(item)">
+              {{ t('websites.delete') }}
+            </button>
+          </div>
+        </footer>
+      </article>
     </div>
 
     <EmptyState
       v-else-if="!loading"
       icon="websites"
       :title="search ? t('common.empty') : t('websites.empty')"
-      :hint="search ? t('websites.search') : t('websites.emptyHint')"
     />
 
     <AppModal
@@ -403,7 +400,6 @@ usePolling(load)
     >
       <div class="form-section">
         <h4>{{ t('websites.basics') }}</h4>
-        <p class="muted small-text">{{ t('websites.basicsHint') }}</p>
         <div class="form-grid">
           <label class="field">
             <span class="field-label">{{ t('websites.name') }}</span>
@@ -422,12 +418,12 @@ usePolling(load)
 
       <div class="form-section">
         <div class="section-head">
-          <div>
-            <h4>{{ t('websites.backends') }}</h4>
-            <p class="muted small-text">{{ t('websites.backendsHint') }}</p>
-          </div>
+          <h4 class="label-with-tip">
+            {{ t('websites.backends') }}
+            <InfoTip :text="t('websites.backendsHint')" />
+          </h4>
           <button class="btn small" type="button" @click="addBackend">
-            <AppIcon name="plus" :size="14" />
+            <AppIcon name="plus" :size="13" />
             {{ t('websites.addBackend') }}
           </button>
         </div>
@@ -451,7 +447,7 @@ usePolling(load)
               :aria-label="t('websites.delete')"
               @click="removeBackend(index)"
             >
-              <AppIcon name="close" :size="16" />
+              <AppIcon name="close" :size="15" />
             </button>
           </div>
         </div>
@@ -460,10 +456,10 @@ usePolling(load)
       <div class="form-settings">
         <div class="form-section setting-section">
           <div class="section-head">
-            <div>
-              <h4>{{ t('websites.cache') }}</h4>
-              <p class="muted small-text">{{ t('websites.cacheEnableHint') }}</p>
-            </div>
+            <h4 class="label-with-tip">
+              {{ t('websites.cache') }}
+              <InfoTip :text="t('websites.cacheTypesHint')" />
+            </h4>
             <ToggleSwitch v-model="form.cacheEnabled" :label="t('websites.cacheEnabled')" />
           </div>
           <div class="form-grid">
@@ -487,15 +483,14 @@ usePolling(load)
               />
             </label>
           </div>
-          <p class="muted small-text">{{ t('websites.cacheTypesHint') }}</p>
         </div>
 
         <div class="form-section setting-section">
           <div class="section-head">
-            <div>
-              <h4>{{ t('websites.health') }}</h4>
-              <p class="muted small-text">{{ t('websites.healthEnableHint') }}</p>
-            </div>
+            <h4 class="label-with-tip">
+              {{ t('websites.health') }}
+              <InfoTip :text="t('websites.healthEnableHint')" />
+            </h4>
             <ToggleSwitch v-model="form.healthEnabled" :label="t('websites.healthEnabled')" />
           </div>
           <div class="form-grid">
@@ -554,23 +549,20 @@ usePolling(load)
 
       <div class="form-section">
         <button class="advanced-toggle" type="button" @click="advancedOpen = !advancedOpen">
-          <AppIcon :name="advancedOpen ? 'arrow' : 'plus'" :size="14" />
+          <AppIcon :name="advancedOpen ? 'arrow' : 'plus'" :size="13" />
           {{ t('websites.advanced') }}
         </button>
-        <template v-if="advancedOpen">
-          <p class="muted small-text">{{ t('websites.advancedHint') }}</p>
-          <textarea v-model="form.extra" class="input code" rows="8"></textarea>
-        </template>
+        <textarea v-if="advancedOpen" v-model="form.extra" class="input code" rows="8"></textarea>
       </div>
 
       <div v-if="formError" class="form-error">{{ formError }}</div>
 
       <template #footer>
-        <button class="btn" type="button" :disabled="submitting" @click="submit">
-          {{ submitting ? t('websites.saving') : t('websites.save') }}
-        </button>
         <button class="btn" type="button" @click="showForm = false">
           {{ t('certs.cancel') }}
+        </button>
+        <button class="btn primary" type="button" :disabled="submitting" @click="submit">
+          {{ submitting ? t('websites.saving') : t('websites.save') }}
         </button>
       </template>
     </AppModal>
