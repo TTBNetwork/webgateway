@@ -441,6 +441,8 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
   workflow 构建并推送 `ghcr.io/ttbnetwork/webgateway`：
   `0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`。
+- 预发布 tag（例如 `v0.1.0-preview.1`）只发布精确版本、`preview` 和 `sha-<short>`，
+  不更新 `latest`、`0.1`、`0`；适合“预览测试版”，stable 发布后 `preview` 仍可继续移动。
 - **手动触发**：在 tag 上运行 `workflow_dispatch` 会发布；普通分支只构建不推送。
 - **权限**：workflow 使用 `GITHUB_TOKEN`（`packages: write`）；
   GHCR 包默认可能是私有，部署机需要 `docker login ghcr.io`，或在包设置中改为 public。

@@ -653,5 +653,7 @@
   生成 semver、major/minor、major、latest 与 sha 标签。
 - `deployment.md` 第 13 节重写：镜像发布/本地构建、compose 部署、服务端口、升级回滚备份、
   健康检查/TOTP/本地部署；`.dockerignore` 排除 `.work`。
+- 预发布 tag（如 `v0.1.0-preview.1`）只生成精确版本、`preview` 与 `sha-` 标签，
+  不移动 `latest`、`0.1`、`0`；stable tag 仍按 semver 发布。
 - 验证：YAML 解析与 `actionlint` 通过；Docker run #1（5c3c8a1）通过 Compose config、hadolint、
   镜像构建与 runtime smoke；CI 同步通过。
