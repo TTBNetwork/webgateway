@@ -628,3 +628,15 @@
   gateway `alist.local.atxa.top` HTTP 200、HTTP/2 200、证书 `*.local.atxa.top` 正常解密加载；
   未知 Host 404；访问日志丢弃、配置同步失败、后端不健康计数均为 0；两端 `NRestarts=0`。
 - 回滚：停止 gateway → 用备份恢复 bin 与 panel.tar.gz → 启动 dashboard（校验 schema）→ 启动 gateway。
+
+## 2026-11-30
+
+### 一键部署脚本 `.work/compose.sh`
+- 新增 `.work/compose.sh`：本地构建 release dashboard/gateway/webgateway-mnt 与面板，
+  校验目标机目录/单元/密钥/静态目录/磁盘，按时间戳备份后原子切换，dashboard → gateway 顺序重启并健康校验；
+  任一步失败自动恢复备份，成功后清理本地与远端临时目录。
+- 支持 `--panel-only`（默认不重启）、`--binaries-only`、`--no-build`、`--tests`、`--no-restart`、
+  `--dry-run`、`--keep`、`--status`、`--rollback [TS]`；目标/路径/服务名可用环境变量覆盖。
+- 验证：对 192.168.2.8 实测完整部署、panel-only、binaries-only、`--tests`、`--status`、
+  `--rollback`；每次均通过健康、面板资源、80/443 与 systemd 校验，临时目录已清理。
+- 文档：`deployment.md` 第 15 节。

@@ -493,3 +493,36 @@ TOTP: 123456
 
 安全说明：TOTP 是管理员登录因子，所以 mnt 故意只提供本地 socket；能读该 socket/secret 的账号等同于管理员。
 不要把 socket 放到共享目录或挂载给不可信容器。
+
+## 15. 一键部署脚本（`.work/compose.sh`）
+
+仓库内提供面向 systemd 目标机（默认 `root@192.168.2.8`）的部署脚本，把“构建 → 备份 → 切换 →
+重启 → 校验 → 失败自动回滚”串成一次命令：
+
+```bash
+.work/compose.sh                  # 构建并部署面板 + dashboard/gateway
+.work/compose.sh --panel-only     # 只发面板（默认不重启，零停机）
+.work/compose.sh --binaries-only  # 只发 dashboard/gateway 二进制
+.work/compose.sh --no-build       # 复用已有 target/release 与 frontend/dist
+.work/compose.sh --tests          # 部署前跑 Rust 测试
+.work/compose.sh --dry-run        # 只打印计划
+.work/compose.sh --status         # 查看目标机状态与最近备份
+.work/compose.sh --rollback [TS]  # 回滚到指定/最近备份
+```
+
+脚本流程：
+
+1. 检查本地工具、SSH 连通性、目标目录与 systemd 单元、两端 `SECRET_ENCRYPTION_KEY` 一致、
+   `DASHBOARD_STATIC_DIR` 与部署目录一致，以及目标磁盘余量（至少 150 MiB）。
+2. 在 `$REMOTE_ROOT/backup/<UTC timestamp>/` 备份现有面板 tar、二进制、两个 env（0600）和 SHA256SUMS。
+3. 上传到 `/tmp/webgateway-deploy-*`，校验 SHA256 后原子替换：面板先解压到 `panel.new` 再换名，
+   二进制先 `install` 为 `.new` 再 `mv`；旧面板保留为 `panel.old-*`。
+4. 按 dashboard → gateway 顺序重启（`--panel-only` 默认不重启），等待 `/health`、80/443 监听、
+   面板资源名和网关响应全部通过。
+5. 任一步失败会恢复本次备份并重启；成功后清理本地/远端临时目录，非 0 退出码表示失败。
+
+可用环境变量覆盖目标与路径：`TARGET_HOST`、`TARGET_USER`、`SSH_KEY`、`SSH_OPTS`、
+`REMOTE_ROOT`、`REMOTE_ETC`、`REMOTE_PANEL_DIR`、`REMOTE_BIN_DIR`、
+`DASHBOARD_SERVICE`、`GATEWAY_SERVICE`。
+
+注意：脚本不修改 env/数据库，也不执行 schema 迁移；备份目录不会自动清理。
