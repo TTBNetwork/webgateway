@@ -1,0 +1,154 @@
+# Production deployment example for the published WebGateway image.
+#
+#   cp docker.env.example .env
+#   $EDITOR .env
+#   docker compose -f docker-compose.example.yml pull
+#   docker compose -f docker-compose.example.yml up -d
+#
+# The dashboard speaks plain HTTP and is published on 127.0.0.1:3000 by
+# default; put a TLS reverse proxy (nginx/Caddy) in front of it. The gateway
+# publishes 80/443 directly. HTTP/3 also needs UDP 443: set
+# GATEWAY_HTTP3_PORTS=443 and uncomment the udp port mapping below.
+#
+# This file intentionally uses the published image. For a local build use
+# docker-compose.yml, or:
+#   docker build -t webgateway:local .
+#   WEBGATEWAY_IMAGE=webgateway:local docker compose -f docker-compose.example.yml up -d
+
+name: webgateway
+
+x-service-defaults: &service-defaults
+  init: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  # The named volume starts root-owned; this one-shot container hands
+  # /run/webgateway to the unprivileged runtime user (10001).
+  mnt-init:
+    image: ${WEBGATEWAY_IMAGE:-ghcr.io/ttbnetwork/webgateway:latest}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - install -d -o 10001 -g 10001 -m 0750 /run/webgateway && chown -R 10001:10001 /run/webgateway && chmod 0750 /run/webgateway
+    volumes:
+      - mnt-run:/run/webgateway
+    read_only: true
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+
+  dashboard:
+    image: ${WEBGATEWAY_IMAGE:-ghcr.io/ttbnetwork/webgateway:latest}
+    <<: *service-defaults
+    command: ["dashboard"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?set SECRET_ENCRYPTION_KEY in .env}
+      DASHBOARD_API_PORT: "3000"
+      DASHBOARD_STATIC_DIR: /app/panel
+      DASHBOARD_API_TOKENS: ${DASHBOARD_API_TOKENS:-}
+      DASHBOARD_ADMIN_TOTP_SECRET: ${DASHBOARD_ADMIN_TOTP_SECRET:-}
+      DASHBOARD_TOKEN_EXPIRES: ${DASHBOARD_TOKEN_EXPIRES:-604800}
+      DASHBOARD_METRICS_PORT: ${DASHBOARD_METRICS_PORT:-9103}
+      DASHBOARD_METRICS_BIND: ${DASHBOARD_METRICS_BIND:-0.0.0.0}
+      GEOIP_MMDB: ${GEOIP_MMDB:-/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb}
+      MNT_SOCKET: /run/webgateway/mnt.sock
+      RUST_LOG: ${DASHBOARD_LOG:-dashboard=info,shared=info}
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-3000}:3000"
+      - "${METRICS_BIND:-127.0.0.1}:${DASHBOARD_METRICS_HOST_PORT:-9103}:9103"
+    volumes:
+      - mnt-run:/run/webgateway
+      - ${GEOIP_DIR:-./data/geoip}:/opt/webgateway/assets/ipdb:ro
+    depends_on:
+      mnt-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 45s
+
+  gateway:
+    image: ${WEBGATEWAY_IMAGE:-ghcr.io/ttbnetwork/webgateway:latest}
+    <<: *service-defaults
+    command: ["gateway"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?set SECRET_ENCRYPTION_KEY in .env}
+      GATEWAY_PORTS: ${GATEWAY_PORTS:-80,443}
+      GATEWAY_HTTP3_PORTS: ${GATEWAY_HTTP3_PORTS:-}
+      GATEWAY_HTTP3_MAX_CONCURRENT_STREAMS: ${GATEWAY_HTTP3_MAX_CONCURRENT_STREAMS:-100}
+      GATEWAY_NODE_NAME: ${GATEWAY_NODE_NAME:-docker}
+      GATEWAY_NODE_COUNTRY: ${GATEWAY_NODE_COUNTRY:-CN}
+      GATEWAY_NODE_CITY: ${GATEWAY_NODE_CITY:-Local}
+      GATEWAY_NODE_ADDRESS: ${GATEWAY_NODE_ADDRESS:-}
+      GATEWAY_CACHE_MAX_SIZE: ${GATEWAY_CACHE_MAX_SIZE:-16777216}
+      GATEWAY_MAX_CONNECTIONS: ${GATEWAY_MAX_CONNECTIONS:-4096}
+      GATEWAY_MAX_HEADER_BYTES: ${GATEWAY_MAX_HEADER_BYTES:-32768}
+      GATEWAY_MAX_REQUEST_BODY: ${GATEWAY_MAX_REQUEST_BODY:-67108864}
+      GATEWAY_MAX_RESPONSE_BODY: ${GATEWAY_MAX_RESPONSE_BODY:-67108864}
+      GATEWAY_CONNECT_PORTS: ${GATEWAY_CONNECT_PORTS:-443,80}
+      GATEWAY_RATE_LIMIT_RPS: ${GATEWAY_RATE_LIMIT_RPS:-0}
+      GATEWAY_RATE_LIMIT_MAX_TRACKED: ${GATEWAY_RATE_LIMIT_MAX_TRACKED:-100000}
+      GATEWAY_METRICS_PORT: ${GATEWAY_METRICS_PORT:-9102}
+      GATEWAY_METRICS_BIND: ${GATEWAY_METRICS_BIND:-0.0.0.0}
+      RUST_LOG: ${GATEWAY_LOG:-gateway=info,shared=info}
+    ports:
+      - "${GATEWAY_HTTP_BIND:-0.0.0.0}:${GATEWAY_HTTP_PORT:-80}:80"
+      - "${GATEWAY_HTTPS_BIND:-0.0.0.0}:${GATEWAY_HTTPS_PORT:-443}:443"
+      # - "${GATEWAY_HTTPS_BIND:-0.0.0.0}:${GATEWAY_HTTPS_PORT:-443}:443/udp"  # HTTP/3
+      - "${METRICS_BIND:-127.0.0.1}:${GATEWAY_METRICS_HOST_PORT:-9102}:9102"
+    sysctls:
+      # Allows the unprivileged container user to bind 80/443 in its netns.
+      net.ipv4.ip_unprivileged_port_start: 0
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -ks -o /dev/null --max-time 2 https://127.0.0.1:443/ || curl -s -o /dev/null --max-time 2 http://127.0.0.1:80/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+
+  # Admin TOTP helper. The socket is local to this compose project.
+  #   docker compose -f docker-compose.example.yml --profile tools run --rm mnt admin-totp
+  #   docker compose -f docker-compose.example.yml --profile tools run --rm mnt --secret admin-totp
+  mnt:
+    image: ${WEBGATEWAY_IMAGE:-ghcr.io/ttbnetwork/webgateway:latest}
+    <<: *service-defaults
+    profiles: ["tools"]
+    restart: "no"
+    user: "10001:10001"
+    entrypoint: ["/app/bin/webgateway-mnt"]
+    command: ["admin-totp"]
+    environment:
+      MNT_SOCKET: /run/webgateway/mnt.sock
+    volumes:
+      - mnt-run:/run/webgateway
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    read_only: true
+
+volumes:
+  mnt-run:

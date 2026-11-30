@@ -2,6 +2,7 @@
 .github
 .agents
 .tools
+.work
 .secrets
 .env
 target

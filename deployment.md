@@ -419,46 +419,139 @@ groups:
 feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接入（集中告警、CI DB E2E）。
 ## 13. Docker / Docker Compose 部署
 
-仓库根目录提供多阶段 `Dockerfile`、`docker-compose.yml`、`docker/entrypoint.sh` 和
-`docker.env.example`。镜像内包含 dashboard、gateway、`webgateway-mnt` 以及已构建的面板静态文件；
-运行时基于 Debian bookworm-slim，非 root 用户 UID/GID 为 10001。
+仓库提供以下 Docker 相关文件：
 
-### 13.1 快速开始
+- `Dockerfile`：多阶段构建（前端面板 → Rust release → Debian bookworm-slim），
+  镜像内含 dashboard、gateway、webgateway-mnt 与面板，运行时使用非 root UID/GID 10001。
+- `docker-compose.example.yml`：面向 GHCR 发布镜像的生产部署示例，包含健康检查、
+  只读根文件系统、mnt socket 卷、指标与 HTTP/3 端口说明。
+- `docker.env.example`：`.env` 模板（数据库、密钥、端口、节点身份、指标）。
+- `.github/workflows/docker.yml`：push/PR 构建校验，`v*` 标签发布 GHCR。
+
+### 13.1 镜像发布流程
+
+- **CI 校验**：任意 push/PR 会构建 amd64 镜像但不推送，并执行
+  `docker compose config`、hadolint 与运行时布局 smoke test。
+- **正式发布**：在通过 CI 的 commit 上打 tag：
+
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+
+  workflow 构建并推送 `ghcr.io/ttbnetwork/webgateway`：
+  `0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`。
+- **手动触发**：在 tag 上运行 `workflow_dispatch` 会发布；普通分支只构建不推送。
+- **权限**：workflow 使用 `GITHUB_TOKEN`（`packages: write`）；
+  GHCR 包默认可能是私有，部署机需要 `docker login ghcr.io`，或在包设置中改为 public。
+- **本地构建**：
+
+  ```bash
+  docker build -t webgateway:local .
+  # 或带发布元数据
+  docker build -t webgateway:0.1.0 \
+    --build-arg WEBGATEWAY_VERSION=0.1.0 \
+    --build-arg VCS_REF="$(git rev-parse HEAD)" .
+  ```
+
+- 当前 workflow 只构建 `linux/amd64`；需要 arm64 时在 `docker.yml` 的
+  `platforms` 增加 `linux/arm64` 并启用 QEMU（构建时间会明显增加）。
+
+### 13.2 使用 docker-compose.example.yml 部署
 
 ```bash
 cp docker.env.example .env
-# 编辑 .env：至少填写 DATABASE_URL、SECRET_ENCRYPTION_KEY（openssl rand -hex 32）
-docker compose up -d --build
-docker compose ps
+$EDITOR .env
+# 至少设置 DATABASE_URL、SECRET_ENCRYPTION_KEY；生产固定 WEBGATEWAY_IMAGE 版本
+docker compose -f docker-compose.example.yml pull
+docker compose -f docker-compose.example.yml up -d
+docker compose -f docker-compose.example.yml ps
 curl -fsS http://127.0.0.1:3000/health
 ```
 
-面板监听 `3000`（映射到宿主 3000），网关默认监听容器内 `80` 和 `443`（映射到宿主 80/443；compose 通过
-`net.ipv4.ip_unprivileged_port_start=0` 允许非 root 用户绑定）。
-`SECRET_ENCRYPTION_KEY` 在 compose 中为必填；dashboard 与所有 gateway 必须使用同一个值。
-数据库使用外部 PostgreSQL（compose 不内置 Postgres）；gateway 启动前 dashboard 必须完成迁移。
+默认行为：
 
-### 13.2 Compose 服务
+- dashboard 只发布到 `127.0.0.1:3000`，必须由 nginx/Caddy 等 TLS 反代提供面板
+  （`/api` 与面板同源，见第 5 节）。
+- gateway 直接发布宿主 `80`/`443`，非 root 用户通过
+  `net.ipv4.ip_unprivileged_port_start=0` 绑定。
+- 数据库使用外部 PostgreSQL；compose 不内置 Postgres。dashboard 完成迁移后
+  gateway 才启动（`depends_on: service_healthy`）。
+- dashboard 与 gateway 必须使用同一个 `SECRET_ENCRYPTION_KEY`；示例共用 `.env`。
+- `mnt-init` 一次性修正 `/run/webgateway` 卷权限，dashboard 与 mnt 共享
+  `webgateway-mnt` socket。
+- 需要 HTTP/3 时设置 `GATEWAY_HTTP3_PORTS=443`，并取消 compose 中 UDP 443
+  映射的注释、在防火墙放行 UDP 443。
+- `GEOIP_DIR` 默认 `./data/geoip`；把 GeoLite2-City.mmdb 放进去即可。
+
+### 13.3 服务与端口
 
 | 服务 | 作用 | 说明 |
 |---|---|---|
-| `mnt-init` | 修正共享卷权限 | 以 root 运行一次，把 `/run/webgateway` chown 给 UID 10001 |
-| `dashboard` | 主控 + 面板 | `3000`，健康检查 `/health`；首次启动迁移 schema |
-| `gateway` | 边缘节点 | 默认 `80`/`443`，依赖 dashboard 健康 |
-| `mnt` | 本地运维 CLI | profile `tools`，默认不启动，按需 `run --rm` |
+| `mnt-init` | 修正共享卷权限 | 以 root 运行一次，把 `/run/webgateway` 交给 UID 10001 |
+| `dashboard` | 主控 + 面板 | 容器 `3000`；宿主默认 `127.0.0.1:3000`；首次启动迁移 schema |
+| `gateway` | 边缘节点 | 容器/宿主 `80`、`443`；依赖 dashboard 健康 |
+| `mnt` | 本地运维 CLI | profile `tools`，按需 `run --rm` |
 
-镜像通过 `docker compose build` 构建；dashboard/gateway/mnt 共用同一个镜像，仅 command 不同。
-生产部署时保持宿主 80/443；如需在前面放 TLS 反向代理/负载均衡，可调整 `GATEWAY_PORTS` 与
-映射端口。HTTP/3 需要额外设置 `GATEWAY_HTTP3_PORTS`（例如 443）并放行 UDP 443。
+指标默认在容器内回环 `127.0.0.1:9102`/`9103`，示例把宿主端口映射到
+`127.0.0.1`；跨机抓取请用 SSH 隧道或内网代理，不要把指标暴露到公网。
+同一台宿主跑多个 gateway 时，为每个容器设置不同的 `GATEWAY_NODE_NAME`，并确认
+machine id 不冲突（必要时拆到不同宿主）。
 
-### 13.3 本地取 TOTP
+### 13.4 升级、回滚与备份
+
+升级前备份数据库：
 
 ```bash
-# 当前 6 位验证码
-docker compose --profile tools run --rm mnt admin-totp
-# 首次绑定用：secret + otpauth URI
-docker compose --profile tools run --rm mnt --secret admin-totp
+pg_dump -Fc --no-owner --dbname="$DATABASE_URL" \
+  -f webgateway-$(date -u +%Y%m%dT%H%M%SZ).dump
 ```
+
+```bash
+# 修改 .env 中的 WEBGATEWAY_IMAGE 为新版本 tag，然后按 dashboard → gateway 顺序：
+docker compose -f docker-compose.example.yml pull
+docker compose -f docker-compose.example.yml up -d dashboard
+docker compose -f docker-compose.example.yml up -d gateway
+docker compose -f docker-compose.example.yml ps
+```
+
+回滚把 `WEBGATEWAY_IMAGE` 改回上一个 tag，重复以上步骤；数据库迁移不可回退，
+回滚代码前确认 schema 兼容，必要时从备份恢复数据库。旧镜像不会被自动删除，
+可用 `docker image prune` 清理。
+
+### 13.5 健康检查、日志与 TOTP
+
+- dashboard：`curl -fsS http://127.0.0.1:3000/health`；compose healthcheck 使用同一 URL。
+- gateway：compose 先尝试 `https://127.0.0.1:443/`，失败再试
+  `http://127.0.0.1:80/`；未匹配站点时返回 404，curl 仍视为存活。
+- 日志：`docker compose -f docker-compose.example.yml logs -f dashboard gateway`；
+  json-file 默认轮转到 10 MiB × 3。
+- TOTP：
+
+  ```bash
+  docker compose -f docker-compose.example.yml --profile tools run --rm mnt admin-totp
+  docker compose -f docker-compose.example.yml --profile tools run --rm mnt --secret admin-totp
+  ```
+
+### 13.6 本地构建部署
+
+开发/内网可直接用仓库根目录的 `docker-compose.yml`（本地 `webgateway:local` 镜像）：
+
+```bash
+cp docker.env.example .env
+docker compose up -d --build
+```
+
+也可以让生产示例使用本地镜像：
+
+```bash
+docker build -t webgateway:local .
+WEBGATEWAY_IMAGE=webgateway:local \
+  docker compose -f docker-compose.example.yml up -d
+```
+
+本地 compose 会把面板 `3000` 发布到宿主所有地址；生产请使用
+`docker-compose.example.yml` 的 `127.0.0.1` 绑定和 TLS 反代。
 
 ## 14. mnt 本地运维 CLI
 
@@ -486,7 +579,7 @@ TOTP: 123456
 ```
 
 宿主机 systemd 部署时，把 release 的 `webgateway-mnt` 安装到 `/usr/local/bin/`（可再建 `mnt` 软链），
-并以 root 运行；socket 默认路径与 dashboard 一致。Docker 部署直接使用第 13.3 节的 compose 命令。
+并以 root 运行；socket 默认路径与 dashboard 一致。Docker 部署直接使用第 13.5 节的 compose 命令。
 
 证书申请代理：面板“设置 → 证书申请代理”保存一个可选的 HTTP(S) 代理 URL（加密存储），
 仅用于 ACME CA 请求；Tencent DNSPod API 仍直连。留空即直连。代理 URL 变更后下一次签发生效。
