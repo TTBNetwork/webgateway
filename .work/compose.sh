@@ -790,8 +790,12 @@ main() {
   upload_artifacts
   write_remote_script
   if ! run_remote_installer deploy; then
-    warn "deployment failed; the remote installer attempted an automatic rollback"
-    warn "backup on target: $REMOTE_ROOT/backup/$TS"
+    warn "deployment failed (post-swap failures are rolled back automatically)"
+    if ssh_run "test -d $(printf %q "$REMOTE_ROOT/backup/$TS")" 2>/dev/null; then
+      warn "backup on target: $REMOTE_ROOT/backup/$TS"
+    else
+      warn "no backup was created; the target was not modified"
+    fi
     exit 1
   fi
   log "deployed $TS to $TARGET"
