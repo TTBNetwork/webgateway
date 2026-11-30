@@ -653,4 +653,5 @@
   生成 semver、major/minor、major、latest 与 sha 标签。
 - `deployment.md` 第 13 节重写：镜像发布/本地构建、compose 部署、服务端口、升级回滚备份、
   健康检查/TOTP/本地部署；`.dockerignore` 排除 `.work`。
-- 验证：YAML 解析与 `actionlint` 通过；Docker 构建、Compose 配置、hadolint 与 smoke 由 CI workflow 执行。
+- 验证：YAML 解析与 `actionlint` 通过；Docker run #1（5c3c8a1）通过 Compose config、hadolint、
+  镜像构建与 runtime smoke；CI 同步通过。
