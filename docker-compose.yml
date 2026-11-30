@@ -1,3 +1,6 @@
+# Local build compose. Generate the runtime-only image input first:
+#   ./scripts/package-docker.sh
+#   docker compose up -d --build
 name: webgateway
 
 services:

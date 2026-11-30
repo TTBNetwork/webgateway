@@ -1,62 +1,14 @@
 # syntax=docker/dockerfile:1.7
 
-# Reproducible multi-stage image:
-#   frontend -> panel static files
-#   builder  -> dashboard / gateway / webgateway-mnt
-#   runtime  -> Debian slim, non-root UID/GID 10001
+# Runtime-only image. The release artifacts are built OUTSIDE Docker by
+# scripts/package-docker.sh and compressed into release/webgateway-linux-amd64.tar.gz
+# (the same build-on-the-runner pattern as v1). This Dockerfile never runs
+# cargo, pnpm or node.
 #
-# Build locally:
+# Build:
+#   ./scripts/package-docker.sh
 #   docker build -t webgateway:local .
-# Build with release metadata:
-#   docker build -t webgateway:0.1.0 --build-arg WEBGATEWAY_VERSION=0.1.0 \
-#     --build-arg VCS_REF="$(git rev-parse HEAD)" .
-
-ARG NODE_VERSION=24
-ARG RUST_VERSION=1.100
-ARG PNPM_VERSION=12.14.0
-ARG DEBIAN_RELEASE=bookworm
-
-FROM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS frontend
-ARG PNPM_VERSION
-WORKDIR /src
-
-# The lockfile is the source of truth; pnpm must match the version that
-# generated dashboard/frontend/pnpm-lock.yaml.
-RUN npm install --global "pnpm@${PNPM_VERSION}" \
- && pnpm --version
-
-COPY dashboard/frontend/package.json \
-     dashboard/frontend/pnpm-lock.yaml \
-     dashboard/frontend/pnpm-workspace.yaml \
-     ./
-RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
-    pnpm install --frozen-lockfile --store-dir=/pnpm-store
-
-COPY dashboard/frontend/ ./
-RUN pnpm run build
-
-FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS builder
-WORKDIR /src
-
-ENV CARGO_PROFILE_RELEASE_STRIP=symbols \
-    CARGO_NET_RETRY=5 \
-    CARGO_TERM_COLOR=always
-
-COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
-COPY dashboard/backend ./dashboard/backend
-COPY gateway ./gateway
-COPY mnt ./mnt
-COPY vendor ./vendor
-
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target,target=/src/target \
-    cargo build --release --locked -p dashboard -p gateway -p webgateway-mnt \
- && mkdir -p /out \
- && cp target/release/dashboard target/release/gateway target/release/webgateway-mnt /out/
-
-FROM debian:${DEBIAN_RELEASE}-slim AS runtime
+FROM debian:bookworm-slim AS runtime
 
 ARG WEBGATEWAY_VERSION=dev
 ARG VCS_REF=unknown
@@ -78,14 +30,13 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY --from=builder /out/dashboard /app/bin/dashboard
-COPY --from=builder /out/gateway /app/bin/gateway
-COPY --from=builder /out/webgateway-mnt /app/bin/webgateway-mnt
-COPY --from=frontend /src/dist /app/panel
-COPY docker/entrypoint.sh /usr/local/bin/webgateway-entrypoint
+# The archive contains VERSION, entrypoint.sh, bin/{dashboard,gateway,webgateway-mnt}
+# and panel/; ADD extracts it into /app. DL3020 is suppressed because extraction
+# is exactly what we want here (the archive is built outside Docker).
+# hadolint ignore=DL3020
+ADD release/webgateway-linux-amd64.tar.gz /app/
 
-RUN chmod 0755 /app/bin/dashboard /app/bin/gateway /app/bin/webgateway-mnt \
-              /usr/local/bin/webgateway-entrypoint \
+RUN chmod 0755 /app/bin/dashboard /app/bin/gateway /app/bin/webgateway-mnt /app/entrypoint.sh \
  && mkdir -p /run/webgateway \
  && chown 10001:10001 /run/webgateway
 
@@ -97,5 +48,5 @@ USER 10001:10001
 EXPOSE 3000 80 443
 STOPSIGNAL SIGTERM
 
-ENTRYPOINT ["/usr/local/bin/webgateway-entrypoint"]
+ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["dashboard"]

@@ -421,8 +421,11 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
 仓库提供以下 Docker 相关文件：
 
-- `Dockerfile`：多阶段构建（前端面板 → Rust release → Debian bookworm-slim），
-  镜像内含 dashboard、gateway、webgateway-mnt 与面板，运行时使用非 root UID/GID 10001。
+- `Dockerfile`：运行时镜像；不在 Docker 内编译。release 二进制与面板由
+  `scripts/package-docker.sh` 在宿主/CI 构建并压缩为 `release/webgateway-linux-amd64.tar.gz`，
+  Dockerfile 仅 `ADD` 该归档；镜像内含 dashboard、gateway、webgateway-mnt 与面板，
+  运行时使用非 root UID/GID 10001。
+- `scripts/package-docker.sh`：构建并压缩发布产物（`--no-build` 复用现有 `target/release` 与 `dist`）。
 - `docker-compose.example.yml`：面向 GHCR 发布镜像的生产部署示例，包含健康检查、
   只读根文件系统、mnt socket 卷、指标与 HTTP/3 端口说明。
 - `docker.env.example`：`.env` 模板（数据库、密钥、端口、节点身份、指标）。
@@ -430,8 +433,8 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
 ### 13.1 镜像发布流程
 
-- **CI 校验**：任意 push/PR 会构建 amd64 镜像但不推送，并执行
-  `docker compose config`、hadolint 与运行时布局 smoke test。
+- **CI 校验**：任意 push/PR 先在 runner 上构建 Rust/面板产物并压缩，再由运行时 Dockerfile
+  打包 amd64 镜像（不推送），并执行 `docker compose config`、hadolint 与运行时布局 smoke test。
 - **正式发布**：在通过 CI 的 commit 上打 tag：
 
   ```bash
@@ -441,7 +444,7 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
   workflow 构建并推送 `ghcr.io/ttbnetwork/webgateway`：
   `0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`。
-- 预发布 tag（例如 `v0.1.0-preview.1`）只发布精确版本、`preview` 和 `sha-<short>`，
+- 预发布 tag（例如 `v0.1.0-preview.2`）只发布精确版本、`preview` 和 `sha-<short>`，
   不更新 `latest`、`0.1`、`0`；适合“预览测试版”，stable 发布后 `preview` 仍可继续移动。
 - **手动触发**：在 tag 上运行 `workflow_dispatch` 会发布；普通分支只构建不推送。
 - **权限**：workflow 使用 `GITHUB_TOKEN`（`packages: write`）；
@@ -449,12 +452,18 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 - **本地构建**：
 
   ```bash
+  ./scripts/package-docker.sh
   docker build -t webgateway:local .
+
   # 或带发布元数据
+  ./scripts/package-docker.sh --version 0.1.0
   docker build -t webgateway:0.1.0 \
     --build-arg WEBGATEWAY_VERSION=0.1.0 \
     --build-arg VCS_REF="$(git rev-parse HEAD)" .
   ```
+
+- Dockerfile 不包含 Rust/Node 构建阶段；缺少 `release/webgateway-linux-amd64.tar.gz` 时
+  `docker build` 会直接失败。
 
 - 当前 workflow 只构建 `linux/amd64`；需要 arm64 时在 `docker.yml` 的
   `platforms` 增加 `linux/arm64` 并启用 QEMU（构建时间会明显增加）。
@@ -541,12 +550,14 @@ docker compose -f docker-compose.example.yml ps
 
 ```bash
 cp docker.env.example .env
+./scripts/package-docker.sh
 docker compose up -d --build
 ```
 
 也可以让生产示例使用本地镜像：
 
 ```bash
+./scripts/package-docker.sh
 docker build -t webgateway:local .
 WEBGATEWAY_IMAGE=webgateway:local \
   docker compose -f docker-compose.example.yml up -d

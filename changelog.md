@@ -642,15 +642,18 @@
 - 文档：`deployment.md` 第 15 节。
 
 ### Docker 发布流程与生产 Compose 示例
-- `Dockerfile` 重写为发布用多阶段镜像：前端/ Rust 构建缓存挂载、OCI 版本/修订标签、
-  `CARGO_PROFILE_RELEASE_STRIP`、运行时非 root UID/GID 10001、只读 `/app`（仅 `/run/webgateway` 可写）、
-  `curl` 健康检查依赖与 `STOPSIGNAL`。
+- `Dockerfile` 改为运行时镜像，**不在 Docker 内编译**：遵循 v1 的“runner 构建 + ADD 产物”模式，
+  `scripts/package-docker.sh` 在宿主/CI 构建 release 二进制与面板并压缩为
+  `release/webgateway-linux-amd64.tar.gz`，Dockerfile 仅 `ADD` 该归档；保留 OCI 版本/修订标签、
+  非 root UID/GID 10001、只读 `/app`、`curl` 健康检查依赖与 `STOPSIGNAL`。
+- 新增 `scripts/package-docker.sh`：构建/压缩发布产物，支持 `--no-build` 复用 `target/release` 与
+  `dist`，生成确定性 tar.gz 与 sha256。
 - 新增 `docker-compose.example.yml`：面向 GHCR 镜像的生产示例，包含 dashboard/gateway/mnt-init/mnt、
   健康检查、`read_only`、`cap_drop: ALL`、mnt socket 卷、指标端口与 HTTP/3 UDP 说明。
 - 扩充 `docker.env.example`：镜像 tag、面板/网关端口、节点身份、连接/缓存/请求体限制、指标与 GeoIP。
-- 新增 `.github/workflows/docker.yml`：push/PR 构建 amd64 镜像（不推送），执行
-  `docker compose config`、hadolint、镜像运行时布局 smoke test；`v*` 标签构建并推送到 GHCR，
-  生成 semver、major/minor、major、latest 与 sha 标签。
+- 新增 `.github/workflows/docker.yml`：`package` job 在 runner 上构建并压缩产物，
+  `image` job 仅用运行时 Dockerfile 打包；push/PR 构建 smoke（不推送），
+  `v*` 标签推送到 GHCR，生成 semver、major/minor、major、latest 与 sha 标签。
 - `deployment.md` 第 13 节重写：镜像发布/本地构建、compose 部署、服务端口、升级回滚备份、
   健康检查/TOTP/本地部署；`.dockerignore` 排除 `.work`。
 - 预发布 tag（如 `v0.1.0-preview.1`）只生成精确版本、`preview` 与 `sha-` 标签，
