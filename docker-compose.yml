@@ -4,6 +4,31 @@
 name: webgateway
 
 services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-webgateway-postgres:18}
+    build:
+      context: .
+      dockerfile: postgresql-dockerfile
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webgateway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-webgateway}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 60s
+    security_opt:
+      - no-new-privileges:true
+
   mnt-init:
     image: webgateway:local
     build:
@@ -39,6 +64,8 @@ services:
       - mnt-run:/run/webgateway
       - ./data/geoip:/opt/webgateway/assets/ipdb:ro
     depends_on:
+      postgres:
+        condition: service_healthy
       mnt-init:
         condition: service_completed_successfully
     healthcheck:
@@ -94,3 +121,4 @@ services:
 
 volumes:
   mnt-run:
+  pgdata:

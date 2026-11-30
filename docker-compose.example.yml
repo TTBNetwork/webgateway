@@ -10,6 +10,11 @@
 # publishes 80/443 directly. HTTP/3 also needs UDP 443: set
 # GATEWAY_HTTP3_PORTS=443 and uncomment the udp port mapping below.
 #
+# A PostgreSQL 18 service is included and built from postgresql-dockerfile
+# (uint128/btree_gin). Set POSTGRES_* and DATABASE_URL in .env. To use an
+# external database, change DATABASE_URL and remove/disable the postgres
+# service and the dashboard's postgres dependency.
+#
 # This file intentionally uses the published image. For a local build use
 # docker-compose.yml, or:
 #   docker build -t webgateway:local .
@@ -31,6 +36,39 @@ x-service-defaults: &service-defaults
       max-file: "3"
 
 services:
+  # PostgreSQL 18 + uint128/btree_gin. The repository's postgresql-dockerfile
+  # installs the Pigsty extension packages; the dashboard creates the
+  # extensions during its first migration.
+  postgres:
+    image: ${POSTGRES_IMAGE:-webgateway-postgres:18}
+    build:
+      context: .
+      dockerfile: postgresql-dockerfile
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webgateway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-webgateway}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   # The named volume starts root-owned; this one-shot container hands
   # /run/webgateway to the unprivileged runtime user (10001).
   mnt-init:
@@ -73,6 +111,8 @@ services:
       - mnt-run:/run/webgateway
       - ${GEOIP_DIR:-./data/geoip}:/opt/webgateway/assets/ipdb:ro
     depends_on:
+      postgres:
+        condition: service_healthy
       mnt-init:
         condition: service_completed_successfully
     healthcheck:
@@ -152,3 +192,4 @@ services:
 
 volumes:
   mnt-run:
+  pgdata:

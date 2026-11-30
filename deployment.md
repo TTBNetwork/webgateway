@@ -473,9 +473,9 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 ```bash
 cp docker.env.example .env
 $EDITOR .env
-# 至少设置 DATABASE_URL、SECRET_ENCRYPTION_KEY；生产固定 WEBGATEWAY_IMAGE 版本
-docker compose -f docker-compose.example.yml pull
-docker compose -f docker-compose.example.yml up -d
+# 至少设置 POSTGRES_PASSWORD、DATABASE_URL、SECRET_ENCRYPTION_KEY；
+# 生产固定 WEBGATEWAY_IMAGE 版本
+docker compose -f docker-compose.example.yml up -d --build
 docker compose -f docker-compose.example.yml ps
 curl -fsS http://127.0.0.1:3000/health
 ```
@@ -486,8 +486,11 @@ curl -fsS http://127.0.0.1:3000/health
   （`/api` 与面板同源，见第 5 节）。
 - gateway 直接发布宿主 `80`/`443`，非 root 用户通过
   `net.ipv4.ip_unprivileged_port_start=0` 绑定。
-- 数据库使用外部 PostgreSQL；compose 不内置 Postgres。dashboard 完成迁移后
-  gateway 才启动（`depends_on: service_healthy`）。
+- compose 内置 PostgreSQL 18（由 `postgresql-dockerfile` 构建，含 `uint128`/`btree_gin`），
+  数据保存在 `pgdata` 卷；dashboard 等 `postgres` 健康后执行迁移，gateway 再启动
+  （`depends_on: service_healthy`）。
+- 使用外部数据库：改 `DATABASE_URL`，并移除/停用 `postgres` 服务及 dashboard 的
+  `postgres` 依赖；外部库需要建扩展权限。
 - dashboard 与 gateway 必须使用同一个 `SECRET_ENCRYPTION_KEY`；示例共用 `.env`。
 - `mnt-init` 一次性修正 `/run/webgateway` 卷权限，dashboard 与 mnt 共享
   `webgateway-mnt` socket。
@@ -499,6 +502,7 @@ curl -fsS http://127.0.0.1:3000/health
 
 | 服务 | 作用 | 说明 |
 |---|---|---|
+| `postgres` | 内置 PostgreSQL 18 | 数据卷 `pgdata`；含 `uint128`/`btree_gin`；健康检查后 dashboard 才启动 |
 | `mnt-init` | 修正共享卷权限 | 以 root 运行一次，把 `/run/webgateway` 交给 UID 10001 |
 | `dashboard` | 主控 + 面板 | 容器 `3000`；宿主默认 `127.0.0.1:3000`；首次启动迁移 schema |
 | `gateway` | 边缘节点 | 容器/宿主 `80`、`443`；依赖 dashboard 健康 |
@@ -514,13 +518,16 @@ machine id 不冲突（必要时拆到不同宿主）。
 升级前备份数据库：
 
 ```bash
-pg_dump -Fc --no-owner --dbname="$DATABASE_URL" \
-  -f webgateway-$(date -u +%Y%m%dT%H%M%SZ).dump
+docker compose -f docker-compose.example.yml exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner' \
+  > webgateway-$(date -u +%Y%m%dT%H%M%SZ).dump
 ```
+
+使用外部数据库时改用 `pg_dump -Fc --no-owner --dbname="$DATABASE_URL"`。
 
 ```bash
 # 修改 .env 中的 WEBGATEWAY_IMAGE 为新版本 tag，然后按 dashboard → gateway 顺序：
-docker compose -f docker-compose.example.yml pull
+docker compose -f docker-compose.example.yml pull dashboard gateway mnt-init mnt
 docker compose -f docker-compose.example.yml up -d dashboard
 docker compose -f docker-compose.example.yml up -d gateway
 docker compose -f docker-compose.example.yml ps

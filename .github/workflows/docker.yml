@@ -66,7 +66,7 @@ jobs:
     name: Build image
     needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,7 +90,10 @@ jobs:
         run: |
           cat > .ci-compose.env <<'EOF'
           WEBGATEWAY_IMAGE=ghcr.io/ttbnetwork/webgateway:ci
-          DATABASE_URL=postgresql://user:pass@127.0.0.1:5432/webgateway
+          POSTGRES_USER=webgateway
+          POSTGRES_PASSWORD=change-me
+          POSTGRES_DB=webgateway
+          DATABASE_URL=postgresql://webgateway:change-me@postgres:5432/webgateway
           SECRET_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           EOF
           docker compose --env-file .ci-compose.env -f docker-compose.example.yml config >/dev/null
@@ -103,6 +106,29 @@ jobs:
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Build PostgreSQL image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./postgresql-dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: webgateway-postgres:ci
+          cache-from: type=gha,scope=postgres
+          cache-to: type=gha,mode=max,scope=postgres
+          provenance: false
+          sbom: false
+
+      - name: Smoke test PostgreSQL extensions
+        shell: bash
+        run: |
+          docker run --rm --entrypoint /bin/sh webgateway-postgres:ci -c '
+            test -f /usr/share/postgresql/18/extension/uint128.control
+            test -f /usr/share/postgresql/18/extension/btree_gin.control
+            test -x /usr/lib/postgresql/18/bin/postgres
+          '
 
       - name: Log in to GHCR
         if: startsWith(github.ref, 'refs/tags/v')
