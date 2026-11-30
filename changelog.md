@@ -662,5 +662,16 @@
   健康检查/TOTP/本地部署；`.dockerignore` 排除 `.work`。
 - 预发布 tag（如 `v0.1.0-preview.2`）只生成精确版本、`preview` 与 `sha-` 标签，
   不移动 `latest`、`0.1`、`0`；stable tag 仍按 semver 发布。
-- 验证：YAML 解析与 `actionlint` 通过；Docker run #1（5c3c8a1）通过 Compose config、hadolint、
-  镜像构建与 runtime smoke；CI 同步通过。
+- 验证：分支 `10f800b` 的 Docker workflow（package、运行时镜像、PostgreSQL 扩展 smoke）
+  与 CI 通过；GHCR 预览发布见下。
+
+### 预览发布 v0.1.0-preview.2（2026-11-30）
+- 从 `10f800b` 发布；镜像由 `package` job 构建的
+  `release/webgateway-linux-amd64.tar.gz` 经运行时 Dockerfile 打包，Docker 内不编译。
+- GHCR 标签：`0.1.0-preview.2`、`preview`（已移动到该镜像）、`sha-10f800b`；
+  digest `sha256:e9102f86902ba288ea540bcb6e8060a7d0ba6091e56661a1ef9f7a1e619e5526`；
+  未生成 `latest`/`0.1`/`0`。
+- Docker tag run：https://github.com/TTBNetwork/webgateway/actions/runs/46476796726
+  （CI tag run：https://github.com/TTBNetwork/webgateway/actions/runs/46476796694）。
+- 旧 `0.1.0-preview.1`（早期 Docker 内构建的测试镜像）仍保留；部署请用 `preview` 或
+  `0.1.0-preview.2`。
