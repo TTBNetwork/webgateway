@@ -194,6 +194,28 @@ jobs:
             test "$(id -u)" = "10001"
           '
 
+          echo "Executing dashboard/gateway to catch runtime libc mismatches..."
+          set +e
+          dashboard_out=$(docker run --rm --entrypoint /app/bin/dashboard "$image" 2>&1)
+          dashboard_rc=$?
+          gateway_out=$(docker run --rm --entrypoint /app/bin/gateway "$image" 2>&1)
+          gateway_rc=$?
+          set -e
+          printf '%s\n' "$dashboard_out"
+          printf '%s\n' "$gateway_out"
+          if printf '%s\n%s\n' "$dashboard_out" "$gateway_out" | grep -q 'GLIBC_'; then
+            echo "::error::binary requires a newer glibc than the runtime image"
+            exit 1
+          fi
+          if ! printf '%s' "$dashboard_out" | grep -q 'database url is not configured'; then
+            echo "::error::dashboard did not reach the expected DB-config error (rc=$dashboard_rc)"
+            exit 1
+          fi
+          if ! printf '%s' "$gateway_out" | grep -q 'database url is not configured'; then
+            echo "::error::gateway did not reach the expected DB-config error (rc=$gateway_rc)"
+            exit 1
+          fi
+
       - name: Print published digest
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash

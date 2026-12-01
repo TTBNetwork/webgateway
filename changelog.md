@@ -648,6 +648,9 @@
   非 root UID/GID 10001、只读 `/app`、`curl` 健康检查依赖与 `STOPSIGNAL`。
 - 新增 `scripts/package-docker.sh`：构建/压缩发布产物，支持 `--no-build` 复用 `target/release` 与
   `dist`，生成确定性 tar.gz 与 sha256。
+- 运行时 base 改为 Debian 13（trixie，glibc 2.41）：Ubuntu 24.04/26.04 构建的二进制在
+  bookworm（glibc 2.36）上会报 `GLIBC_2.38 not found`；CI smoke 实际执行
+  dashboard/gateway 捕获此类不兼容。
 - 新增 `docker-compose.example.yml`：面向 GHCR 镜像的生产示例，包含
   dashboard/gateway/mnt-init/mnt 与内置 PostgreSQL 18（`postgresql-dockerfile`，含
   `uint128`/`btree_gin`、`pgdata` 卷、健康检查依赖）；另有健康检查、`read_only`、

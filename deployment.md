@@ -466,6 +466,9 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
 - Dockerfile 不包含 Rust/Node 构建阶段；缺少 `release/webgateway-linux-amd64.tar.gz` 时
   `docker build` 会直接失败。
+- 运行时基础镜像为 Debian 13（trixie，glibc 2.41）。release 产物在 Ubuntu 24.04/26.04 构建；
+  Debian 12 bookworm（glibc 2.36）会报 `GLIBC_2.38 not found`，CI 会实际执行
+  dashboard/gateway 来捕获此类不兼容。
 
 - 当前 workflow 只构建 `linux/amd64`；需要 arm64 时在 `docker.yml` 的
   `platforms` 增加 `linux/arm64` 并启用 QEMU（构建时间会明显增加）。

@@ -8,7 +8,10 @@
 # Build:
 #   ./scripts/package-docker.sh
 #   docker build -t webgateway:local .
-FROM debian:bookworm-slim AS runtime
+# Debian 13 (trixie, glibc 2.41): matches v1 and can run release binaries
+# produced on Ubuntu 24.04/26.04 build hosts. Debian 12 bookworm (glibc 2.36)
+# is too old for those binaries.
+FROM debian:13-slim AS runtime
 
 ARG WEBGATEWAY_VERSION=dev
 ARG VCS_REF=unknown
