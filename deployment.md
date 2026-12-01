@@ -92,7 +92,9 @@ pg_dump -Fc --no-owner --dbname="$DATABASE_URL" -f webgateway-$(date -u +%Y%m%dT
 4. 地理图需要可选 GeoIP：从 MaxMind 下载 GeoLite2-City.mmdb（需接受其许可），放到
    `/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb`，并设置
    `GEOIP_MMDB=/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb`。内网/私有地址不计入国家，
-   会在图例中单列为“未知/内网”。开发环境可直接复用 v1 的数据库：
+   会在图例中单列为“未知/内网”。地理图支持 24h/7d/30d；30d 的覆盖范围受
+   `STATS_RAW_RETENTION_DAYS`（默认 7 天）限制，超过保留期时面板会在图例中提示。
+   开发环境可直接复用 v1 的数据库：
    `mkdir -p data/geoip && cp old_project/webgateway/dashboard/backend/assets/ipdb/GeoLite2-City.mmdb data/geoip/`。
    dashboard 会依次尝试 `GEOIP_MMDB`、`data/geoip`、`assets/ipdb`、v1 的
    `old_project` 路径和 `/opt/webgateway`；生产环境仍建议显式设置 `GEOIP_MMDB`。

@@ -30,8 +30,10 @@ const labels = computed(() => {
 const option = computed<Record<string, unknown>>(() => {
   const theme = chartTheme()
   return {
-    animationDuration: 280,
+    animationDuration: 420,
+    animationDurationUpdate: 500,
     animationEasing: 'cubicOut',
+    animationEasingUpdate: 'cubicOut',
     grid: { left: 2, right: 2, top: 8, bottom: 2, containLabel: false },
     tooltip: {
       trigger: 'axis',
@@ -62,7 +64,8 @@ const option = computed<Record<string, unknown>>(() => {
       {
         name: 'QPS',
         type: 'bar',
-        barCategoryGap: '38%',
+        barCategoryGap: '28%',
+        barMaxWidth: 10,
         data: props.points.map((point) => point.qps),
         itemStyle: {
           color: theme.accent,

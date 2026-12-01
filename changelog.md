@@ -675,3 +675,21 @@
   （CI tag run：https://github.com/TTBNetwork/webgateway/actions/runs/46476796694）。
 - 旧 `0.1.0-preview.1`（早期 Docker 内构建的测试镜像）仍保留；部署请用 `preview` 或
   `0.1.0-preview.2`。
+
+## 2026-12-01
+
+### 概览：地理图范围、UV 与更粗的 QPS（分支 `feat/ui-rewrite-v1-safeline`）
+- `/api/geo` 的 `days` 范围从 1..7 扩到 1..30；响应新增 `retention_days`。
+  面板地理图增加 `24h / 7d / 30d` 切换，切换时按范围重新请求并只应用最新响应。
+  当范围超过 `STATS_RAW_RETENTION_DAYS`（默认 7 天）时，图例显示“原始日志仅保留 N 天”，
+  避免把 7 天数据伪装成 30 天。
+- `/api/summary` 新增 `uv_today`（按 `remote_addr + User-Agent` 去重）；概览第一张指标卡
+  改为“请求次数 / 独立访客(UV)”，UV 下方显示独立 IP，保留原有 v1 双列指标布局。
+- `/api/qps` 改为 10 秒桶（QPS = 10 秒请求数 / 10）；前端 QPS 卡改为最近 5 分钟 30 根宽柱，
+  图表更新动画加长，避免原来 60 根细柱的梳齿感。
+- QPS 标题徽标加入内联 SVG 动图（4 根柱循环缩放）；SafeLine 原图是 14px Lottie 动画，
+  本项目未引入 245KB Lottie 运行时不搬运 GPL 资源，改用无依赖的同视觉 SVG 动画。
+- 验证：前端 format/lint/type-check/build 通过；dashboard fmt/clippy/27 tests 通过；
+  Headless Chromium 检查 30d/7d 切换、UV/IP、QPS 动图帧变化、深/浅色与 390/768/1024/1440/1920 布局。
+- 未改数据库结构；30d 的历史覆盖仍取决于原始日志保留期，需要更长历史时请提高
+  `STATS_RAW_RETENTION_DAYS`（最大 90）。

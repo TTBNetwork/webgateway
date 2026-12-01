@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import QpsChart from './QpsChart.vue'
+import QpsLiveIcon from './QpsLiveIcon.vue'
 import { api, type QpsPoint } from '../api'
 import { errorMessage } from '../format'
 import { t } from '../i18n'
 
-const INTERVAL_MS = 5000
-const OFFSET_MS = 2500
-const SLOT_COUNT = 60
+const INTERVAL_MS = 10_000
+const OFFSET_MS = 5_000
+const SLOT_COUNT = 30
 
 const points = ref<QpsPoint[]>([])
 const latest = ref(0)
@@ -47,9 +48,9 @@ async function refresh(): Promise<void> {
   }
 }
 
-// v1 refresh loop: poll on browser wall-clock boundaries at :02.5, :07.5,
-// :12.5, ... and render the last completed 5s buckets. It deliberately does
-// not refresh the rest of the dashboard.
+// Poll on 10s wall-clock boundaries (:05, :15, :25, ...) and render the last
+// completed 10s buckets. Wider buckets keep the card readable and avoid a
+// 60-bar comb. The rest of the dashboard is deliberately not refreshed.
 function nextBoundaryDelay(): number {
   const now = Date.now()
   const nextBoundary = Math.ceil((now - OFFSET_MS) / INTERVAL_MS) * INTERVAL_MS + OFFSET_MS
@@ -94,7 +95,10 @@ onUnmounted(() => {
   <div class="card qps-card">
     <div class="card-header">
       <h3>{{ t('dashboard.qpsTitle') }}</h3>
-      <span class="badge badge-muted">{{ latest.toFixed(2) }} QPS</span>
+      <span class="badge badge-muted qps-live">
+        <QpsLiveIcon :size="14" />
+        {{ latest.toFixed(2) }} QPS
+      </span>
     </div>
     <QpsChart :points="points" />
     <p v-if="error" class="form-error qps-error">{{ error }}</p>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import GeoMap from '../components/GeoMap.vue'
@@ -12,13 +12,16 @@ import { t } from '../i18n'
 interface Metric {
   label: string
   value: string
+  hint?: string
   tone?: 'warning' | 'danger'
 }
 
 const summary = ref<Summary | null>(null)
 const geo = ref<GeoSummary | null>(null)
+const geoDays = ref(1)
 const loading = ref(false)
 const error = ref('')
+let geoSequence = 0
 
 const rates = computed(() => {
   const data = summary.value
@@ -40,7 +43,11 @@ const metricGroups = computed<Metric[][]>(() => {
   return [
     [
       { label: t('dashboard.requestCount'), value: formatNumber(data.requests_today) },
-      { label: t('dashboard.uniqueIPs'), value: formatNumber(data.unique_ips_today) },
+      {
+        label: t('dashboard.uv'),
+        value: formatNumber(data.uv_today),
+        hint: t('dashboard.uniqueIPs') + ' ' + formatNumber(data.unique_ips_today),
+      },
     ],
     [
       {
@@ -103,16 +110,23 @@ async function load(): Promise<void> {
 }
 
 // Country aggregation scans raw IPs; it changes slowly and does not need the
-// 15s summary cadence. Keep the previous map on transient failures.
+// 15s summary cadence. Keep the previous map on transient failures. The range
+// selector can race, so only the latest response is applied.
 async function loadGeo(): Promise<void> {
+  const sequence = ++geoSequence
   try {
-    geo.value = await api.geo()
+    const data = await api.geo(geoDays.value)
+    if (sequence === geoSequence) geo.value = data
   } catch {
     // The map is optional; summary errors already surface the dashboard error.
   }
 }
 
-// No page-wide polling: the QPS card owns its 5s clock, while summary/map
+watch(geoDays, () => {
+  void loadGeo()
+})
+
+// No page-wide polling: the QPS card owns its 10s clock, while summary/map
 // load once on mount.
 onMounted(() => {
   void load()
@@ -146,6 +160,7 @@ onMounted(() => {
               <strong class="v1-metric-value" :class="metric.tone ? 'text-' + metric.tone : ''">
                 {{ metric.value }}
               </strong>
+              <span v-if="metric.hint" class="stat-hint">{{ metric.hint }}</span>
             </div>
           </article>
         </div>
@@ -166,6 +181,9 @@ onMounted(() => {
           :nodes="geo?.nodes ?? []"
           :configured="geo?.configured ?? false"
           :unknown="geo?.unknown ?? 0"
+          :days="geoDays"
+          :retention-days="geo?.retention_days ?? 0"
+          @update:days="geoDays = $event"
         />
 
         <div class="dashboard-stack">

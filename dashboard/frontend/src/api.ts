@@ -29,6 +29,7 @@ export interface GeoNode {
 export interface GeoSummary {
   configured: boolean
   days: number
+  retention_days: number
   countries: Record<string, number>
   unknown: number
   nodes: GeoNode[]
@@ -45,6 +46,7 @@ export interface Summary {
   e4xx_today: number
   e5xx_today: number
   backend_errors_today: number
+  uv_today: number
   unique_ips_today: number
   requests_size_today: string
   response_size_today: string
@@ -239,7 +241,7 @@ export const api = {
     return request<Summary>('summary?tz_offset_minutes=' + String(offset))
   },
   websites: () => request<Items<Website>>('websites').then((value) => value.items),
-  geo: () => request<GeoSummary>('geo?days=1'),
+  geo: (days = 1) => request<GeoSummary>('geo?days=' + String(days)),
   qps: () => request<QpsResponse>('qps'),
   certificates: () => request<Items<Certificate>>('certificates').then((value) => value.items),
   uploadCertificate: (payload: UploadCertificatePayload) =>

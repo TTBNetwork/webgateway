@@ -49,9 +49,18 @@ const props = withDefaults(
     nodes: GeoNode[]
     configured?: boolean
     unknown?: number
+    days?: number
+    retentionDays?: number
   }>(),
-  { configured: false, unknown: 0 },
+  { configured: false, unknown: 0, days: 1, retentionDays: 0 },
 )
+const emit = defineEmits<{ 'update:days': [number] }>()
+
+const rangeOptions = [
+  { value: 1, label: '24h' },
+  { value: 7, label: '7d' },
+  { value: 30, label: '30d' },
+]
 
 const normalized = computed(() => {
   const result: { code: string; count: number; feature: WorldCountry }[] = []
@@ -196,6 +205,19 @@ const option = computed<Record<string, unknown>>(() => {
     <div class="card-header geo-header">
       <h3>{{ t('dashboard.geoTitle') }}</h3>
       <div class="geo-modes">
+        <div class="segmented geo-range" role="group">
+          <button
+            v-for="option in rangeOptions"
+            :key="option.value"
+            class="segment"
+            :class="{ active: props.days === option.value }"
+            type="button"
+            :aria-pressed="props.days === option.value"
+            @click="emit('update:days', option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
         <span class="geo-mode is-active">2D</span>
       </div>
     </div>
@@ -231,6 +253,9 @@ const option = computed<Record<string, unknown>>(() => {
         <template v-if="unknown > 0">
           · {{ t('dashboard.geoUnknown') }} {{ formatNumber(unknown) }}</template
         >
+        <template v-if="retentionDays > 0 && days > retentionDays">
+          · {{ t('dashboard.geoRetention', { days: retentionDays }) }}
+        </template>
       </span>
       <span>{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span>
       <span class="geo-attribution">Natural Earth · Apache ECharts</span>

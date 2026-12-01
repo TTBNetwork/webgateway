@@ -1194,6 +1194,15 @@ tbody tr:hover {
   background: var(--panel-soft);
 }
 
+.qps-live {
+  gap: 5px;
+  padding-left: 6px;
+}
+
+.qps-live .qps-live-icon {
+  color: var(--accent);
+}
+
 .method {
   display: inline-flex;
   min-width: 34px;
@@ -1445,6 +1454,12 @@ tbody tr:hover {
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
+}
+
+.geo-range .segment {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 
 .geo-mode {

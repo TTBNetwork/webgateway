@@ -34,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
     secrets::encrypt_legacy_secrets(&database).await?;
     auth::ensure_default_admin(&database).await?;
 
+    let raw_retention_days = config.stats.raw_retention_days;
     let stats_task = shared::stats::spawn(database.clone(), config.stats);
     let certificate_task = certificate::spawn(database.clone());
     let mnt_task = mnt::spawn(database.clone()).await?;
@@ -62,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
         database,
         config.server.service_tokens(),
         config.server.session_ttl_secs,
+        raw_retention_days,
         config.server.static_dir.clone(),
     );
     // The timeout only guards the drain after a signal: wrapping the whole

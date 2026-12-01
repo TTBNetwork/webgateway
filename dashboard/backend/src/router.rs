@@ -41,6 +41,8 @@ struct AppState {
     /// the previous token valid while it is rotated out.
     service_tokens: Arc<[String]>,
     session_ttl_secs: u64,
+    /// Raw access-log retention; the geo map can only cover this window.
+    raw_retention_days: i32,
     /// Built panel directory; when unset only /health and /api are served.
     static_root: Option<Arc<PathBuf>>,
 }
@@ -49,12 +51,14 @@ pub fn router(
     database: Database,
     service_tokens: Vec<String>,
     session_ttl_secs: u64,
+    raw_retention_days: i32,
     static_dir: Option<PathBuf>,
 ) -> Router {
     let state = AppState {
         database,
         service_tokens: Arc::from(service_tokens),
         session_ttl_secs,
+        raw_retention_days,
         static_root: static_dir.map(Arc::new),
     };
 
@@ -789,6 +793,10 @@ async fn summary(
                FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
                 AND r.requested_at < b.start_at + interval '1 day') AS unique_ips,
+            (SELECT count(DISTINCT (r.remote_addr, COALESCE(r.headers->>'user-agent', '')))
+               FROM access_request_logs r, bounds b
+              WHERE r.requested_at >= b.start_at
+                AND r.requested_at < b.start_at + interval '1 day') AS uv,
             (SELECT COALESCE(sum(r.body_length::numeric), 0)::text
                FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
@@ -842,6 +850,7 @@ async fn summary(
         "e4xx_today": today.try_get::<i64, _>("e4xx").map_err(internal)?,
         "e5xx_today": today.try_get::<i64, _>("e5xx").map_err(internal)?,
         "backend_errors_today": today.try_get::<i64, _>("backend_errors").map_err(internal)?,
+        "uv_today": today.try_get::<i64, _>("uv").map_err(internal)?,
         "unique_ips_today": today.try_get::<i64, _>("unique_ips").map_err(internal)?,
         "requests_size_today": today.try_get::<String, _>("request_size").map_err(internal)?,
         "response_size_today": today.try_get::<String, _>("response_size").map_err(internal)?,
@@ -864,14 +873,14 @@ async fn qps(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
 
     let rows = sqlx::query(
         "WITH points AS (
-            SELECT date_bin('5 seconds', requested_at, TIMESTAMPTZ 'epoch') AS bucket,
+            SELECT date_bin('10 seconds', requested_at, TIMESTAMPTZ 'epoch') AS bucket,
                    count(*)::float8 AS requests
               FROM access_request_logs
              WHERE requested_at >= now() - interval '5 minutes'
              GROUP BY 1
          )
          SELECT to_char(bucket, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
-                round((requests / 5.0)::numeric, 3)::float8 AS qps
+                round((requests / 10.0)::numeric, 3)::float8 AS qps
            FROM points
           ORDER BY bucket",
     )
@@ -1132,7 +1141,9 @@ async fn geo(
     State(state): State<AppState>,
     Query(query): Query<GeoQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let days = query.days.unwrap_or(1).clamp(1, 7);
+    // The map supports the panel's 24h/7d/30d ranges. Historical coverage is
+    // bounded by the configured raw-log retention (7 days by default).
+    let days = query.days.unwrap_or(1).clamp(1, 30);
     let configured = crate::geoip::configured();
     let mut countries: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut unknown = 0_i64;
@@ -1190,6 +1201,7 @@ async fn geo(
     Ok(Json(json!({
         "configured": configured,
         "days": days,
+        "retention_days": state.raw_retention_days,
         "countries": countries,
         "unknown": unknown,
         "nodes": nodes,
