@@ -21,8 +21,8 @@ interface WorldMap {
 
 const world = worldData as unknown as WorldMap
 
-// SafeLine's ECharts world map uses Natural Earth short names. Most match our
-// ISO lookup, these ten are the exceptions.
+// The map asset is SafeLine's Apache ECharts world map. Its Natural Earth
+// short names differ from our ISO lookup for these eight countries.
 const ECHARTS_ALIASES: Record<string, string> = {
   US: 'United States',
   SZ: 'Swaziland',
@@ -258,7 +258,7 @@ const option = computed<Record<string, unknown>>(() => {
         </template>
       </span>
       <span>{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span>
-      <span class="geo-attribution">Natural Earth · Apache ECharts</span>
+      <span class="geo-attribution">SafeLine 2D · Apache ECharts</span>
     </footer>
   </section>
 </template>

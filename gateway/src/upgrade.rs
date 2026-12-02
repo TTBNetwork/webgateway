@@ -26,6 +26,7 @@ use tracing::{Level, event};
 
 use crate::{
     access,
+    error_page::Presentation,
     proxy::{self, ProxyBody},
     state::{AppState, Backend, MatchContext},
 };
@@ -58,6 +59,7 @@ pub async fn handle_websocket(
     proxy_source: Option<SocketAddr>,
 ) -> Response<ProxyBody> {
     crate::metrics::record_websocket_request();
+    let error_presentation = Presentation::from_headers(request.headers());
     let raw_host = proxy::request_host(&request);
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -87,7 +89,12 @@ pub async fn handle_websocket(
         .lookup(&raw_host)
     else {
         log_failure(&state, &request_log, StatusCode::NOT_FOUND, 9);
-        return proxy::text_response(StatusCode::NOT_FOUND, "Not Found", &state);
+        return proxy::text_response(
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            &state,
+            error_presentation,
+        );
     };
 
     let client_ip = site
@@ -96,7 +103,9 @@ pub async fn handle_websocket(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
-    if let Some(response) = proxy::rate_limit_response(&state, &request_log, client_ip, version) {
+    if let Some(response) =
+        proxy::rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
+    {
         return response;
     }
 
@@ -111,12 +120,22 @@ pub async fn handle_websocket(
         .cloned()
     else {
         log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-        return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+        return proxy::text_response(
+            StatusCode::BAD_GATEWAY,
+            "Bad Gateway",
+            &state,
+            error_presentation,
+        );
     };
 
     let Some((host, port)) = backend_addr(&backend) else {
         log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-        return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+        return proxy::text_response(
+            StatusCode::BAD_GATEWAY,
+            "Bad Gateway",
+            &state,
+            error_presentation,
+        );
     };
 
     let client_upgrade = hyper::upgrade::on(&mut request);
@@ -143,13 +162,23 @@ pub async fn handle_websocket(
             crate::health::record_passive(&state, &site, &backend, false);
             event!(Level::WARN, %error, backend = %backend.url, "failed to connect to websocket upstream");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
         Err(_) => {
             crate::health::record_passive(&state, &site, &backend, false);
             event!(Level::WARN, backend = %backend.url, "websocket upstream connect timed out");
             log_failure(&state, &request_log, StatusCode::GATEWAY_TIMEOUT, 15);
-            return proxy::text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", &state);
+            return proxy::text_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Gateway Timeout",
+                &state,
+                error_presentation,
+            );
         }
     };
 
@@ -162,7 +191,12 @@ pub async fn handle_websocket(
             Err(error) => {
                 event!(Level::WARN, %error, backend = %backend.url, "invalid websocket upstream server name");
                 log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-                return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+                return proxy::text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    &state,
+                    error_presentation,
+                );
             }
         };
         let connector = tokio_rustls::TlsConnector::from(upstream_clients.websocket_tls.clone());
@@ -173,7 +207,12 @@ pub async fn handle_websocket(
             Ok(Err(error)) => {
                 event!(Level::WARN, %error, backend = %backend.url, "websocket upstream TLS handshake failed");
                 log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-                return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+                return proxy::text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    &state,
+                    error_presentation,
+                );
             }
             Err(_) => {
                 event!(Level::WARN, backend = %backend.url, "websocket upstream TLS handshake timed out");
@@ -182,6 +221,7 @@ pub async fn handle_websocket(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Gateway Timeout",
                     &state,
+                    error_presentation,
                 );
             }
         }
@@ -198,7 +238,12 @@ pub async fn handle_websocket(
         Err(error) => {
             event!(Level::WARN, %error, backend = %backend.url, "websocket upstream handshake failed");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
     tokio::spawn(async move {
@@ -212,7 +257,12 @@ pub async fn handle_websocket(
         Err(error) => {
             event!(Level::WARN, %error, backend = %backend.url, "failed to build the websocket upstream target");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
 
@@ -226,7 +276,12 @@ pub async fn handle_websocket(
         Err(error) => {
             event!(Level::WARN, %error, "failed to build the websocket upstream request");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
     *upstream_request.headers_mut() = headers;
@@ -236,7 +291,12 @@ pub async fn handle_websocket(
         Err(error) => {
             event!(Level::WARN, %error, backend = %backend.url, "websocket upstream request failed");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
 
@@ -307,6 +367,7 @@ pub async fn handle_connect(
     proxy_source: Option<SocketAddr>,
 ) -> Response<ProxyBody> {
     crate::metrics::record_connect_request();
+    let error_presentation = Presentation::from_headers(request.headers());
     let authority = request
         .uri()
         .authority()
@@ -336,11 +397,21 @@ pub async fn handle_connect(
 
     let Some(authority) = authority else {
         log_failure(&state, &request_log, StatusCode::BAD_REQUEST, 11);
-        return proxy::text_response(StatusCode::BAD_REQUEST, "Bad Request", &state);
+        return proxy::text_response(
+            StatusCode::BAD_REQUEST,
+            "Bad Request",
+            &state,
+            error_presentation,
+        );
     };
     let Some((host, port)) = split_authority(&authority) else {
         log_failure(&state, &request_log, StatusCode::BAD_REQUEST, 11);
-        return proxy::text_response(StatusCode::BAD_REQUEST, "Bad Request", &state);
+        return proxy::text_response(
+            StatusCode::BAD_REQUEST,
+            "Bad Request",
+            &state,
+            error_presentation,
+        );
     };
 
     if !state.connect_ports.contains(&port) {
@@ -351,7 +422,12 @@ pub async fn handle_connect(
             "CONNECT target port is not allowed"
         );
         log_failure(&state, &request_log, StatusCode::FORBIDDEN, 9);
-        return proxy::text_response(StatusCode::FORBIDDEN, "Forbidden", &state);
+        return proxy::text_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            &state,
+            error_presentation,
+        );
     }
 
     let Some(site) = state
@@ -361,14 +437,24 @@ pub async fn handle_connect(
         .lookup(&host)
     else {
         log_failure(&state, &request_log, StatusCode::FORBIDDEN, 9);
-        return proxy::text_response(StatusCode::FORBIDDEN, "Forbidden", &state);
+        return proxy::text_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            &state,
+            error_presentation,
+        );
     };
 
     if let Some(connect) = &site.connect {
         if !connect.enabled {
             event!(Level::WARN, site = %site.id, "CONNECT is disabled for this site");
             log_failure(&state, &request_log, StatusCode::FORBIDDEN, 9);
-            return proxy::text_response(StatusCode::FORBIDDEN, "Forbidden", &state);
+            return proxy::text_response(
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+                &state,
+                error_presentation,
+            );
         }
         if !connect.ports.is_empty() && !connect.ports.contains(&port) {
             event!(
@@ -378,7 +464,12 @@ pub async fn handle_connect(
                 "CONNECT target port is not allowed for this site"
             );
             log_failure(&state, &request_log, StatusCode::FORBIDDEN, 9);
-            return proxy::text_response(StatusCode::FORBIDDEN, "Forbidden", &state);
+            return proxy::text_response(
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+                &state,
+                error_presentation,
+            );
         }
     }
 
@@ -388,9 +479,13 @@ pub async fn handle_connect(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
-    if let Some(response) =
-        proxy::rate_limit_response(&state, &request_log, client_ip, request.version())
-    {
+    if let Some(response) = proxy::rate_limit_response(
+        &state,
+        &request_log,
+        client_ip,
+        request.version(),
+        error_presentation,
+    ) {
         return response;
     }
 
@@ -406,12 +501,22 @@ pub async fn handle_connect(
         Ok(Err(error)) => {
             event!(Level::WARN, %error, authority = %authority, "CONNECT upstream failed");
             log_failure(&state, &request_log, StatusCode::BAD_GATEWAY, 11);
-            return proxy::text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return proxy::text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
         Err(_) => {
             event!(Level::WARN, authority = %authority, "CONNECT upstream timed out");
             log_failure(&state, &request_log, StatusCode::GATEWAY_TIMEOUT, 15);
-            return proxy::text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", &state);
+            return proxy::text_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Gateway Timeout",
+                &state,
+                error_presentation,
+            );
         }
     };
 

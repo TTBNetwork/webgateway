@@ -6,6 +6,7 @@
 mod access;
 mod cache;
 mod config;
+mod error_page;
 mod health;
 mod http3;
 mod listeners;

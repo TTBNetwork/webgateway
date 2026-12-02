@@ -24,6 +24,7 @@ use tracing::{Level, event};
 
 use crate::access;
 use crate::cache::{CacheConfig, CachedResponse};
+use crate::error_page::Presentation;
 use crate::state::{AppState, Backend, BoxError, CacheFlightGuard, GatewayBody, MatchContext};
 
 pub type ProxyBody = GatewayBody;
@@ -60,6 +61,7 @@ pub async fn handle(
 ) -> Response<ProxyBody> {
     crate::metrics::record_request();
     let _inflight = crate::metrics::InFlightGuard::new();
+    let error_presentation = Presentation::from_headers(request.headers());
     if request.method() == http::Method::CONNECT {
         return crate::upgrade::handle_connect(state, request, peer, proxy_source).await;
     }
@@ -108,7 +110,12 @@ pub async fn handle(
             Some(9),
             request_version,
         );
-        return text_response(StatusCode::NOT_FOUND, "Not Found", &state);
+        return text_response(
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            &state,
+            error_presentation,
+        );
     };
 
     let client_ip = site
@@ -117,7 +124,13 @@ pub async fn handle(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
-    if let Some(response) = rate_limit_response(&state, &request_log, client_ip, request_version) {
+    if let Some(response) = rate_limit_response(
+        &state,
+        &request_log,
+        client_ip,
+        request_version,
+        error_presentation,
+    ) {
         return response;
     }
 
@@ -142,7 +155,12 @@ pub async fn handle(
             Some(15),
             request_version,
         );
-        return text_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large", &state);
+        return text_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Payload Too Large",
+            &state,
+            error_presentation,
+        );
     }
 
     let cache_lookup_key = cache_key_for(&raw_host, request.uri());
@@ -215,7 +233,12 @@ pub async fn handle(
             Some(11),
             request_version,
         );
-        return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+        return text_response(
+            StatusCode::BAD_GATEWAY,
+            "Bad Gateway",
+            &state,
+            error_presentation,
+        );
     };
 
     let upstream_uri = match build_upstream_uri(backend, request.uri()) {
@@ -230,7 +253,12 @@ pub async fn handle(
                 Some(11),
                 request_version,
             );
-            return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
 
@@ -280,7 +308,12 @@ pub async fn handle(
                 Some(11),
                 request_version,
             );
-            return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                &state,
+                error_presentation,
+            );
         }
     };
     *upstream_request.headers_mut() = headers;
@@ -304,7 +337,12 @@ pub async fn handle(
                     Some(11),
                     request_version,
                 );
-                return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    &state,
+                    error_presentation,
+                );
             }
         }
     } else {
@@ -329,7 +367,12 @@ pub async fn handle(
                     Some(11),
                     request_version,
                 );
-                return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    &state,
+                    error_presentation,
+                );
             }
             Err(_) => {
                 crate::health::record_passive(&state, &site, backend, false);
@@ -342,7 +385,12 @@ pub async fn handle(
                     Some(15),
                     request_version,
                 );
-                return text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout", &state);
+                return text_response(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Gateway Timeout",
+                    &state,
+                    error_presentation,
+                );
             }
         }
     };
@@ -386,7 +434,12 @@ pub async fn handle(
                     Some(11),
                     request_version,
                 );
-                return text_response(StatusCode::BAD_GATEWAY, "Bad Gateway", &state);
+                return text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    &state,
+                    error_presentation,
+                );
             }
         };
 
@@ -466,6 +519,7 @@ pub async fn handle_buffered(
         peer,
     } = request;
 
+    let error_presentation = Presentation::from_headers(&headers);
     let raw_host = parts_host(&headers, &uri);
     let path = uri
         .path_and_query()
@@ -500,6 +554,7 @@ pub async fn handle_buffered(
             StatusCode::NOT_FOUND,
             "Not Found",
             version,
+            error_presentation,
         );
     };
 
@@ -507,7 +562,9 @@ pub async fn handle_buffered(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
-    if let Some(response) = buffered_rate_limit_response(&state, &request_log, client_ip, version) {
+    if let Some(response) =
+        buffered_rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
+    {
         return response;
     }
 
@@ -527,6 +584,7 @@ pub async fn handle_buffered(
             StatusCode::BAD_GATEWAY,
             "Bad Gateway",
             version,
+            error_presentation,
         );
     };
 
@@ -540,6 +598,7 @@ pub async fn handle_buffered(
                 StatusCode::BAD_GATEWAY,
                 "Bad Gateway",
                 version,
+                error_presentation,
             );
         }
     };
@@ -569,6 +628,7 @@ pub async fn handle_buffered(
                 StatusCode::BAD_GATEWAY,
                 "Bad Gateway",
                 version,
+                error_presentation,
             );
         }
     };
@@ -594,6 +654,7 @@ pub async fn handle_buffered(
                 StatusCode::BAD_GATEWAY,
                 "Bad Gateway",
                 version,
+                error_presentation,
             );
         }
         Err(_) => {
@@ -605,6 +666,7 @@ pub async fn handle_buffered(
                 StatusCode::GATEWAY_TIMEOUT,
                 "Gateway Timeout",
                 version,
+                error_presentation,
             );
         }
     };
@@ -664,6 +726,7 @@ fn buffered_error(
     status: StatusCode,
     message: &'static str,
     version: Version,
+    presentation: Presentation,
 ) -> Response<GatewayBody> {
     log_event(
         state,
@@ -673,7 +736,7 @@ fn buffered_error(
         Some(message.len() as u64),
         version,
     );
-    buffered_text_response(state, status, message, version)
+    buffered_text_response(state, status, message, version, presentation)
 }
 
 fn buffered_text_response(
@@ -681,17 +744,60 @@ fn buffered_text_response(
     status: StatusCode,
     message: &'static str,
     version: Version,
+    presentation: Presentation,
 ) -> Response<GatewayBody> {
-    let mut response = Response::new(full_gateway_body(Bytes::from_static(message.as_bytes())));
+    let node = state.node.header_label();
+    let (content_type, body) = if presentation.html {
+        (
+            HeaderValue::from_static("text/html; charset=utf-8"),
+            Bytes::from(crate::error_page::render(
+                status,
+                message,
+                &node,
+                presentation,
+            )),
+        )
+    } else {
+        (
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+            Bytes::from_static(message.as_bytes()),
+        )
+    };
+    let mut response = Response::new(full_gateway_body(body));
     *response.status_mut() = status;
     *response.version_mut() = version;
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    headers.insert(header::CONTENT_TYPE, content_type);
+    insert_error_headers(headers, presentation);
     headers.insert(header::SERVER, HeaderValue::from_static("WebGateway"));
-    if let Ok(value) = HeaderValue::from_str(&state.node.header_label()) {
+    if let Ok(value) = HeaderValue::from_str(&node) {
         headers.insert(HeaderName::from_static("x-webgateway-node"), value);
     }
     response
+}
+
+fn insert_error_headers(headers: &mut HeaderMap, presentation: Presentation) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if presentation.html {
+        headers.insert(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static(
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ),
+        );
+        headers.insert(
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("no-referrer"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-frame-options"),
+            HeaderValue::from_static("DENY"),
+        );
+    }
 }
 
 fn cache_key_for(host: &str, uri: &Uri) -> String {
@@ -1140,9 +1246,15 @@ pub(crate) fn rate_limit_response(
     request_log: &crate::access::RequestLog,
     client_ip: IpAddr,
     version: Version,
+    presentation: Presentation,
 ) -> Option<Response<ProxyBody>> {
     let retry_after = rate_limit_decision(state, request_log, client_ip, version)?;
-    let mut response = text_response(StatusCode::TOO_MANY_REQUESTS, RATE_LIMIT_BODY, state);
+    let mut response = text_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        RATE_LIMIT_BODY,
+        state,
+        presentation,
+    );
     if let Some(value) = retry_after_header(retry_after) {
         response.headers_mut().insert(header::RETRY_AFTER, value);
     }
@@ -1155,6 +1267,7 @@ fn buffered_rate_limit_response(
     request_log: &crate::access::RequestLog,
     client_ip: IpAddr,
     version: Version,
+    presentation: Presentation,
 ) -> Option<Response<GatewayBody>> {
     let retry_after = rate_limit_decision(state, request_log, client_ip, version)?;
     let mut response = buffered_text_response(
@@ -1162,6 +1275,7 @@ fn buffered_rate_limit_response(
         StatusCode::TOO_MANY_REQUESTS,
         RATE_LIMIT_BODY,
         version,
+        presentation,
     );
     if let Some(value) = retry_after_header(retry_after) {
         response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -1173,24 +1287,37 @@ pub(crate) fn text_response(
     status: StatusCode,
     message: &'static str,
     state: &AppState,
+    presentation: Presentation,
 ) -> Response<ProxyBody> {
-    let body = Full::new(Bytes::from_static(message.as_bytes()))
+    let node = state.node.header_label();
+    let (content_type, body) = if presentation.html {
+        (
+            HeaderValue::from_static("text/html; charset=utf-8"),
+            Bytes::from(crate::error_page::render(
+                status,
+                message,
+                &node,
+                presentation,
+            )),
+        )
+    } else {
+        (
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+            Bytes::from_static(message.as_bytes()),
+        )
+    };
+    let body = Full::new(body)
         .map_err(|never: Infallible| -> BoxError { match never {} })
         .boxed();
 
     let mut response = Response::new(body);
     *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    response
-        .headers_mut()
-        .insert(header::SERVER, HeaderValue::from_static("WebGateway"));
-    if let Ok(value) = HeaderValue::from_str(&state.node.header_label()) {
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static("x-webgateway-node"), value);
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, content_type);
+    insert_error_headers(headers, presentation);
+    headers.insert(header::SERVER, HeaderValue::from_static("WebGateway"));
+    if let Ok(value) = HeaderValue::from_str(&node) {
+        headers.insert(HeaderName::from_static("x-webgateway-node"), value);
     }
     response
 }

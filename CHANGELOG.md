@@ -741,3 +741,21 @@
 - 分支 push 的 Release run 46921751017（`package` + 运行时镜像 smoke）与
   CI run 46921750972 均通过；旧 tag 补发时 workflow 自动回退到旧脚本名
   `scripts/package-docker.sh`。
+
+### Gateway HTML 错误页与 GeoIP 验证（2026-12-02）
+- 新增 `gateway/src/error_page.rs`：浏览器 `Accept: text/html` 返回自带样式的错误页，
+  `Accept-Language: zh*` 用中文，否则英文；API/gRPC/升级请求和默认 `*/*` 仍返回纯文本。
+  覆盖 400/403/404/413/429/502/504，页面只含内联 CSS，无外部资源。
+- 错误页响应带 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；
+  HTML 额外带严格 CSP、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`，
+  底部显示 `x-webgateway-node`。gateway 单测新增内容协商、HTML 转义与中文文案 4 个用例。
+- 面板地理图确认使用 SafeLine/Apache ECharts 的 `public/echarts/world.js` 与
+  `world-map.json`；页脚标注由 `Natural Earth` 改为 `SafeLine 2D · Apache ECharts`。
+- 生产 `10.240.0.1` 的临时改动已完整回滚（`DASHBOARD_BIND`、GeoIP 文件、容器绑定），
+  恢复为原来的 `127.0.0.1:3000`，未保留任何生产数据变更。
+- 测试只在 `192.168.2.8` 临时实例进行：把生产库只读导出到独立库
+  `webgateway_prod_copy_20261202`，用临时 dashboard :13001 + gateway :18080/18443 验证。
+  `/api/geo` 返回 `configured=true`、36 个国家、`retention_days=7`；
+  浏览器 404/502 返回 HTML 错误页（中文/英文），默认 `curl` 返回
+  `text/plain`（`Not Found` / `Bad Gateway`）；CSP 与 no-store 头实测存在。
+  测试实例未使用生产 `SECRET_ENCRYPTION_KEY`，因此日志出现证书解密告警，不影响错误页与地图验证。

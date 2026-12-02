@@ -349,6 +349,29 @@ max_tracked_ips = 100000
 - 限制：单节点状态，无跨节点共享/熔断/半开状态机；探测为 HTTP GET，可能在上游留下访问记录；
   4xx 视为健康（避免认证型 health endpoint 被误判）。
 
+### 5.6 错误页
+
+网关自己的错误响应（不是上游返回的错误）会做内容协商：
+
+- 浏览器请求 `Accept: text/html`：返回自带样式的 HTML 错误页，支持深/浅色、移动端，
+  按 `Accept-Language` 选择中文或英文。
+- API、gRPC、WebSocket/CONNECT 升级、`curl` 默认的 `*/*`：仍返回原来的纯文本，
+  避免改变机器客户端的行为。
+- 覆盖 `400`、`403`、`404`、`413`、`429`、`502`、`504`；页面只含内联 CSS，
+  没有外部图片/脚本，可直接从只读的 gateway 二进制返回。
+- 响应头包含 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；
+  HTML 额外带严格 CSP、`Referrer-Policy: no-referrer` 和 `X-Frame-Options: DENY`。
+  页面底部显示 `x-webgateway-node` 的节点标识。
+- 验证：
+
+  ```bash
+  # HTML 页面
+  curl -H 'Accept: text/html' -H 'Accept-Language: zh-CN' http://127.0.0.1:18080/
+
+  # 机器客户端仍是纯文本
+  curl http://127.0.0.1:18080/
+  ```
+
 ## 6. TLS
 
 - 证书来自 `certificates`（`fullchain` + `private_key` PEM），过期证书不加载。

@@ -98,6 +98,11 @@ pg_dump -Fc --no-owner --dbname="$DATABASE_URL" -f webgateway-$(date -u +%Y%m%dT
    `mkdir -p data/geoip && cp old_project/webgateway/dashboard/backend/assets/ipdb/GeoLite2-City.mmdb data/geoip/`。
    dashboard 会依次尝试 `GEOIP_MMDB`、`data/geoip`、`assets/ipdb`、v1 的
    `old_project` 路径和 `/opt/webgateway`；生产环境仍建议显式设置 `GEOIP_MMDB`。
+   启动后确认日志出现 `GeoIP database loaded`（Docker：
+   `docker compose logs dashboard | grep 'GeoIP database loaded'`；systemd：
+   `journalctl -u webgateway-dashboard | grep 'GeoIP database loaded'`）。
+   若出现 `GEOIP_MMDB could not be read`，说明文件路径/挂载不对，面板会显示
+   “未配置 GeoIP”，此时先修正文件再重启 dashboard。
 
 ### 4.1 密钥静态加密
 
