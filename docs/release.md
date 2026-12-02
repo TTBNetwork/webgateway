@@ -241,10 +241,12 @@ gh release upload "$TAG" \
 
 | Tag | 类型 | GitHub Release | 说明 |
 |---|---|---|---|
-| `v0.1.0-preview.1` | 预览 | 见 Release 页面 | 早期容器内构建 |
-| `v0.1.0-preview.2` | 预览 | 见 Release 页面 | runner 构建 + 运行时 Dockerfile |
-| `v0.1.0-preview.3` | 预览 | 见 Release 页面 | UV、geo 范围、QPS |
-| `v0.1.0-preview.4` | 预览 | 见 Release 页面 | Debian 13 运行时 |
+| `v0.1.0-preview.1` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.1) | 2026-12-02 补发；首轮功能 |
+| `v0.1.0-preview.2` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.2) | 2026-12-02 补发；runner 构建 + 运行时 Dockerfile |
+| `v0.1.0-preview.3` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.3) | 2026-12-02 补发；UV、geo 范围、QPS |
+| `v0.1.0-preview.4` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.4) | 2026-12-02 补发；Debian 13 运行时 + 归档/sha256 |
 
-新 tag 发布后，把对应行补到上表；历史 tag 的镜像 digest 与 Actions run 记录
-仍以 GitHub Actions / GHCR 页面为准。
+`v0.1.0-preview.4` 起 GitHub Release 附带
+`webgateway-linux-amd64.tar.gz` 与 `.sha256`；更早的 preview release 只在
+2026-12-02 补发了自动生成的 note，没有回填历史二进制（历史 tag 的镜像 digest 与
+Actions run 仍以 GitHub Actions / GHCR 页面为准）。

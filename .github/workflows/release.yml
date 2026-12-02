@@ -70,7 +70,14 @@ jobs:
         run: |
           version="$(printf '%s' "$RELEASE_TAG" | tr '/' '-')"
           version="${version#v}"
-          ./scripts/package-release.sh --version "$version"
+          # workflow_dispatch checks out the requested tag so the artifact matches
+          # it; tags created before the package-release.sh rename still use the
+          # old script name.
+          if [[ -x scripts/package-release.sh ]]; then
+            ./scripts/package-release.sh --version "$version"
+          else
+            ./scripts/package-docker.sh --version "$version"
+          fi
 
       - name: Upload release archive
         uses: actions/upload-artifact@v4
