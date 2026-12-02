@@ -725,3 +725,19 @@
 - 验证：workflow YAML 解析通过；本地 `scripts/package-release.sh --version 0.1.0-preview.4`
   生成 13 MiB 归档，sha256 `5ade2b98f8409eef2eec2d7c7c5aa5baba5bd3f54cb7399ab2d565fdaf666aa9`；
   `npx changelogithub-chinese@1.0.9 --dry` 预览 v0.1.0-preview.4 note 通过。
+
+### 预览版 GitHub Release 补发（2026-12-02）
+- 为 `v0.1.0-preview.1` ~ `v0.1.0-preview.4` 创建 GitHub pre-release；
+  note 由 `changelogithub-chinese@1.0.9` 按 Conventional Commits 生成，包含
+  `@tianxiu2b2t`、commit 短链与 compare 链接，格式与 `python-openbmclapi` 一致。
+  链接：`https://github.com/TTBNetwork/webgateway/releases/tag/<tag>`。
+- `v0.1.0-preview.4` 由 workflow 从 tag `c043b4e` 重新打包并附加
+  `webgateway-linux-amd64.tar.gz`（14,382,873 bytes，sha256
+  `c9fc4902625b428e392292a875e99ea58e334a34a4fa5fcdf769cdad100e7dc4`）与 `.sha256`；
+  更早的 preview 只补发 note，未回填历史二进制。
+- 验证：`workflow_dispatch` run 46922352437 的 `package` 与 `github-release` 均成功
+  （`image` 按设计跳过）；下载 Release asset 后 `sha256sum -c` 通过，
+  归档内 `VERSION` 为 `0.1.0-preview.4`。
+- 分支 push 的 Release run 46921751017（`package` + 运行时镜像 smoke）与
+  CI run 46921750972 均通过；旧 tag 补发时 workflow 自动回退到旧脚本名
+  `scripts/package-docker.sh`。

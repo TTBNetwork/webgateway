@@ -192,12 +192,14 @@ GitHub Release 创建后可以在网页上二次编辑正文；但重跑 workflo
 
 ```bash
 gh workflow run release.yml \
-  --ref feat/ui-rewrite-v1-safeline \
+  --ref <branch> \
   -f tag=v0.1.0-preview.4
 ```
 
 也可以在 Actions 页面选择 `Release` → `Run workflow`，填入已有 tag。
 该模式只执行 `package` 与 `github-release`，不会重复推送镜像。
+workflow 会 checkout 该 tag 并按 tag 内容打包；重命名 `package-release.sh` 之前的旧 tag
+没有新脚本时，会自动回退到 `package-docker.sh`。
 
 如果 workflow 不可用，手工补发：
 
