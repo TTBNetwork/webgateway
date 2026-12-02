@@ -6,14 +6,14 @@
 # services and rolls back automatically if the post-install checks fail.
 #
 # Usage:
-#   .work/compose.sh                    # build + deploy panel and binaries
-#   .work/compose.sh --panel-only       # frontend only (no restart, no downtime)
-#   .work/compose.sh --binaries-only    # dashboard/gateway binaries only
-#   .work/compose.sh --no-build         # reuse target/release + frontend/dist
-#   .work/compose.sh --tests            # run Rust tests before deploying
-#   .work/compose.sh --dry-run          # print the plan and exit
-#   .work/compose.sh --status           # show the target state
-#   .work/compose.sh --rollback [TS]    # restore a backup (default: latest)
+#   scripts/deploy-remote.sh                    # build + deploy panel and binaries
+#   scripts/deploy-remote.sh --panel-only       # frontend only (no restart, no downtime)
+#   scripts/deploy-remote.sh --binaries-only    # dashboard/gateway binaries only
+#   scripts/deploy-remote.sh --no-build         # reuse target/release + frontend/dist
+#   scripts/deploy-remote.sh --tests            # run Rust tests before deploying
+#   scripts/deploy-remote.sh --dry-run          # print the plan and exit
+#   scripts/deploy-remote.sh --status           # show the target state
+#   scripts/deploy-remote.sh --rollback [TS]    # restore a backup (default: latest)
 #
 # Config (environment overrides):
 #   TARGET_HOST=192.168.2.8   TARGET_USER=root
@@ -83,7 +83,7 @@ die() { printf '%s[error]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
-Usage: .work/compose.sh [options]
+Usage: scripts/deploy-remote.sh [options]
 
   --no-build        reuse target/release and dashboard/frontend/dist
   --tests           run Rust tests before deploying
@@ -102,10 +102,10 @@ Environment overrides:
   REMOTE_PANEL_DIR, REMOTE_BIN_DIR, DASHBOARD_SERVICE, GATEWAY_SERVICE.
 
 Examples:
-  .work/compose.sh
-  .work/compose.sh --no-build --panel-only
-  SSH_OPTS="-o ProxyJump=bastion" .work/compose.sh --dry-run
-  .work/compose.sh --rollback 20261129T170327Z
+  scripts/deploy-remote.sh
+  scripts/deploy-remote.sh --no-build --panel-only
+  SSH_OPTS="-o ProxyJump=bastion" scripts/deploy-remote.sh --dry-run
+  scripts/deploy-remote.sh --rollback 20261129T170327Z
 USAGE
 }
 

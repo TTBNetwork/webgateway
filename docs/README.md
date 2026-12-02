@@ -1,0 +1,19 @@
+# 文档索引
+
+| 文档 | 说明 |
+|---|---|
+| [deployment.md](deployment.md) | 生产部署：systemd、Docker/Compose、TLS、升级与回滚 |
+| [release.md](release.md) | 发布流程：版本/tag、检查清单、GitHub Release、镜像标签 |
+| [database.md](database.md) | 数据库 schema、迁移、统计聚合与保留期 |
+| [gateway.md](gateway.md) | 网关生命周期、路由、协议、缓存、限流、指标 |
+| [certificates.md](certificates.md) | 证书上传、ACME 签发、DNS provider 与 acmex 补丁 |
+| [e2e-realtime.md](e2e-realtime.md) | Nezha gRPC / MCSManager WebSocket 联调记录 |
+| [issue-tracker.md](issue-tracker.md) | 功能清单、已知限制、Bug 与风险（维护者 backlog） |
+| [reference/v1-implementation.md](reference/v1-implementation.md) | v1 实现总结，重写时的参考 |
+| [archive/](archive/) | 历史快照，仅作归档，不代表当前状态 |
+
+维护者约定：
+
+- 修改代码后更新根目录 [CHANGELOG.md](../CHANGELOG.md)。
+- 发布前按 [release.md](release.md) 的检查清单执行。
+- 归档文档不要当作现状；当前状态以 [issue-tracker.md](issue-tracker.md) 和源码为准。

@@ -421,44 +421,48 @@ groups:
 feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接入（集中告警、CI DB E2E）。
 ## 13. Docker / Docker Compose 部署
 
-仓库提供以下 Docker 相关文件：
+仓库提供以下 Docker/发布相关文件：
 
 - `Dockerfile`：运行时镜像；不在 Docker 内编译。release 二进制与面板由
-  `scripts/package-docker.sh` 在宿主/CI 构建并压缩为 `release/webgateway-linux-amd64.tar.gz`，
+  `scripts/package-release.sh` 在宿主/CI 构建并压缩为 `release/webgateway-linux-amd64.tar.gz`，
   Dockerfile 仅 `ADD` 该归档；镜像内含 dashboard、gateway、webgateway-mnt 与面板，
   运行时使用非 root UID/GID 10001。
-- `scripts/package-docker.sh`：构建并压缩发布产物（`--no-build` 复用现有 `target/release` 与 `dist`）。
+- `scripts/package-release.sh`：构建并压缩发布产物（`--no-build` 复用现有 `target/release` 与 `dist`）。
 - `docker-compose.example.yml`：面向 GHCR 发布镜像的生产部署示例，包含健康检查、
   只读根文件系统、mnt socket 卷、指标与 HTTP/3 端口说明。
 - `docker.env.example`：`.env` 模板（数据库、密钥、端口、节点身份、指标）。
-- `.github/workflows/docker.yml`：push/PR 构建校验，`v*` 标签发布 GHCR。
+- `.github/workflows/release.yml`：push/PR 构建校验；`v*` 标签构建 GHCR 镜像并创建 GitHub Release。
 
-### 13.1 镜像发布流程
+### 13.1 发布流程与镜像
+
+版本号、发布检查清单、tag 规则、GitHub Release note 格式与回滚方式见
+[release.md](release.md)。这里只列 Docker/镜像相关部分。
 
 - **CI 校验**：任意 push/PR 先在 runner 上构建 Rust/面板产物并压缩，再由运行时 Dockerfile
   打包 amd64 镜像（不推送），并执行 `docker compose config`、hadolint 与运行时布局 smoke test。
 - **正式发布**：在通过 CI 的 commit 上打 tag：
 
   ```bash
-  git tag v0.1.0
+  git tag -a v0.1.0 -m "WebGateway v0.1.0"
   git push origin v0.1.0
   ```
 
-  workflow 构建并推送 `ghcr.io/ttbnetwork/webgateway`：
-  `0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`。
+  `release.yml` 按 `package` → `image` → `github-release` 顺序执行：
+  - 构建并上传 `release/webgateway-linux-amd64.tar.gz` 与 `.sha256`；
+  - 推送 `ghcr.io/ttbnetwork/webgateway`：`0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`；
+  - 用 `changelogithub-chinese` 生成 release note，并把两个发布产物附加到 GitHub Release。
 - 预发布 tag（例如 `v0.1.0-preview.2`）只发布精确版本、`preview` 和 `sha-<short>`，
-  不更新 `latest`、`0.1`、`0`；适合“预览测试版”，stable 发布后 `preview` 仍可继续移动。
-- **手动触发**：在 tag 上运行 `workflow_dispatch` 会发布；普通分支只构建不推送。
-- **权限**：workflow 使用 `GITHUB_TOKEN`（`packages: write`）；
+  不更新 `latest`、`0.1`、`0`；GitHub Release 自动标记为 pre-release。
+- **权限**：workflow 使用 `GITHUB_TOKEN`（`contents: write`、`packages: write`）；
   GHCR 包默认可能是私有，部署机需要 `docker login ghcr.io`，或在包设置中改为 public。
 - **本地构建**：
 
   ```bash
-  ./scripts/package-docker.sh
+  ./scripts/package-release.sh
   docker build -t webgateway:local .
 
   # 或带发布元数据
-  ./scripts/package-docker.sh --version 0.1.0
+  ./scripts/package-release.sh --version 0.1.0
   docker build -t webgateway:0.1.0 \
     --build-arg WEBGATEWAY_VERSION=0.1.0 \
     --build-arg VCS_REF="$(git rev-parse HEAD)" .
@@ -470,7 +474,7 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
   Debian 12 bookworm（glibc 2.36）会报 `GLIBC_2.38 not found`，CI 会实际执行
   dashboard/gateway 来捕获此类不兼容。
 
-- 当前 workflow 只构建 `linux/amd64`；需要 arm64 时在 `docker.yml` 的
+- 当前 workflow 只构建 `linux/amd64`；需要 arm64 时在 `release.yml` 的
   `platforms` 增加 `linux/arm64` 并启用 QEMU（构建时间会明显增加）。
 
 ### 13.2 使用 docker-compose.example.yml 部署
@@ -562,14 +566,14 @@ docker compose -f docker-compose.example.yml ps
 
 ```bash
 cp docker.env.example .env
-./scripts/package-docker.sh
+./scripts/package-release.sh
 docker compose up -d --build
 ```
 
 也可以让生产示例使用本地镜像：
 
 ```bash
-./scripts/package-docker.sh
+./scripts/package-release.sh
 docker build -t webgateway:local .
 WEBGATEWAY_IMAGE=webgateway:local \
   docker compose -f docker-compose.example.yml up -d
@@ -612,20 +616,20 @@ TOTP: 123456
 安全说明：TOTP 是管理员登录因子，所以 mnt 故意只提供本地 socket；能读该 socket/secret 的账号等同于管理员。
 不要把 socket 放到共享目录或挂载给不可信容器。
 
-## 15. 一键部署脚本（`.work/compose.sh`）
+## 15. 一键部署脚本（`scripts/deploy-remote.sh`）
 
 仓库内提供面向 systemd 目标机（默认 `root@192.168.2.8`）的部署脚本，把“构建 → 备份 → 切换 →
 重启 → 校验 → 失败自动回滚”串成一次命令：
 
 ```bash
-.work/compose.sh                  # 构建并部署面板 + dashboard/gateway
-.work/compose.sh --panel-only     # 只发面板（默认不重启，零停机）
-.work/compose.sh --binaries-only  # 只发 dashboard/gateway 二进制
-.work/compose.sh --no-build       # 复用已有 target/release 与 frontend/dist
-.work/compose.sh --tests          # 部署前跑 Rust 测试
-.work/compose.sh --dry-run        # 只打印计划
-.work/compose.sh --status         # 查看目标机状态与最近备份
-.work/compose.sh --rollback [TS]  # 回滚到指定/最近备份
+scripts/deploy-remote.sh                  # 构建并部署面板 + dashboard/gateway
+scripts/deploy-remote.sh --panel-only     # 只发面板（默认不重启，零停机）
+scripts/deploy-remote.sh --binaries-only  # 只发 dashboard/gateway 二进制
+scripts/deploy-remote.sh --no-build       # 复用已有 target/release 与 frontend/dist
+scripts/deploy-remote.sh --tests          # 部署前跑 Rust 测试
+scripts/deploy-remote.sh --dry-run        # 只打印计划
+scripts/deploy-remote.sh --status         # 查看目标机状态与最近备份
+scripts/deploy-remote.sh --rollback [TS]  # 回滚到指定/最近备份
 ```
 
 脚本流程：

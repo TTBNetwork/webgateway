@@ -86,7 +86,7 @@ online_sessions:  server_id=3 started_at=16:51:45 ended_at=NULL ongoing=1
 ### 说明 / 限制
 
 - 访问日志的 `status` 是 HTTP 状态（200），不是 `grpc-status`；`body_length` 为
-  0/NULL（gRPC 没有 Content-Length），已记录在 issue.md（B-19 相关）。
+  0/NULL（gRPC 没有 Content-Length），已记录在 [issue-tracker.md](issue-tracker.md)（B-19 相关）。
 - gRPC 请求走 `state.grpc_client`（HTTP/2-only）；上游为 `http://` 时按 h2c 先验知识连接。
 - Dashboard 把 gRPC 与 Web 放在同一端口，因此站点后端只需指向 8008。
 

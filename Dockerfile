@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1.7
 
 # Runtime-only image. The release artifacts are built OUTSIDE Docker by
-# scripts/package-docker.sh and compressed into release/webgateway-linux-amd64.tar.gz
+# scripts/package-release.sh and compressed into release/webgateway-linux-amd64.tar.gz
 # (the same build-on-the-runner pattern as v1). This Dockerfile never runs
 # cargo, pnpm or node.
 #
 # Build:
-#   ./scripts/package-docker.sh
+#   ./scripts/package-release.sh
 #   docker build -t webgateway:local .
 # Debian 13 (trixie, glibc 2.41): matches v1 and can run release binaries
 # produced on Ubuntu 24.04/26.04 build hosts. Debian 12 bookworm (glibc 2.36)

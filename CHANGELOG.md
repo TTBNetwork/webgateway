@@ -696,3 +696,32 @@
   Headless Chromium 检查 30d/7d 切换、UV/IP、QPS 动图帧变化、深/浅色与 390/768/1024/1440/1920 布局。
 - 未改数据库结构；30d 的历史覆盖仍取决于原始日志保留期，需要更长历史时请提高
   `STATS_RAW_RETENTION_DAYS`（最大 90）。
+
+## 2026-12-02
+
+### 文件整理与文档索引
+- 根目录文档归入 `docs/`：部署 `deployment.md`、数据库 `database.md`、网关 `gateway.md`、
+  证书 `certificates.md`、实时联调 `e2e-realtime.md`、backlog `issue-tracker.md`；
+  v1 总结移到 `docs/reference/v1-implementation.md`。
+- 新增 `README.md`（项目概览、快速开始、下载/发布入口、文档索引、仓库结构）与
+  `docs/README.md`（文档索引）；新增 `docs/archive/` 存放历史快照，并加“已归档”提示。
+- 根目录 `changelog.md` 改为 `CHANGELOG.md`；更新 AGENT、Cargo 注释、前端 README 的引用。
+- `.work/compose.sh` 提升为 `scripts/deploy-remote.sh`（仍用 `.work/tmp` 与
+  `.work/.compose.lock`），`docs/deployment.md` 第 15 节同步更新。
+
+### 发布流程与 GitHub Release
+- `scripts/package-docker.sh` 重命名为 `scripts/package-release.sh`（职责是打包发布产物，
+  不是构建 Docker 镜像）；Dockerfile 与文档引用同步。
+- `.github/workflows/docker.yml` 重命名为 `release.yml`，workflow 名称改为 `Release`：
+  push/PR 仍只构建与冒烟；`v*` tag 依次执行 `package` → `image` → `github-release`。
+- 新增 `github-release` job：用 `changelogithub-chinese@1.0.9` 按 Conventional Commits
+  生成与 `TTB-Network/python-openbmclapi` 相同风格的 release note（✨/🐛/🏎/🧹/♻️/🚨），
+  创建或更新 GitHub Release，并上传 `webgateway-linux-amd64.tar.gz` 与 `.sha256`；
+  预发布 tag 自动标记 pre-release。
+- 支持 `workflow_dispatch` + `tag` 输入补发历史 tag；该模式跳过镜像推送，只重新打包与发布
+  GitHub Release。
+- 新增 `docs/release.md`：版本/tag 规则、Commit 约定、发布前检查、发布/验证、release note
+  格式、补发、回滚、权限与当前发布记录；`docs/deployment.md` 第 13.1 节改为引用该文档。
+- 验证：workflow YAML 解析通过；本地 `scripts/package-release.sh --version 0.1.0-preview.4`
+  生成 13 MiB 归档，sha256 `5ade2b98f8409eef2eec2d7c7c5aa5baba5bd3f54cb7399ab2d565fdaf666aa9`；
+  `npx changelogithub-chinese@1.0.9 --dry` 预览 v0.1.0-preview.4 note 通过。

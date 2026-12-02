@@ -11,9 +11,9 @@
 # The Dockerfile only ADDs this archive; it never runs cargo, pnpm or node.
 #
 # Usage:
-#   ./scripts/package-docker.sh                 # build + package
-#   ./scripts/package-docker.sh --no-build      # reuse target/release + dist
-#   ./scripts/package-docker.sh --version 0.1.0-preview.2
+#   ./scripts/package-release.sh                 # build + package
+#   ./scripts/package-release.sh --no-build      # reuse target/release + dist
+#   ./scripts/package-release.sh --version 0.1.0-preview.2
 #
 # Requirements: bash, cargo, pnpm, node, tar, gzip, sha256sum.
 set -Eeuo pipefail
@@ -28,7 +28,7 @@ OUTPUT_DIR="$ROOT_DIR/release"
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/package-docker.sh [options]
+Usage: scripts/package-release.sh [options]
 
   --no-build          reuse target/release and dashboard/frontend/dist
   --version VALUE     version recorded in the archive (default: git describe)

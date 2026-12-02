@@ -1,28 +1,42 @@
-# Docker image release workflow.
+# Release workflow.
 #
-# The package job builds the release binaries and panel on the runner
-# (outside Docker) and compresses them into
-# release/webgateway-linux-amd64.tar.gz. The image job then runs a runtime-only
-# Dockerfile that ADDs that archive; it never runs cargo, pnpm or node.
+# Every push/PR builds the release artifacts, builds/loads the runtime image and
+# runs smoke tests; nothing is published.
 #
-# Branch push/PR: package + build/load + smoke test, no publish.
-# v* tag: package + build/push to GHCR with semver/latest/sha tags.
-# Pre-release tags such as v0.1.0-preview.2 publish the exact version,
-# a moving preview tag and sha, but do not move latest/0.1/0.
-name: Docker
+# A v* tag publishes the release:
+#   1. package  builds release/webgateway-linux-amd64.tar.gz on the runner
+#      (outside Docker) and uploads it as a workflow artifact.
+#   2. image    runs the runtime-only Dockerfile, pushes the amd64 image to
+#      GHCR with semver/sha tags, and never runs cargo, pnpm or node.
+#   3. github-release generates the release note from Conventional Commits with
+#      changelogithub-chinese and attaches the archive + sha256.
+#
+# Pre-release tags such as v0.1.0-preview.2 publish the exact version, a moving
+# preview tag and sha, but do not move latest/0.1/0; the GitHub Release is
+# marked pre-release automatically.
+#
+# Retry/backfill an existing tag with workflow_dispatch + the tag input. That
+# mode only packages and (re)publishes the GitHub Release; the Docker metadata
+# needs a real tag ref, so the image job is skipped.
+name: Release
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing v* tag to publish (e.g. v0.1.0-preview.4)"
+        required: true
+        type: string
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: docker-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   REGISTRY: ghcr.io
@@ -35,6 +49,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
@@ -48,15 +65,17 @@ jobs:
 
       - name: Build and compress release artifacts
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          version="$(printf '%s' "$GITHUB_REF_NAME" | tr '/' '-')"
+          version="$(printf '%s' "$RELEASE_TAG" | tr '/' '-')"
           version="${version#v}"
-          ./scripts/package-docker.sh --version "$version"
+          ./scripts/package-release.sh --version "$version"
 
       - name: Upload release archive
         uses: actions/upload-artifact@v4
         with:
-          name: webgateway-docker-release
+          name: webgateway-release
           path: |
             release/webgateway-linux-amd64.tar.gz
             release/webgateway-linux-amd64.tar.gz.sha256
@@ -65,6 +84,7 @@ jobs:
   image:
     name: Build image
     needs: package
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -74,7 +94,7 @@ jobs:
       - name: Download release archive
         uses: actions/download-artifact@v4
         with:
-          name: webgateway-docker-release
+          name: webgateway-release
           path: release
 
       - name: Verify release archive
@@ -220,3 +240,68 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: echo "Published ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+
+  github-release:
+    name: Publish GitHub Release
+    needs:
+      - package
+      - image
+    if: |
+      always() && !cancelled()
+      && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+      && needs.package.result == 'success'
+      && (needs.image.result == 'success' || needs.image.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: webgateway-release
+          path: release
+
+      - name: Verify release archive
+        shell: bash
+        run: cd release && sha256sum -c webgateway-linux-amd64.tar.gz.sha256
+
+      - name: Publish release notes
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: npx --yes changelogithub-chinese@1.0.9 --github "$GITHUB_REPOSITORY" --to "$RELEASE_TAG"
+
+      - name: Attach release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            release/webgateway-linux-amd64.tar.gz \
+            release/webgateway-linux-amd64.tar.gz.sha256 \
+            --clobber
+
+      - name: Summarize release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$RELEASE_TAG" \
+            --json url,isPrerelease,assets \
+            --jq '"Release: \(.url)\nPre-release: \(.isPrerelease)\nAssets: \(.assets[].name)"' \
+            >> "$GITHUB_STEP_SUMMARY"

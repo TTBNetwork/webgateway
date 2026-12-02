@@ -25,16 +25,18 @@
 7. `TimeZone` 默认统一为 `UTC+0`：数据库/服务端存储与统计都按 UTC，面板根据用户时区展示
 
 ## 4. v1 总结文档
-在工作目录下的 `AGENT_old_v1.md`
+在工作目录下的 `docs/reference/v1-implementation.md`
 
 ## 5. 额外支援
 1. 若网络不通/下载缓慢可使用 http://192.168.2.253:7890 尝试代理访问
 2. 支持测试域名为 `atxa.top` 然后测试的前缀最好是 `{service}-test.atxa.top` 来，不要影响到别的域名
+3. 当前 `atxa.top` 服务器为 `Tencent DNSPOD` 以及 `Tencent` 密钥在 `.secrets/dnsprovider` 下
+4. 当前我的 `Github` 密钥的权限是全开的，你可以自由提 `Pull Request` 和 `Issue` 在我的仓库下管理，密钥在 `.secrets/github_token`
 
 ## 6. 补充
 1. 日志输出尽量不要出现中文（因为可能要面向国际的东西）
 
 
 ## 7. 收尾
-1. 修改更新之后的东西写入到 `changelog.md`
+1. 修改更新之后的东西写入到 `CHANGELOG.md`
 2. 总结上下文写入到 `.agents/summary-context-{datetime}.md`

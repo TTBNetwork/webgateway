@@ -14,7 +14,7 @@ edition = "2024"
 [patch.crates-io]
 # The published acmex 0.8.0 hardcodes aws-lc-rs's "fips" feature, which fails
 # to build on this toolchain. The vendored copy (same version, same license)
-# only drops that hardcoded feature; see vendor/acmex and changelog.md.
+# only drops that hardcoded feature; see vendor/acmex and CHANGELOG.md.
 acmex = { path = "vendor/acmex" }
 
 [workspace.dependencies]
