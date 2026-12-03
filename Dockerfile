@@ -19,14 +19,15 @@ ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="WebGateway" \
       org.opencontainers.image.description="WebGateway control plane and edge node" \
       org.opencontainers.image.source="https://github.com/TTBNetwork/webgateway" \
-      org.opencontainers.image.documentation="https://github.com/TTBNetwork/webgateway/blob/master/deployment.md" \
+      org.opencontainers.image.documentation="https://github.com/TTBNetwork/webgateway/blob/master/docs/deployment.md" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${WEBGATEWAY_VERSION}"
 
-# curl is used by the Compose healthchecks; ca-certificates is required for
-# ACME and HTTPS upstreams. Keep the runtime free of build toolchains.
+# curl and bash are used by the Compose healthchecks; ca-certificates is
+# required for ACME and HTTPS upstreams. Keep the runtime free of build
+# toolchains.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl libgcc-s1 \
+ && apt-get install -y --no-install-recommends ca-certificates curl libgcc-s1 bash \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 webgateway \
  && useradd --system --uid 10001 --gid webgateway --home-dir /app --shell /usr/sbin/nologin webgateway
