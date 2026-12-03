@@ -22,17 +22,24 @@ declare global {
   }
 }
 
-const props = withDefaults(defineProps<{ option: Record<string, unknown>; map?: boolean }>(), {
-  map: false,
-})
+const props = withDefaults(
+  defineProps<{
+    option: Record<string, unknown>
+    mapName?: string
+    renderer?: 'canvas' | 'svg'
+  }>(),
+  { mapName: '', renderer: 'canvas' },
+)
 
 const element = ref<HTMLDivElement | null>(null)
 let chart: EChartsInstance | null = null
+let echartsInstance: EChartsStatic | null = null
 let observer: ResizeObserver | null = null
 let mounted = true
+let updateSequence = 0
 
 let echartsPromise: Promise<EChartsStatic> | null = null
-let worldPromise: Promise<void> | null = null
+const mapPromises = new Map<string, Promise<void>>()
 
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -77,20 +84,24 @@ async function getECharts(): Promise<EChartsStatic> {
   return echartsPromise
 }
 
-async function getWorld(echarts: EChartsStatic): Promise<void> {
-  if (echarts.getMap('world')) return
-  if (!worldPromise) {
-    worldPromise = loadScript('/echarts/world.js')
+async function ensureMap(echarts: EChartsStatic, name: string): Promise<void> {
+  if (echarts.getMap(name)) return
+  let promise = mapPromises.get(name)
+  if (!promise) {
+    promise = loadScript('/echarts/' + name + '.js')
+    mapPromises.set(name, promise)
   }
-  await worldPromise
+  await promise
+  if (!echarts.getMap(name)) throw new Error('map did not register: ' + name)
 }
 
 async function ensureChart(): Promise<void> {
   if (!element.value || chart) return
   const echarts = await getECharts()
-  if (props.map) await getWorld(echarts)
+  echartsInstance = echarts
+  if (props.mapName) await ensureMap(echarts, props.mapName)
   if (!mounted || !element.value) return
-  chart = echarts.init(element.value, null, { renderer: 'canvas' })
+  chart = echarts.init(element.value, null, { renderer: props.renderer })
   chart.setOption(props.option, true)
   observer = new ResizeObserver(() => chart?.resize())
   observer.observe(element.value)
@@ -103,11 +114,21 @@ onMounted(() => {
 })
 
 watch(
-  () => props.option,
-  (option) => {
+  () => [props.option, props.mapName] as const,
+  async ([option, mapName]) => {
+    const sequence = ++updateSequence
     if (!chart) {
       void ensureChart().catch((error) => console.error('ECharts init failed', error))
       return
+    }
+    if (mapName && echartsInstance) {
+      try {
+        await ensureMap(echartsInstance, mapName)
+      } catch (error) {
+        console.error('ECharts map failed', error)
+        return
+      }
+      if (sequence !== updateSequence) return
     }
     chart.setOption(option, true)
   },

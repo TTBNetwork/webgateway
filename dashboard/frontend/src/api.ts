@@ -7,6 +7,11 @@ export interface TrafficPoint {
   requests: number
 }
 
+export interface IpPoint {
+  bucket: string
+  ips: number
+}
+
 export interface QpsPoint {
   bucket: string
   qps: number
@@ -31,12 +36,12 @@ export interface GeoSummary {
   days: number
   retention_days: number
   countries: Record<string, number>
+  provinces: Record<string, number>
   unknown: number
   nodes: GeoNode[]
 }
 
 export interface Summary {
-  timezone_offset_minutes: number
   websites: number
   certificates: number
   gateways_online: number
@@ -50,7 +55,8 @@ export interface Summary {
   unique_ips_today: number
   requests_size_today: string
   response_size_today: string
-  traffic: TrafficPoint[]
+  ip_traffic: IpPoint[]
+  retention_days: number
 }
 
 export interface Website {
@@ -60,6 +66,8 @@ export interface Website {
   ports: number[]
   backends: unknown
   config: unknown
+  today_requests: number
+  today_traffic: string
   created_at: string
   updated_at: string
 }
@@ -232,17 +240,34 @@ async function login(username: string, code: string): Promise<LoginResponse> {
   return (await response.json()) as LoginResponse
 }
 
+function scopeParams(websiteId?: string, onlySites = false): URLSearchParams {
+  const params = new URLSearchParams()
+  if (websiteId) params.set('website_id', websiteId)
+  if (onlySites) params.set('only_sites', 'true')
+  return params
+}
+
 export const api = {
   login,
   me: () => request<{ user: SessionUser }>('auth/me').then((value) => value.user),
-  summary: () => {
-    // Show "today" in the browser's timezone instead of the database UTC day.
-    const offset = -new Date().getTimezoneOffset()
-    return request<Summary>('summary?tz_offset_minutes=' + String(offset))
+  summary: (days = 1, websiteId?: string, onlySites = false) => {
+    const params = scopeParams(websiteId, onlySites)
+    params.set('days', String(days))
+    return request<Summary>('summary?' + params.toString())
   },
-  websites: () => request<Items<Website>>('websites').then((value) => value.items),
-  geo: (days = 1) => request<GeoSummary>('geo?days=' + String(days)),
-  qps: () => request<QpsResponse>('qps'),
+  websites: () =>
+    request<Items<Website>>(
+      'websites?tz_offset_minutes=' + String(-new Date().getTimezoneOffset()),
+    ).then((value) => value.items),
+  geo: (days = 1, websiteId?: string, onlySites = false) => {
+    const params = scopeParams(websiteId, onlySites)
+    params.set('days', String(days))
+    return request<GeoSummary>('geo?' + params.toString())
+  },
+  qps: (websiteId?: string, onlySites = false) => {
+    const query = scopeParams(websiteId, onlySites).toString()
+    return request<QpsResponse>('qps' + (query ? '?' + query : ''))
+  },
   certificates: () => request<Items<Certificate>>('certificates').then((value) => value.items),
   uploadCertificate: (payload: UploadCertificatePayload) =>
     send<{ id: string; hostnames: string[] }>('certificates', 'POST', payload),

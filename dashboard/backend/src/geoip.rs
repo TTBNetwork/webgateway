@@ -68,12 +68,88 @@ pub fn configured() -> bool {
     instance().is_some()
 }
 
-/// Returns the ISO 3166-1 alpha-2 country code for a public address.
-pub fn lookup_country(ip: IpAddr) -> Option<String> {
+/// Country plus (for China) the first-level province name used by the
+/// ECharts China map. Hong Kong, Macao and Taiwan are surfaced as their own
+/// map regions even though MaxMind stores them as separate country codes.
+#[derive(Debug, Clone)]
+pub struct Region {
+    pub country: String,
+    pub province: Option<String>,
+}
+
+pub fn lookup_region(ip: IpAddr) -> Option<Region> {
     let geo = instance()?;
     let result = geo.reader.lookup(ip).ok()?;
-    result
+    let country = result
         .country
-        .and_then(|country| country.iso_code)
-        .map(|code| code.to_string())
+        .and_then(|country| country.iso_code)?
+        .to_string();
+    let province = match country.as_str() {
+        "CN" => result
+            .subdivisions
+            .as_ref()?
+            .iter()
+            .find_map(|subdivision| subdivision.iso_code.and_then(china_province))
+            .map(str::to_string),
+        "HK" => Some("香港".to_string()),
+        "MO" => Some("澳门".to_string()),
+        "TW" => Some("台湾".to_string()),
+        _ => None,
+    };
+    Some(Region { country, province })
+}
+
+/// GeoLite2 returns ISO 3166-2:CN codes (for example GD); ECharts' China
+/// map uses the short Chinese province names.
+fn china_province(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "BJ" => "北京",
+        "SH" => "上海",
+        "TJ" => "天津",
+        "CQ" => "重庆",
+        "HE" => "河北",
+        "SX" => "山西",
+        "NM" => "内蒙古",
+        "LN" => "辽宁",
+        "JL" => "吉林",
+        "HL" => "黑龙江",
+        "JS" => "江苏",
+        "ZJ" => "浙江",
+        "AH" => "安徽",
+        "FJ" => "福建",
+        "JX" => "江西",
+        "SD" => "山东",
+        "HA" => "河南",
+        "HB" => "湖北",
+        "HN" => "湖南",
+        "GD" => "广东",
+        "GX" => "广西",
+        "HI" => "海南",
+        "SC" => "四川",
+        "GZ" => "贵州",
+        "YN" => "云南",
+        "XZ" => "西藏",
+        "SN" => "陕西",
+        "GS" => "甘肃",
+        "QH" => "青海",
+        "NX" => "宁夏",
+        "XJ" => "新疆",
+        "TW" => "台湾",
+        "HK" => "香港",
+        "MO" => "澳门",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::china_province;
+
+    #[test]
+    fn maps_china_subdivision_codes_to_echarts_names() {
+        assert_eq!(china_province("GD"), Some("广东"));
+        assert_eq!(china_province("BJ"), Some("北京"));
+        assert_eq!(china_province("XJ"), Some("新疆"));
+        assert_eq!(china_province("ZZ"), None);
+    }
 }

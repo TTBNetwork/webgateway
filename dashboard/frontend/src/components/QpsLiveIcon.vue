@@ -11,10 +11,9 @@ withDefaults(defineProps<{ size?: number }>(), { size: 14 })
     fill="currentColor"
     aria-hidden="true"
   >
-    <rect class="qps-live-bar bar-1" x="2.5" y="12" width="3.6" height="9.5" rx="1.8" />
-    <rect class="qps-live-bar bar-2" x="8.2" y="7" width="3.6" height="14.5" rx="1.8" />
-    <rect class="qps-live-bar bar-3" x="13.9" y="9.5" width="3.6" height="12" rx="1.8" />
-    <rect class="qps-live-bar bar-4" x="19.6" y="4.5" width="3.6" height="17" rx="1.8" />
+    <rect class="qps-live-bar bar-1" x="4" y="13" width="3.6" height="8" rx="1.2" />
+    <rect class="qps-live-bar bar-2" x="10.2" y="6.5" width="3.6" height="14.5" rx="1.2" />
+    <rect class="qps-live-bar bar-3" x="16.4" y="10" width="3.6" height="11" rx="1.2" />
   </svg>
 </template>
 
@@ -28,29 +27,29 @@ withDefaults(defineProps<{ size?: number }>(), { size: 14 })
 .qps-live-bar {
   transform-box: fill-box;
   transform-origin: bottom;
-  animation: qps-live 1.35s ease-in-out infinite alternate;
+  animation: qps-live 1.5s ease-in-out infinite alternate;
 }
 
 .bar-2 {
-  animation-delay: 0.16s;
+  animation-delay: 0.5s;
 }
 
 .bar-3 {
-  animation-delay: 0.32s;
-}
-
-.bar-4 {
-  animation-delay: 0.48s;
+  animation-delay: 1s;
 }
 
 @keyframes qps-live {
-  from {
+  0% {
     opacity: 0.45;
-    transform: scaleY(0.38);
+    transform: scaleY(0.3);
   }
-  to {
+  50% {
     opacity: 1;
     transform: scaleY(1);
+  }
+  100% {
+    opacity: 0.6;
+    transform: scaleY(0.55);
   }
 }
 

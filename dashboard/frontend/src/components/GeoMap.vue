@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import EChart from './EChart.vue'
 import worldData from '../assets/world-map.json'
 import type { GeoNode } from '../api'
@@ -38,7 +38,7 @@ function countryName(country: WorldCountry): string {
   return prefs.locale === 'zh' && country.nameZh ? country.nameZh : country.name
 }
 
-function mapName(country: WorldCountry): string {
+function worldMapName(country: WorldCountry): string {
   const alias = country.iso ? ECHARTS_ALIASES[country.iso] : undefined
   return alias ?? country.name
 }
@@ -46,21 +46,20 @@ function mapName(country: WorldCountry): string {
 const props = withDefaults(
   defineProps<{
     countries: Record<string, number>
+    provinces?: Record<string, number>
     nodes: GeoNode[]
     configured?: boolean
     unknown?: number
-    days?: number
-    retentionDays?: number
   }>(),
-  { configured: false, unknown: 0, days: 1, retentionDays: 0 },
+  { provinces: () => ({}), configured: false, unknown: 0 },
 )
-const emit = defineEmits<{ 'update:days': [number] }>()
+const scope = ref<'world' | 'china'>('world')
+const scopeOptions = computed(() => [
+  { value: 'world' as const, label: t('dashboard.geoWorld') },
+  { value: 'china' as const, label: t('dashboard.geoChina') },
+])
 
-const rangeOptions = [
-  { value: 1, label: '24h' },
-  { value: 7, label: '7d' },
-  { value: 30, label: '30d' },
-]
+const mapName = computed(() => (scope.value === 'china' ? 'china' : 'world'))
 
 const normalized = computed(() => {
   const result: { code: string; count: number; feature: WorldCountry }[] = []
@@ -73,32 +72,69 @@ const normalized = computed(() => {
   return result.sort((a, b) => b.count - a.count)
 })
 
-const topSources = computed(() => normalized.value.slice(0, 6))
-const countryCount = computed(() => normalized.value.length)
-const totalSources = computed(() => normalized.value.reduce((sum, item) => sum + item.count, 0))
-const maxSource = computed(() => Math.max(1, ...normalized.value.map((item) => item.count)))
-
-const mapData = computed(() =>
-  normalized.value.map((item) => ({
-    name: mapName(item.feature),
-    value: item.count,
-  })),
+const provinceItems = computed(() =>
+  Object.entries(props.provinces)
+    .filter(([, count]) => count > 0)
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count),
 )
 
-const sourceMarkers = computed(() =>
-  normalized.value.flatMap((item) =>
-    item.feature.coord
-      ? [
-          {
-            name: countryName(item.feature),
-            value: [item.feature.coord[0], item.feature.coord[1], item.count],
-          },
-        ]
-      : [],
+const isChina = computed(() => scope.value === 'china')
+const regionCount = computed(() =>
+  isChina.value ? provinceItems.value.length : normalized.value.length,
+)
+const totalSources = computed(() =>
+  isChina.value
+    ? provinceItems.value.reduce((sum, item) => sum + item.count, 0)
+    : normalized.value.reduce((sum, item) => sum + item.count, 0),
+)
+const maxSource = computed(() =>
+  Math.max(
+    1,
+    ...(isChina.value
+      ? provinceItems.value.map((item) => item.count)
+      : normalized.value.map((item) => item.count)),
   ),
 )
 
+const ranking = computed(() => {
+  if (isChina.value) {
+    return provinceItems.value.slice(0, 6).map((item) => ({
+      key: item.name,
+      label: item.name,
+      count: item.count,
+    }))
+  }
+  return normalized.value.slice(0, 6).map((item) => ({
+    key: item.code,
+    label: countryName(item.feature),
+    count: item.count,
+  }))
+})
+
+const mapData = computed(() =>
+  isChina.value
+    ? provinceItems.value.map((item) => ({ name: item.name, value: item.count }))
+    : normalized.value.map((item) => ({ name: worldMapName(item.feature), value: item.count })),
+)
+
+const sourceMarkers = computed(() =>
+  isChina.value
+    ? []
+    : normalized.value.flatMap((item) =>
+        item.feature.coord
+          ? [
+              {
+                name: countryName(item.feature),
+                value: [item.feature.coord[0], item.feature.coord[1], item.count],
+              },
+            ]
+          : [],
+      ),
+)
+
 const nodeMarkers = computed(() => {
+  if (isChina.value) return []
   const seen = new Map<string, number>()
   return props.nodes.flatMap((node) => {
     const code = (node.country ?? '').toUpperCase()
@@ -150,7 +186,7 @@ const option = computed<Record<string, unknown>>(() => {
       inRange: { color: [theme.mapLand, theme.accent] },
     },
     geo: {
-      map: 'world',
+      map: mapName.value,
       roam: false,
       zoom: 1.05,
       left: 0,
@@ -168,7 +204,7 @@ const option = computed<Record<string, unknown>>(() => {
     series: [
       {
         type: 'map',
-        map: 'world',
+        map: mapName.value,
         geoIndex: 0,
         data: mapData.value,
         selectedMode: false,
@@ -205,15 +241,15 @@ const option = computed<Record<string, unknown>>(() => {
     <div class="card-header geo-header">
       <h3>{{ t('dashboard.geoTitle') }}</h3>
       <div class="geo-modes">
-        <div class="segmented geo-range" role="group">
+        <div class="segmented geo-scope-switch" role="group">
           <button
-            v-for="option in rangeOptions"
+            v-for="option in scopeOptions"
             :key="option.value"
             class="segment"
-            :class="{ active: props.days === option.value }"
+            :class="{ active: scope === option.value }"
             type="button"
-            :aria-pressed="props.days === option.value"
-            @click="emit('update:days', option.value)"
+            :aria-pressed="scope === option.value"
+            @click="scope = option.value"
           >
             {{ option.label }}
           </button>
@@ -222,42 +258,46 @@ const option = computed<Record<string, unknown>>(() => {
       </div>
     </div>
 
-    <div class="geo-canvas">
-      <EChart :option="option" map class="geo-echart" />
+    <div class="geo-body">
+      <div class="geo-canvas">
+        <EChart :option="option" :map-name="mapName" class="geo-echart" />
 
-      <div v-if="topSources.length" class="geo-ranking">
-        <p class="geo-ranking-title">{{ t('dashboard.geoSources') }}</p>
-        <div v-for="item in topSources" :key="item.code" class="geo-ranking-row">
-          <span class="geo-ranking-name">{{ countryName(item.feature) }}</span>
-          <strong>{{ formatNumber(item.count) }}</strong>
-          <i :style="{ width: (item.count / maxSource) * 100 + '%' }"></i>
+        <div v-if="!configured" class="geo-notice">
+          <strong>{{ t('dashboard.geoUnconfigured') }}</strong>
+          <span>{{ t('dashboard.geoUnconfiguredHint') }}</span>
+        </div>
+        <div v-else-if="!totalSources" class="geo-notice">
+          <strong>{{ isChina ? t('dashboard.geoEmptyChina') : t('dashboard.geoEmpty') }}</strong>
+          <span>{{
+            isChina ? t('dashboard.geoEmptyHintChina') : t('dashboard.geoEmptyHint')
+          }}</span>
         </div>
       </div>
 
-      <div v-if="!configured" class="geo-notice">
-        <strong>{{ t('dashboard.geoUnconfigured') }}</strong>
-        <span>{{ t('dashboard.geoUnconfiguredHint') }}</span>
-      </div>
-      <div v-else-if="!sourceMarkers.length" class="geo-notice">
-        <strong>{{ t('dashboard.geoEmpty') }}</strong>
-        <span>{{ t('dashboard.geoEmptyHint') }}</span>
-      </div>
+      <aside v-if="ranking.length" class="geo-ranking">
+        <p class="geo-ranking-title">{{ t('dashboard.geoSources') }}</p>
+        <div v-for="item in ranking" :key="item.key" class="geo-ranking-row">
+          <span class="geo-ranking-name">{{ item.label }}</span>
+          <strong>{{ formatNumber(item.count) }}</strong>
+          <i :style="{ width: (item.count / maxSource) * 100 + '%' }"></i>
+        </div>
+      </aside>
     </div>
 
     <footer class="geo-footer">
       <span>
-        {{ t('dashboard.geoCountries') }} {{ formatNumber(countryCount) }}
+        {{ isChina ? t('dashboard.geoProvinces') : t('dashboard.geoCountries') }}
+        {{ formatNumber(regionCount) }}
         <template v-if="totalSources > 0">
           · {{ formatNumber(totalSources) }} {{ t('dashboard.requests') }}
         </template>
         <template v-if="unknown > 0">
           · {{ t('dashboard.geoUnknown') }} {{ formatNumber(unknown) }}</template
         >
-        <template v-if="retentionDays > 0 && days > retentionDays">
-          · {{ t('dashboard.geoRetention', { days: retentionDays }) }}
-        </template>
       </span>
-      <span>{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span>
+      <span v-if="!isChina"
+        >{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span
+      >
       <span class="geo-attribution">SafeLine 2D · Apache ECharts</span>
     </footer>
   </section>

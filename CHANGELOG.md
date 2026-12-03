@@ -799,3 +799,35 @@
   之后只替换宿主目录里的二进制即可。Docker 的容器重建仍会中断连接，不能用于二进制热更。
 - 2.8 没有 Docker，Docker 容器切换未做实机验证；compose YAML、entrypoint、更新脚本已做
   语法/结构校验。systemd 路径已在 2.8 实机验证。
+
+## 2026-12-03
+
+### 概览筛选、世界/中国地图、独立 IP 趋势与 SafeLine 站点卡片（分支 `feat/dashboard-map-qps-site`）
+- 地理图拆成“世界/中国”两种视图；中国地图按 GeoLite2 的省级 subdivisions 聚合，
+  港澳台单独列出。中国地图数据取自 python-openbmclapi（MIT）的 ECharts 地图资源，
+  页面继续复用 SafeLine/Apache ECharts 世界底图；来源与许可见
+  `dashboard/frontend/public/echarts/NOTICE.md`。
+- 来源排行从地图画布上的浮层改为地图右侧的静态面板；窄屏时排到地图下方，不再遮挡地图。
+- 概览新增筛选栏：
+  - 站点范围：全局 / 仅存在站点（`website_id IS NOT NULL`）/ 单个站点；
+  - 时间范围：24h / 7d / 30d。
+  - 总数指标与地图、独立 IP 趋势按时间/站点过滤；QPS 保持实时 5 分钟并按站点过滤。
+  - 30d 超过原始日志保留期时，页面筛选栏显示保留期提示。
+- 原来 24h 请求流量图改为“独立 IP 请求数”：按 1h（24h）或 1d（7d/30d）分桶统计
+  `count(DISTINCT remote_addr)`。
+- `/api/summary` 改为滚动时间窗并接受 `days` / `website_id` / `only_sites`，
+  返回 `ip_traffic` 与 `retention_days`；`/api/geo` 与 `/api/qps` 增加同样的站点过滤。
+- 站点卡片按 SafeLine 版式重做：左侧图标/反向代理标签/今日请求与今日流量，右侧标题、
+  详情、更多菜单、域名、端口与缓存/健康检查/后端标签；`/api/websites` 新增
+  `today_requests` / `today_traffic`（今日原始日志聚合，按浏览器时区切日）。
+  v2 没有 WAF 拦截数据，因此左侧第二项使用“今日流量”而不是伪造“今日拦截”，
+  底部标签也只展示缓存/健康检查/后端，不伪造 CC/BOT/攻击等能力。
+- QPS 趋势图改为 SVG renderer，柱状参数对齐 python-openbmclapi：
+  `barGap: '0'`、`barMinHeight: 4`、不指定 barWidth（ECharts 自动宽度）、
+  `borderRadius: [2,2,0,0]`、x/y 轴隐藏。
+- QPS 卡片恢复 SafeLine 的两个动图：标题徽标的 3 柱循环动画和右上角的环形旋转图标；
+  两者均为无依赖内联 SVG 动画。
+- 验证：dashboard `fmt` / `clippy` / 28 tests 通过；前端 `format:check` / `lint:check` /
+  `build` 通过；用 beta PostgreSQL 实测 summary/geo/qps/per-site SQL；Headless Chromium
+  验证筛选 URL、世界/中国切换、排行静态布局、QPS SVG/DOM 动图、站点卡片与 390–1920 布局。
+- 未改数据库结构；30d 历史仍受 `STATS_RAW_RETENTION_DAYS` 限制。
