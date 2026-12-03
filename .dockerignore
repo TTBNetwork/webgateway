@@ -10,6 +10,7 @@ old_project
 postgresql-dockerfile
 data
 run
+gateway-bin
 **/node_modules
 dashboard/frontend/dist
 *.log

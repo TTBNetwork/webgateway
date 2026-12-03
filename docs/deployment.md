@@ -602,6 +602,70 @@ WEBGATEWAY_IMAGE=webgateway:local \
 本地 compose 会把面板 `3000` 发布到宿主所有地址；生产请使用
 `docker-compose.example.yml` 的 `127.0.0.1` 绑定和 TLS 反代。
 
+### 13.7 Docker gateway 热更新
+
+gateway 容器现在由 `docker/entrypoint.sh` 启动 `gateway-supervisor` 作为 PID 1；
+compose 把 `${GATEWAY_BIN_DIR:-./gateway-bin}` 只读挂载到容器的 `/app/update`。
+镜像里的 `/app/bin/gateway` 作为初始回退，宿主目录里的
+`gateway-bin/gateway` 一旦存在，supervisor 下一次启动就会使用它。
+
+**首次切换到热更新模式**（当前容器还是直接 `exec /app/bin/gateway`）需要冷重启一次：
+
+```bash
+mkdir -p gateway-bin
+./scripts/package-release.sh
+docker build -t webgateway:local .
+docker compose -f docker-compose.example.yml up -d gateway
+```
+
+必须是包含 `gateway-supervisor` 和 `/app/update` 挂载的新镜像/compose；旧容器没有
+supervisor，直接发 `SIGUSR2` 会终止进程，不能用热更新。
+
+之后更新 gateway 二进制只需要：
+
+```bash
+./scripts/hot-update-gateway-docker.sh /path/to/new/gateway
+```
+
+脚本会：
+
+1. 找到 Compose 的 gateway 容器，确认 PID 1 是 `gateway-supervisor`；
+2. 从容器的 `/app/update` 挂载反查宿主 `GATEWAY_BIN_DIR`；
+3. 把当前二进制保存为 `gateway.previous`，原子替换 `gateway`；
+4. 发送 `docker kill --signal=USR2`，等待日志出现 `hot update complete`；
+5. 如果新二进制没有 ready，恢复 `gateway.previous` 并保留旧进程继续服务。
+
+也可以手动执行：
+
+```bash
+install -m 0755 /path/to/new/gateway /opt/webgateway/gateway-bin/gateway
+docker kill --signal=USR2 webgateway-gateway-1
+docker logs -f webgateway-gateway-1 | grep -E 'hot update|superseded|ready marker'
+```
+
+回滚：
+
+```bash
+./scripts/hot-update-gateway-docker.sh --rollback
+```
+
+注意：
+
+- 二进制更新不要用 `docker compose up -d gateway`；那会重建容器并中断连接。只有
+  镜像/compose 配置（dashboard、端口、环境变量）变化时才重建。
+- `GATEWAY_BIN_DIR` 必须是宿主机可写、容器内只读可见的目录；默认是 compose 文件旁的
+  `./gateway-bin`。脚本会自动从挂载信息读取实际目录。
+- 首次切换、HTTP/3 开启、或容器还没有 supervisor 时仍然需要冷重启；HTTP/3 的 UDP
+  socket 不在热更新范围内。
+- 镜像 tag 不会因为热更新变化；排查版本请直接校验
+  `gateway-bin/gateway` 或容器内 `/app/update/gateway` 的 sha256。
+- gateway 的 `machine_id` 默认读宿主机 `/etc/machine-id`（compose 挂载到
+  `/run/host-machine-id`，`GATEWAY_MACHINE_ID_FILE` 指向它），因此容器重建/热更新不会
+  换节点 ID。同一台宿主跑多个 gateway 容器时，用不同的 `GATEWAY_MACHINE_ID` 显式区分，
+  否则它们会落到同一条 `gateways` 记录。
+- compose 的 gateway `stop_grace_period` 已改为 360s，普通 `docker compose stop` 也给旧
+  进程留出排空时间。
+
 ## 14. mnt 本地运维 CLI
 
 `webgateway-mnt` 通过 Unix socket（默认 `/run/webgateway/mnt.sock`，可用 `MNT_SOCKET` 覆盖；systemd 用

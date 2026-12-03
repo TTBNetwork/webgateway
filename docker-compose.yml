@@ -90,9 +90,14 @@ services:
       GATEWAY_NODE_NAME: ${GATEWAY_NODE_NAME:-docker}
       GATEWAY_NODE_COUNTRY: ${GATEWAY_NODE_COUNTRY:-CN}
       GATEWAY_NODE_CITY: ${GATEWAY_NODE_CITY:-Local}
+      GATEWAY_MACHINE_ID: ${GATEWAY_MACHINE_ID:-}
+      GATEWAY_MACHINE_ID_FILE: /run/host-machine-id
       GATEWAY_CACHE_MAX_SIZE: ${GATEWAY_CACHE_MAX_SIZE:-16777216}
       GATEWAY_MAX_CONNECTIONS: ${GATEWAY_MAX_CONNECTIONS:-1024}
       RUST_LOG: ${GATEWAY_LOG:-gateway=info,shared=info}
+    volumes:
+      - ${GATEWAY_BIN_DIR:-./gateway-bin}:/app/update:ro
+      - ${HOST_MACHINE_ID_FILE:-/etc/machine-id}:/run/host-machine-id:ro
     ports:
       - "80:80"
       - "443:443"
@@ -102,6 +107,7 @@ services:
     depends_on:
       dashboard:
         condition: service_healthy
+    stop_grace_period: 360s
 
   mnt:
     image: webgateway:local

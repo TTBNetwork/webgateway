@@ -6,7 +6,9 @@
 ## 1. 启动与生命周期
 
 1. `wait_for_master_schema`：轮询 `schema_state`，主控未初始化时等待（默认 300s，0 = 无限）。
-2. 节点身份：`machine-id` crate；country、city、name、version 来自配置/环境。
+2. 节点身份：默认 `machine-id` crate；Docker 用 `GATEWAY_MACHINE_ID_FILE` 读取宿主机
+   `/etc/machine-id`（compose 已挂载），或用 `GATEWAY_MACHINE_ID` 显式覆盖；
+   country、city、name、version 来自配置/环境。
 3. 注册 `gateways`：status = online、started_at、last_seen_at；按 machine_id 冲突更新。
 4. 首次全量同步 websites + certificates；之后由 **LISTEN/NOTIFY** 驱动：
    - 订阅 `websites_updater` / `certificates_updater`（INSERT/UPDATE/DELETE；DELETE 由迁移 0002 提供）；
@@ -68,6 +70,8 @@ max_tracked_ips = 100000
 | `DATABASE_URL` | `database.url` |
 | `DATABASE_MAX_CONNECTIONS` / `DATABASE_CONNECT_TIMEOUT` / `DATABASE_WAIT_TIMEOUT` | 同名数据库配置 |
 | `GATEWAY_NODE_NAME` / `GATEWAY_NODE_COUNTRY` / `GATEWAY_NODE_CITY` / `GATEWAY_NODE_ADDRESS` | 节点信息 |
+| `GATEWAY_MACHINE_ID` | 显式节点 ID；为空时回退 |
+| `GATEWAY_MACHINE_ID_FILE` | 从文件读取节点 ID（Docker 指向宿主机 machine-id） |
 | `GATEWAY_PORTS` | 逗号分隔的 TCP 监听端口 |
 | `GATEWAY_HTTP3_PORTS` | 逗号分隔的 UDP 端口（HTTP/3） |
 | `GATEWAY_HTTP3_MAX_CONCURRENT_STREAMS` | 每个 HTTP/3 连接的最大并发 bidi stream（默认 100） |
@@ -458,4 +462,10 @@ supervisor 的流程：
 - 超过 drain 上限的长连接会在旧进程退出时关闭；普通 HTTP 请求、短连接和正在排空的
   请求不受影响。
 - 实测：一次热更新期间持续 300 次请求全部返回预期的 404，没有连接失败；旧进程日志
-  `gateway superseded by a newer instance; leaving it online`，新进程继续监听同一组端口。`
+  `gateway superseded by a newer instance; leaving it online`，新进程继续监听同一组端口。
+
+Docker 部署使用同样机制：entrypoint 以 `gateway-supervisor` 作为 PID 1，compose 把
+`GATEWAY_BIN_DIR` 挂到 `/app/update`；更新宿主机二进制后执行
+[`scripts/hot-update-gateway-docker.sh`](../scripts/hot-update-gateway-docker.sh)，
+用 `docker kill --signal=USR2` 触发切换，不重建容器。首次切换和 HTTP/3 仍需冷重启，
+详见 [deployment.md](deployment.md) 13.7。`

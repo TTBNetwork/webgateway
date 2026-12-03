@@ -10,6 +10,10 @@
 # publishes 80/443 directly. HTTP/3 also needs UDP 443: set
 # GATEWAY_HTTP3_PORTS=443 and uncomment the udp port mapping below.
 #
+# The gateway binary can be hot-updated without recreating the container:
+# GATEWAY_BIN_DIR is mounted at /app/update, then use
+# scripts/hot-update-gateway-docker.sh (see docs/deployment.md 13.7).
+#
 # A PostgreSQL 18 service is included and built from postgresql-dockerfile
 # (uint128/btree_gin). Set POSTGRES_* and DATABASE_URL in .env. To use an
 # external database, change DATABASE_URL and remove/disable the postgres
@@ -140,6 +144,8 @@ services:
       GATEWAY_NODE_COUNTRY: ${GATEWAY_NODE_COUNTRY:-CN}
       GATEWAY_NODE_CITY: ${GATEWAY_NODE_CITY:-Local}
       GATEWAY_NODE_ADDRESS: ${GATEWAY_NODE_ADDRESS:-}
+      GATEWAY_MACHINE_ID: ${GATEWAY_MACHINE_ID:-}
+      GATEWAY_MACHINE_ID_FILE: /run/host-machine-id
       GATEWAY_CACHE_MAX_SIZE: ${GATEWAY_CACHE_MAX_SIZE:-16777216}
       GATEWAY_MAX_CONNECTIONS: ${GATEWAY_MAX_CONNECTIONS:-4096}
       GATEWAY_MAX_HEADER_BYTES: ${GATEWAY_MAX_HEADER_BYTES:-32768}
@@ -151,6 +157,13 @@ services:
       GATEWAY_METRICS_PORT: ${GATEWAY_METRICS_PORT:-9102}
       GATEWAY_METRICS_BIND: ${GATEWAY_METRICS_BIND:-0.0.0.0}
       RUST_LOG: ${GATEWAY_LOG:-gateway=info,shared=info}
+    volumes:
+      # Replaceable gateway binary for a zero-downtime `docker kill -s USR2`.
+      # The image binary is used until this directory contains a gateway file.
+      - ${GATEWAY_BIN_DIR:-./gateway-bin}:/app/update:ro
+      # Stable gateway identity across container recreation; the host file is
+      # read-only and GATEWAY_MACHINE_ID_FILE points at this path.
+      - ${HOST_MACHINE_ID_FILE:-/etc/machine-id}:/run/host-machine-id:ro
     ports:
       - "${GATEWAY_HTTP_BIND:-0.0.0.0}:${GATEWAY_HTTP_PORT:-80}:80"
       - "${GATEWAY_HTTPS_BIND:-0.0.0.0}:${GATEWAY_HTTPS_PORT:-443}:443"
@@ -168,7 +181,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
-    stop_grace_period: 30s
+    stop_grace_period: 360s
 
   # Admin TOTP helper. The socket is local to this compose project.
   #   docker compose -f docker-compose.example.yml --profile tools run --rm mnt admin-totp

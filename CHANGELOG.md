@@ -767,7 +767,7 @@
   初始子进程 + 失败自动重启；收到 `SIGUSR2`（`systemctl reload`）时启动新 gateway，
   等其写 ready 文件后给旧进程发 SIGTERM，旧进程停止 accept 并按
   `GATEWAY_DRAIN_TIMEOUT_SECS`（supervisor 默认 300s）排空。
-- gateway 支持 `GATEWAY_READY_FILE`，在 TCP/HTTP3 监听绑定和首次配置同步完成后写入 PID；
+- gateway 支持 `GATEWAY_READY_FILE`，在 TCP/HTTP/3 监听绑定和首次配置同步完成后写入 PID；
   新增 `GATEWAY_DRAIN_TIMEOUT_SECS`，默认 10s，supervisor 下默认 300s。
 - 修复热更新时旧进程把新进程标记 offline：`gateways.started_at` 作为实例令牌返回并保存，
   `mark_offline` 只在 `started_at` 仍属于自己时更新；旧进程日志
@@ -777,3 +777,23 @@
   300 次请求全部返回 404，无连接失败；旧进程正常 drain 并报告 superseded，新进程继续监听。
 - 限制：只交接 TCP；`GATEWAY_HTTP3_PORTS` 非空时 supervisor 拒绝热更新，HTTP/3 需冷重启；
   首次从没有 `SO_REUSEPORT` 的旧 gateway 升级也需要一次冷重启。
+
+### Docker gateway 热更新（2026-12-02）
+- `docker/entrypoint.sh` 的 `gateway` 分支改为启动 `gateway-supervisor` 作为容器 PID 1；
+  镜像内 `/app/bin/gateway` 作为初始回退，`GATEWAY_UPDATE_BIN` 指向挂载的
+  `/app/update/gateway`，每次启动子进程时重新解析，因此放入新二进制后无需重建容器。
+- `docker-compose.yml` / `docker-compose.example.yml` 增加
+  `${GATEWAY_BIN_DIR:-./gateway-bin}:/app/update:ro` 挂载，gateway 的
+  `stop_grace_period` 改为 360s；`docker.env.example` 增加 `GATEWAY_BIN_DIR`，
+  `.gitignore`/`.dockerignore` 排除 `gateway-bin/`。
+- 新增 `scripts/hot-update-gateway-docker.sh`：校验容器 PID 1 是 supervisor、从
+  `/app/update` 挂载反查宿主目录、备份 `gateway.previous`、原子替换二进制、发送
+  `docker kill --signal=USR2`、等待 `hot update complete`；失败自动恢复 previous。
+  `--rollback` 可回滚。
+- gateway 的 machine_id 增加 `GATEWAY_MACHINE_ID` / `GATEWAY_MACHINE_ID_FILE` 覆盖；
+  compose 把宿主机 `/etc/machine-id` 只读挂到 `/run/host-machine-id`，容器重建或热更新后
+  节点 ID 不再变化。同一宿主多个 gateway 容器需用 `GATEWAY_MACHINE_ID` 显式区分。
+- 首次切换需要冷重建一次容器（旧 entrypoint 没有 supervisor，直接发 SIGUSR2 会终止进程）；
+  之后只替换宿主目录里的二进制即可。Docker 的容器重建仍会中断连接，不能用于二进制热更。
+- 2.8 没有 Docker，Docker 容器切换未做实机验证；compose YAML、entrypoint、更新脚本已做
+  语法/结构校验。systemd 路径已在 2.8 实机验证。

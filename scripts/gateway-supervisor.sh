@@ -36,6 +36,13 @@ log() { printf '[gateway-supervisor] %s\n' "$*" >&2; }
 
 start_child() {
     local mode=$1
+    local bin=$BIN
+    # Docker mounts the replaceable binary at /app/update/gateway. Re-resolve
+    # it on every start so a binary dropped into the mount is picked up by the
+    # next hot update without recreating the container.
+    if [[ -n "${GATEWAY_UPDATE_BIN:-}" && -x "${GATEWAY_UPDATE_BIN}" ]]; then
+        bin=$GATEWAY_UPDATE_BIN
+    fi
     local ready
     ready=$(mktemp "${TMPDIR:-/tmp}/wg-gateway-ready.XXXXXX")
     rm -f "$ready"
@@ -43,9 +50,9 @@ start_child() {
     GATEWAY_READY_FILE="$ready" \
         GATEWAY_HOT_UPDATE="$mode" \
         GATEWAY_DRAIN_TIMEOUT_SECS="${GATEWAY_DRAIN_TIMEOUT_SECS:-300}" \
-        "$BIN" &
+        "$bin" &
     CHILD_PID=$!
-    log "started pid=$CHILD_PID hot_update=$mode"
+    log "started pid=$CHILD_PID hot_update=$mode bin=$bin"
 }
 
 wait_ready() {

@@ -1,6 +1,7 @@
 //! Node identity and gateway registration (online / heartbeat / offline).
 
 use std::{
+    path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -26,10 +27,43 @@ pub struct NodeInfo {
     started_at: Arc<Mutex<Option<String>>>,
 }
 
+fn resolve_machine_id(
+    explicit: Option<&str>,
+    file: Option<&Path>,
+    fallback: impl FnOnce() -> String,
+) -> String {
+    if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        return value.to_string();
+    }
+    if let Some(path) = file {
+        match std::fs::read_to_string(path) {
+            Ok(value) if !value.trim().is_empty() => return value.trim().to_string(),
+            Ok(_) => event!(
+                Level::WARN,
+                path = %path.display(),
+                "gateway machine-id file is empty; falling back to the container machine id"
+            ),
+            Err(error) => event!(
+                Level::WARN,
+                path = %path.display(),
+                %error,
+                "cannot read the gateway machine-id file; falling back to the container machine id"
+            ),
+        }
+    }
+    fallback()
+}
+
 impl NodeInfo {
     pub fn new(config: &NodeConfig) -> Self {
         Self {
-            machine_id: MachineId::get().to_string(),
+            machine_id: resolve_machine_id(
+                std::env::var("GATEWAY_MACHINE_ID").ok().as_deref(),
+                std::env::var_os("GATEWAY_MACHINE_ID_FILE")
+                    .map(std::path::PathBuf::from)
+                    .as_deref(),
+                || MachineId::get().to_string(),
+            ),
             name: config.name.clone(),
             country: config.country.clone(),
             city: config.city.clone(),
@@ -243,5 +277,34 @@ mod tests {
         let mut node = node();
         node.city = Some("上海".to_string());
         assert!(node.header_label().starts_with("cn-"));
+    }
+
+    #[test]
+    fn explicit_machine_id_wins() {
+        let resolved = resolve_machine_id(Some("host-machine"), None, || "fallback".to_string());
+        assert_eq!(resolved, "host-machine");
+    }
+
+    #[test]
+    fn machine_id_file_is_trimmed() {
+        let path = std::env::temp_dir().join(format!(
+            "wg-machine-id-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::write(&path, " host-machine\n").unwrap();
+        let resolved = resolve_machine_id(None, Some(&path), || "fallback".to_string());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(resolved, "host-machine");
+    }
+
+    #[test]
+    fn missing_machine_id_file_falls_back() {
+        let path = std::env::temp_dir().join("wg-machine-id-does-not-exist");
+        let resolved = resolve_machine_id(None, Some(&path), || "fallback".to_string());
+        assert_eq!(resolved, "fallback");
     }
 }

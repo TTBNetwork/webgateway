@@ -13,5 +13,7 @@ run/
 .work/tmp/
 .work/.compose.lock
 
-# Generated Docker release archive (scripts/package-docker.sh)
+# Generated Docker release archive (scripts/package-release.sh)
 release/
+# Host-mounted replaceable gateway binary for Docker hot updates
+gateway-bin/
