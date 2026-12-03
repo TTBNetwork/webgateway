@@ -82,6 +82,8 @@ max_tracked_ips = 100000
 | `GATEWAY_MAX_HEADER_BYTES` | header 上限（最小 8192） |
 | `GATEWAY_MAX_REQUEST_BODY` | 请求体上限 |
 | `GATEWAY_MAX_RESPONSE_BODY` | 响应缓冲上限 |
+| `GATEWAY_CACHE_PERSIST` | 缓存快照文件路径；为空禁用持久化 |
+| `GATEWAY_CACHE_PERSIST_INTERVAL` | 快照写入间隔秒数（默认 60，最小 5） |
 | `GATEWAY_CONNECT_PORTS` | 逗号分隔的 CONNECT 目标端口白名单 |
 | `GATEWAY_METRICS_PORT` | Prometheus 指标监听端口（默认关闭） |
 | `GATEWAY_METRICS_BIND` | 指标监听地址（默认 `127.0.0.1`） |
@@ -113,9 +115,9 @@ max_tracked_ips = 100000
   `metrics_bind` / `GATEWAY_METRICS_BIND` 默认 `127.0.0.1`，只在本机抓取。
 - 指标：
   - 请求：`webgateway_requests_total`、`http3_requests_total`、`websocket_requests_total`、`connect_requests_total`；
-  - 缓存：`cache_hits_total`、`cache_misses_total`、`cache_expired_total`、`cache_stores_total`、
-    `cache_evictions_total`、`cache_rejected_total`、`cache_clears_total`、`cache_entries`、
-    `cache_bytes`、`cache_max_bytes`；
+  - 缓存：`cache_hits_total`、`cache_stale_hits_total`、`cache_misses_total`、`cache_expired_total`、
+    `cache_stores_total`、`cache_evictions_total`、`cache_rejected_total`、`cache_clears_total`、
+    `cache_entries`、`cache_bytes`、`cache_max_bytes`；
   - 连接/在途：`connections_active`、`requests_in_flight`；
   - 访问日志：`access_log_dropped_total`、`access_log_failed_batches_total`、`access_log_queue_available`；
   - 配置：`config_sync_success_total`、`config_sync_failures_total`、`route_hosts`、`certificate_hosts`；
@@ -308,6 +310,7 @@ max_tracked_ips = 100000
   "cache": {
     "enabled": true,
     "ttl": 60,
+    "stale_while_revalidate": 30,
     "content_types": ["text/css", "image/"],
     "max_entry_size": 1048576
   }
@@ -321,16 +324,24 @@ max_tracked_ips = 100000
 - `content_types` 为空表示所有类型；匹配忽略大小写，`image/` 这类以 `/` 结尾的按前缀匹配。
 - TTL 取站点 `ttl` 与上游 `s-maxage` / `max-age` 的较小值。
 - 全局内存上限默认 **16 MiB**（`[server].cache_max_size_bytes` / `GATEWAY_CACHE_MAX_SIZE`），LRU 淘汰；
-  单条上限 `max_entry_size`；重启后缓存清空。
+  单条上限 `max_entry_size`；未配置持久化时重启后缓存清空。
+- `stale_while_revalidate`（秒）开启 stale-while-revalidate：条目超过 TTL 后仍可在该窗口内返回，
+  同时后台用单一 cache key 的 single-flight 回源刷新；刷新失败保留旧条目，下一次请求继续尝试。
+  stale 命中带 `Age` 与 `X-WebGateway-Cache: HIT`，并计入 `cache_stale_hits_total`。
 - 命中：`X-WebGateway-Cache: HIT` + `Age`；未命中：`MISS`；`If-None-Match` 命中返回 304；
   上游无 ETag 时生成弱 ETag。
 - HEAD 不写入缓存，但会从缓存的 GET 响应返回：保留（GET 的）`Content-Length` 等响应头、无 body；
   HEAD + `If-None-Match` 同样可返回 304。
-- 配置同步（NOTIFY）时清空缓存。
+- 配置同步（NOTIFY）时清空缓存；持久化快照只在进程启动的首次配置同步之后加载，
+  之后的 NOTIFY 同步不会重新加载旧快照。
+- 持久化（可选）：`[server].cache_persist_path` / `GATEWAY_CACHE_PERSIST` 指向 JSON 快照，
+  默认每 60s（`cache_persist_interval_secs` / `GATEWAY_CACHE_PERSIST_INTERVAL`，最小 5）原子写入，
+  优雅停机时再写一次；文件权限 0600。启动时丢弃已超过 stale 窗口的条目。
+  快照包含响应 body，需把该文件当作敏感数据保护。
 - 同一 cache key 的并发 miss 会合并：一个请求负责回源填充，其余等待后重查缓存（最多 5s）。
 - HTTP/3 与 HTTP/1.1/HTTP/2 共用同一缓存（同一 cache key / Vary 变体）；
   h3 的 GET/HEAD 同样支持 HIT/MISS、304 与 single-flight。
-- 限制：不缓存 POST、不支持 `stale-while-revalidate`、无持久化/多级缓存；
+- 限制：不缓存 POST、无多级缓存；持久化是单文件快照（不支持多实例共享/并发写）；
   `If-Modified-Since` 已支持（无 `If-None-Match` 时按缓存响应的 `Last-Modified` 返回 304）。
 
 ### 5.5 上游健康检查
@@ -408,6 +419,9 @@ max_tracked_ips = 100000
 - HTTP/3：aioquic 客户端 GET `/h3` → 200，body `http3-upstream-ok`；访问日志 `HTTP/3.0`。
 - 统计：3 条合成日志 → 秒级 30/150 字节；旧秒归并分钟 70/700；旧分归并日 90/900。
 - 缓存：MISS count=1 → HIT count=1 → 304 → 配置更新后 MISS count=2。
+- 缓存 stale / 持久化（2026-12-03）：TTL=1s、stale=30s 时，过期请求立即返回旧条目（Age=2）
+  并在后台回源；下一次请求得到新 body。配置快照文件权限 0600，重启后日志
+  `loaded the persistent cache snapshot restored=1`，GET 直接 HIT（Age=17）。
 - HTTP/3 缓存（2026-12-03）：同一 QUIC 连接 GET MISS → HIT（上游仅回源一次）、
   `If-None-Match: *` 与精确 ETag 均返回 304；HTTP/1.1/HTTP/2 HEAD 从缓存 GET 返回
   `Content-Length` 且无 body。

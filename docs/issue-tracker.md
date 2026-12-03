@@ -54,7 +54,7 @@
 | F-29 | 权重 / 优先级 | ✅ | weight 默认 1；priority 越小越优先；备用组静态 |
 | F-30 | 站点 headers | ✅ | set/remove、$remote_addr/$scheme/$host、逐跳头剔除 |
 | F-31 | 节点标识头 | ✅ | X-WebGateway-Node: cn-shanghai-<16 hex> |
-| F-32 | 缓存 | ⚠️ | 默认 16MiB LRU（可配）、TTL/类型白名单、ETag/304、HIT/MISS/Age；HTTP/1.1·2·3 共用 |
+| F-32 | 缓存 | ✅ | 默认 16MiB LRU（可配）、TTL/类型白名单、ETag/304、HIT/MISS/Age；HTTP/1.1·2·3 共用；stale-while-revalidate + JSON 快照持久化（2026-12-03） |
 
 ### 1.4 管理面板
 
@@ -117,7 +117,7 @@
 | P-02 | gRPC | 已在 Nezha 上验证；`grpc-status`/`grpc-message` trailer 已写入访问日志 headers；无 gRPC-Web |
 | P-03 | WebSocket | 握手后关闭时会追加带总/上行/下行字节与持续时间的关闭记录；无 mTLS / SNI 覆盖；wss 与后端 base path 已支持（2026-11-19） |
 | P-04 | CONNECT | 仅 h1；400/403 日志与全局端口白名单已实现；支持站点级 `connect.enabled/ports`；无鉴权 / mTLS；无 HTTP/2 extended CONNECT |
-| P-05 | 缓存 | h1/h2/h3 共用；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并已支持；仍无持久化/stale-while-revalidate；配置同步清空全部 |
+| P-05 | 缓存 | h1/h2/h3 共用；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并/stale-while-revalidate/单文件持久化已支持；仍无多级缓存；配置同步清空内存缓存 |
 | P-06 | 访问日志 | chunked 请求/响应按实际字节记录；WS/CONNECT 关闭行记录字节/时长；headers 重复键仍会被覆盖；已修复 writer 退出 flush |
 | P-07 | 统计 | 分钟/日 `total_ips` 已从原始日志去重；原始保留期可配（7..90 天）；sizes 仍依赖日志 Content-Length；边界分区仍逐行 DELETE |
 | P-08 | 上游 TLS | 只信 webpki + ca_file，不读系统 native roots；无 mTLS/SNI 覆盖 |
@@ -156,7 +156,7 @@
 - U-20 配置热加载（证书/CA 目前需重启或 NOTIFY）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
 - U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃计数，未落盘/未暴露 /metrics）
-- U-23 缓存持久化、多级缓存、命中率（single-flight 已实现）
+- U-23 多级缓存、跨实例共享缓存（单文件持久化、stale-while-revalidate、single-flight 已实现）
 - U-24 OpenAPI / API 文档
 
 ### 3.4 前端
@@ -265,7 +265,9 @@
   （保留 Content-Length、无 body）；`If-None-Match` 对 GET/HEAD 返回 304。
 - 已修复：`If-Modified-Since`（无 If-None-Match 时按 Last-Modified 返回 304）；
   同一 cache key 的并发 miss 由单飞 leader 填充，follower 等待后重查。
-- 仍存在：任意配置/证书 NOTIFY 清空全部缓存；不支持 stale-while-revalidate/持久化。
+- 已修复（2026-12-03）：`stale_while_revalidate`（stale 命中立即返回 + 后台 single-flight 回源）与
+  单文件 JSON 快照持久化（启动加载、周期/停机保存、0600 权限）。
+- 仍存在：任意配置/证书 NOTIFY 清空全部内存缓存；持久化快照不跨实例共享。
 - 实测：gzip/br/无编码三个变体分别 MISS 并缓存各自 body，gzip 重复请求 HIT；
   HEAD 命中返回 HIT + Content-Length=8 且无 body；GET/HEAD + If-None-Match 均 304。
 - 位置：gateway/src/cache.rs、gateway/src/proxy.rs
@@ -409,10 +411,10 @@
    ~~B-04 h3 流式请求/响应 + drain + 缓存~~ ✅
 4. U-11/U-13：h3 流式/Alt-Svc、h2 extended CONNECT
 5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查~~ ✅（熔断未做）；
-   U-23：缓存持久化（single-flight 已完成）
+   ~~U-23：缓存持久化/stale-while-revalidate~~ ✅（多级缓存未做）
 6. ~~B-08/B-14 统计准确性 + 时区~~ ✅（sizes 精度仍为 CL 估算）；
 7. ~~B-21：合并分支、清理 PR 栈~~ ✅（master / v1 重整完成，feature 分支已删除）
-8. 剩余增强：B-30 refresh token / 每用户 API Key / 服务令牌过期；缓存持久化/stale-while-revalidate；
+8. 剩余增强：B-30 refresh token / 每用户 API Key / 服务令牌过期；多级缓存；
    WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
    统计 sizes 精度（含 chunked 实际字节统计，v1 已实现——下一编码批次）
 ---
@@ -444,6 +446,10 @@
 
 ## 8. 2026-12-03 网关增量
 
+- **缓存持久化与 stale-while-revalidate（U-23/P-05/B-09）**：站点 `cache.stale_while_revalidate`
+  （秒）让过期条目在窗口内立即返回并后台 single-flight 回源；`[server].cache_persist_path` /
+  `GATEWAY_CACHE_PERSIST` 启用 JSON 快照（0600，周期/停机保存，启动首次同步后加载），
+  超过 stale 窗口的条目丢弃。新增 `webgateway_cache_stale_hits_total`。
 - **HTTP/3 请求体流式（B-04/P-01）**：split QUIC stream 后把 recv half 直接作为上游请求体；
   声明超限 413、流式超限 502；请求字节按上游实际消费计数。
 - **HTTP/3 缓存（B-04/P-01/P-05）**：h3 的 GET/HEAD 进入与 h1/h2 相同的缓存、
@@ -456,6 +462,7 @@
   beta 库临时站点 + aioquic：同一 QUIC 连接 GET MISS→HIT（上游仅一次回源）、
   `If-None-Match: *`/精确 ETag 304；512 KiB Content-Length 与 chunked 上传均完整到达上游，
   访问日志请求字节 524288；声明 2 MiB 返回 413、chunked 2 MiB 返回 502；
-  HTTP/1.1/HTTP/2 HEAD 命中缓存；测试行已清理。
+  HTTP/1.1/HTTP/2 HEAD 命中缓存；TTL=1s + stale=30s 时过期请求返回旧条目并后台回源；
+  快照重启后 `restored=1` 且 GET HIT（Age=17）；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

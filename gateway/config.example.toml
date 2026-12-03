@@ -26,6 +26,10 @@ ports = [80, 443]
 # http3_max_concurrent_streams = 100
 # Global in-memory cache limit (default 16 MiB).
 # cache_max_size_bytes = 16777216
+# Persist the cache across restarts (file mode 0600); empty disables.
+# cache_persist_path = "/var/lib/webgateway/cache.json"
+# Snapshot interval in seconds (default 60, minimum 5).
+# cache_persist_interval_secs = 60
 # Concurrent TCP connections across all listeners (default 4096).
 # max_connections = 4096
 # HTTP/1 buffer / HTTP/2 header-list limit (default 32 KiB, minimum 8 KiB).

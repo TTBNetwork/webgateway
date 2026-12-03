@@ -23,6 +23,7 @@ mod upgrade;
 
 use std::{
     net::IpAddr,
+    path::PathBuf,
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -90,6 +91,8 @@ async fn run() -> anyhow::Result<()> {
         config.upstream_tls.insecure,
         StateLimits {
             cache_max_size_bytes: config.server.cache_max_size_bytes,
+            cache_persist_path: config.server.cache_persist_path.clone().map(PathBuf::from),
+            cache_persist_interval_secs: config.server.cache_persist_interval_secs,
             max_request_body_bytes: config.server.max_request_body_bytes,
             max_response_body_bytes: config.server.max_response_body_bytes,
             max_header_bytes: config.server.max_header_bytes,
@@ -98,6 +101,33 @@ async fn run() -> anyhow::Result<()> {
             rate_limit: config.server.rate_limit.clone(),
         },
     )?);
+
+    let cache_persist_task = state.cache_persist_path.as_ref().map(|path| {
+        let state = state.clone();
+        let path = path.clone();
+        let interval_secs = state.cache_persist_interval_secs;
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                match state.cache.save_to_path(&path) {
+                    Ok(entries) => event!(
+                        Level::DEBUG,
+                        path = %path.display(),
+                        entries,
+                        "persistent cache snapshot written"
+                    ),
+                    Err(error) => event!(
+                        Level::WARN,
+                        path = %path.display(),
+                        %error,
+                        "failed to write the persistent cache snapshot"
+                    ),
+                }
+            }
+        })
+    });
 
     let bind: IpAddr = config
         .server
@@ -126,6 +156,21 @@ async fn run() -> anyhow::Result<()> {
     let initial_sync = sync::sync_once(&database, &state, &config.server.ports).await;
     metrics::record_sync_result(initial_sync.is_ok());
     let (mut ports, mut watermark) = initial_sync.context("initial configuration sync failed")?;
+    // Restore after the initial sync, because applying the configuration clears
+    // the in-memory cache.
+    match state.load_cache() {
+        Ok(0) => {}
+        Ok(restored) => event!(
+            Level::INFO,
+            restored,
+            "loaded the persistent cache snapshot"
+        ),
+        Err(error) => event!(
+            Level::WARN,
+            %error,
+            "failed to load the persistent cache snapshot"
+        ),
+    }
     listeners.reconcile(&ports, state.clone())?;
 
     let mut http3 = if config.server.http3_ports.is_empty() {
@@ -245,6 +290,17 @@ async fn run() -> anyhow::Result<()> {
     }
     log_writer.shutdown().await;
     heartbeat.abort();
+    if let Some(task) = cache_persist_task {
+        task.abort();
+    }
+    match state.save_cache() {
+        Ok(entries) => event!(
+            Level::INFO,
+            entries,
+            "persistent cache snapshot saved during shutdown"
+        ),
+        Err(error) => event!(Level::WARN, %error, "failed to save the persistent cache snapshot"),
+    }
     node.mark_offline(&database).await?;
     database.pool().close().await;
 

@@ -25,7 +25,9 @@ use tracing::{Level, event};
 use crate::access;
 use crate::cache::{CacheConfig, CachedResponse};
 use crate::error_page::Presentation;
-use crate::state::{AppState, Backend, BoxError, CacheFlightGuard, GatewayBody, MatchContext};
+use crate::state::{
+    AppState, Backend, BoxError, CacheFlightGuard, GatewayBody, MatchContext, Site,
+};
 
 pub type ProxyBody = GatewayBody;
 
@@ -171,10 +173,22 @@ pub async fn handle(
 
     if cache_lookup && let Some(cached) = state.cache.get(&cache_lookup_key, &cache_request_headers)
     {
+        if cached.stale {
+            spawn_cache_refresh(
+                state.clone(),
+                site.clone(),
+                raw_host.clone(),
+                request.uri().clone(),
+                cache_request_headers.clone(),
+                cache_lookup_key.clone(),
+                scheme,
+                client_ip,
+            );
+        }
         return cache_hit_response(
             &state,
             &request_log,
-            cached,
+            cached.response,
             request.headers(),
             request_version,
             method_label == "HEAD",
@@ -197,10 +211,22 @@ pub async fn handle(
             .is_ok()
             && let Some(cached) = state.cache.get(&cache_lookup_key, &cache_request_headers)
         {
+            if cached.stale {
+                spawn_cache_refresh(
+                    state.clone(),
+                    site.clone(),
+                    raw_host.clone(),
+                    request.uri().clone(),
+                    cache_request_headers.clone(),
+                    cache_lookup_key.clone(),
+                    scheme,
+                    client_ip,
+                );
+            }
             return cache_hit_response(
                 &state,
                 &request_log,
-                cached,
+                cached.response,
                 request.headers(),
                 request_version,
                 method_label == "HEAD",
@@ -455,6 +481,7 @@ pub async fn handle(
                     etag: Some(etag),
                 },
                 cache_ttl(&site.cache, &response_headers),
+                Duration::from_secs(site.cache.stale_while_revalidate_secs),
                 &cache_request_headers,
             );
         }
@@ -600,10 +627,22 @@ pub async fn handle_h3(
     let cache_request_headers = headers.clone();
 
     if cache_lookup && let Some(cached) = state.cache.get(&cache_key, &cache_request_headers) {
+        if cached.stale {
+            spawn_cache_refresh(
+                state.clone(),
+                site.clone(),
+                raw_host.clone(),
+                uri.clone(),
+                cache_request_headers.clone(),
+                cache_key.clone(),
+                scheme,
+                client_ip,
+            );
+        }
         return cache_hit_response(
             &state,
             &request_log,
-            cached,
+            cached.response,
             &cache_request_headers,
             version,
             method == http::Method::HEAD,
@@ -620,10 +659,22 @@ pub async fn handle_h3(
             .is_ok()
             && let Some(cached) = state.cache.get(&cache_key, &cache_request_headers)
         {
+            if cached.stale {
+                spawn_cache_refresh(
+                    state.clone(),
+                    site.clone(),
+                    raw_host.clone(),
+                    uri.clone(),
+                    cache_request_headers.clone(),
+                    cache_key.clone(),
+                    scheme,
+                    client_ip,
+                );
+            }
             return cache_hit_response(
                 &state,
                 &request_log,
-                cached,
+                cached.response,
                 &cache_request_headers,
                 version,
                 method == http::Method::HEAD,
@@ -810,6 +861,7 @@ pub async fn handle_h3(
                     etag: Some(etag),
                 },
                 cache_ttl(&site.cache, &response_headers),
+                Duration::from_secs(site.cache.stale_while_revalidate_secs),
                 &cache_request_headers,
             );
         }
@@ -971,6 +1023,168 @@ fn cache_header() -> HeaderName {
     HeaderName::from_static("x-webgateway-cache")
 }
 
+/// Start a background stale-while-revalidate fill. Only one task per cache
+/// key runs; failures leave the stale entry in place until it expires.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cache_refresh(
+    state: Arc<AppState>,
+    site: Arc<Site>,
+    raw_host: String,
+    uri: Uri,
+    request_headers: HeaderMap,
+    cache_key: String,
+    scheme: &'static str,
+    client_ip: IpAddr,
+) {
+    tokio::spawn(async move {
+        let (_flight, leader) = state.begin_cache_flight(&cache_key);
+        if !leader {
+            return;
+        }
+        let _guard = CacheFlightGuard::new(state.clone(), cache_key.clone());
+        if let Err(error) = refresh_cache_entry(
+            &state,
+            &site,
+            &raw_host,
+            &uri,
+            &request_headers,
+            &cache_key,
+            scheme,
+            client_ip,
+        )
+        .await
+        {
+            event!(Level::DEBUG, %error, "stale cache revalidation failed");
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn refresh_cache_entry(
+    state: &AppState,
+    site: &Site,
+    raw_host: &str,
+    uri: &Uri,
+    request_headers: &HeaderMap,
+    cache_key: &str,
+    scheme: &'static str,
+    client_ip: IpAddr,
+) -> anyhow::Result<()> {
+    let path = uri
+        .path_and_query()
+        .map(|value| value.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+    let query = uri.query().map(str::to_string);
+    let user_agent = request_headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let context = MatchContext {
+        path: &path,
+        query: query.as_deref(),
+        method: "GET",
+        user_agent: user_agent.as_deref(),
+    };
+    let Some(backend) = site
+        .next_backend(&context, Some(&state.backend_health))
+        .cloned()
+    else {
+        anyhow::bail!("no backend available for cache revalidation");
+    };
+    let upstream_uri = build_upstream_uri(&backend, uri)?;
+
+    let mut headers = request_headers.clone();
+    remove_hop_by_hop(&mut headers);
+    headers.remove(header::IF_NONE_MATCH);
+    headers.remove(header::IF_MODIFIED_SINCE);
+    if !raw_host.is_empty()
+        && let Ok(value) = HeaderValue::from_str(raw_host)
+    {
+        headers.insert(header::HOST, value);
+    }
+    site.headers
+        .apply(&mut headers, raw_host, scheme, client_ip);
+
+    let body = Full::new(Bytes::new())
+        .map_err(|never: Infallible| -> BoxError { match never {} })
+        .boxed();
+    let mut upstream_request = Request::builder()
+        .method(http::Method::GET)
+        .uri(upstream_uri)
+        .version(Version::HTTP_11)
+        .body(body)?;
+    *upstream_request.headers_mut() = headers;
+
+    let upstream_clients = state.clients_for(site);
+    let upstream_response = match tokio::time::timeout(
+        Duration::from_secs(60),
+        upstream_clients.client.request(upstream_request),
+    )
+    .await
+    {
+        Ok(Ok(response)) => {
+            crate::health::record_passive(state, site, &backend, true);
+            response
+        }
+        Ok(Err(error)) => {
+            crate::health::record_passive(state, site, &backend, false);
+            return Err(error).context("cache revalidation request failed");
+        }
+        Err(_) => {
+            crate::health::record_passive(state, site, &backend, false);
+            anyhow::bail!("cache revalidation request timed out");
+        }
+    };
+
+    let status = upstream_response.status();
+    let mut response_headers = upstream_response.headers().clone();
+    remove_hop_by_hop(&mut response_headers);
+    response_headers.insert(header::SERVER, HeaderValue::from_static("WebGateway"));
+    if let Ok(value) = HeaderValue::from_str(&state.node.header_label()) {
+        response_headers.insert(HeaderName::from_static("x-webgateway-node"), value);
+    }
+
+    let declared_length = response_headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let response_limit = site.cache.max_entry_size.min(state.max_response_body_bytes);
+    if status != StatusCode::OK
+        || !response_cacheable(&response_headers, &site.cache)
+        || !declared_length.is_some_and(|length| length <= response_limit)
+    {
+        return Ok(());
+    }
+
+    let bytes = match upstream_response.into_body().collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(error) => return Err(error).context("failed to read the revalidated body"),
+    };
+    if bytes.len() as u64 > response_limit {
+        return Ok(());
+    }
+    let etag = response_headers
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| weak_etag(&bytes));
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response_headers.insert(header::ETAG, value);
+    }
+    state.cache.insert(
+        cache_key.to_string(),
+        CachedResponse {
+            status,
+            headers: response_headers.clone(),
+            body: bytes,
+            etag: Some(etag),
+        },
+        cache_ttl(&site.cache, &response_headers),
+        Duration::from_secs(site.cache.stale_while_revalidate_secs),
+        request_headers,
+    );
+    Ok(())
+}
 fn cache_hit_response(
     state: &AppState,
     request: &crate::access::RequestLog,

@@ -30,6 +30,7 @@ static WEBSOCKET_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static CONNECT_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_STALE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_EXPIRED: AtomicU64 = AtomicU64::new(0);
 static CACHE_STORES: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +88,10 @@ pub fn record_health_check(success: bool) {
 
 pub fn cache_hit() {
     bump(&CACHE_HITS);
+}
+
+pub fn cache_stale_hit() {
+    bump(&CACHE_STALE_HITS);
 }
 
 pub fn cache_miss() {
@@ -153,6 +158,7 @@ pub(crate) struct Snapshot {
     websocket_requests: u64,
     connect_requests: u64,
     cache_hits: u64,
+    cache_stale_hits: u64,
     cache_misses: u64,
     cache_expired: u64,
     cache_stores: u64,
@@ -231,6 +237,11 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
         snapshot.connect_requests,
     );
     counter(&mut out, "webgateway_cache_hits_total", snapshot.cache_hits);
+    counter(
+        &mut out,
+        "webgateway_cache_stale_hits_total",
+        snapshot.cache_stale_hits,
+    );
     counter(
         &mut out,
         "webgateway_cache_misses_total",
@@ -349,6 +360,7 @@ fn snapshot(state: &AppState) -> Snapshot {
         websocket_requests: WEBSOCKET_REQUESTS.load(Ordering::Relaxed),
         connect_requests: CONNECT_REQUESTS.load(Ordering::Relaxed),
         cache_hits: CACHE_HITS.load(Ordering::Relaxed),
+        cache_stale_hits: CACHE_STALE_HITS.load(Ordering::Relaxed),
         cache_misses: CACHE_MISSES.load(Ordering::Relaxed),
         cache_expired: CACHE_EXPIRED.load(Ordering::Relaxed),
         cache_stores: CACHE_STORES.load(Ordering::Relaxed),
@@ -443,6 +455,7 @@ mod tests {
             websocket_requests: 1,
             connect_requests: 1,
             cache_hits: 3,
+            cache_stale_hits: 1,
             cache_misses: 4,
             cache_expired: 1,
             cache_stores: 4,

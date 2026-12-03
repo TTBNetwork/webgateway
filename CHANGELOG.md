@@ -855,3 +855,17 @@
   到达上游、访问日志请求字节 524288；2 MiB 声明返回 413、2 MiB chunked 返回 502；
   HTTP/1.1 POST 5 字节日志为 5；缓存 MISS→HIT/304 回归通过；测试数据已清理。
 - 限制：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers 转发仍未实现。
+
+### 网关缓存持久化与 stale-while-revalidate（分支 `feat/gateway-cache-persist`）
+- 站点 `websites.config.cache.stale_while_revalidate`（秒）启用 stale-while-revalidate：条目超过 TTL
+  后仍返回旧响应（带 `Age`、`X-WebGateway-Cache: HIT`），同时按 cache key single-flight 后台回源；
+  刷新失败保留旧条目，下一次请求继续尝试。
+- 新增 `webgateway_cache_stale_hits_total`；过期条目在 stale 窗口结束后才真正删除。
+- `[server].cache_persist_path` / `GATEWAY_CACHE_PERSIST` 启用 JSON 快照持久化；
+  `cache_persist_interval_secs` / `GATEWAY_CACHE_PERSIST_INTERVAL` 控制周期（默认 60s，最小 5s）。
+  快照原子写入、权限 0600，优雅停机再写一次；启动时在首次配置同步后加载（避免被 `apply_config` 清空），
+  丢弃超过 stale 窗口的条目。
+- 验证：gateway 65 单测 + clippy；beta 库 + 本地上游：TTL=1s/stale=30s 时过期请求立即返回 cache-2、
+  后台回源后下一请求得到 cache-3；快照文件 0600，重启日志 `loaded the persistent cache snapshot restored=1`，
+  GET HIT（Age=17）。测试站点/日志/快照已清理。
+- 限制：快照是单文件，不支持多实例共享；配置 NOTIFY 同步仍清空内存缓存（不重载旧快照）；无多级缓存。

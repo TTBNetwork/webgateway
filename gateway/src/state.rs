@@ -175,6 +175,8 @@ pub fn upstream_connector(tls: rustls::ClientConfig) -> UpstreamConnector {
 /// Runtime limits assembled from [server] configuration.
 pub struct StateLimits {
     pub cache_max_size_bytes: u64,
+    pub cache_persist_path: Option<PathBuf>,
+    pub cache_persist_interval_secs: u64,
     pub max_request_body_bytes: u64,
     pub max_response_body_bytes: u64,
     pub max_header_bytes: usize,
@@ -191,6 +193,9 @@ pub struct AppState {
     default_upstream_clients: Arc<UpstreamClients>,
     upstream_clients: RwLock<HashMap<UpstreamTlsProfile, Arc<UpstreamClients>>>,
     pub cache: Cache,
+    /// Optional path for a persistent cache snapshot.
+    pub cache_persist_path: Option<PathBuf>,
+    pub cache_persist_interval_secs: u64,
     /// In-flight cache fills, keyed by cache key, for request coalescing.
     cache_flights: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub logs: mpsc::Sender<AccessEvent>,
@@ -219,6 +224,8 @@ impl AppState {
     ) -> anyhow::Result<Self> {
         let StateLimits {
             cache_max_size_bytes,
+            cache_persist_path,
+            cache_persist_interval_secs,
             max_request_body_bytes,
             max_response_body_bytes,
             max_header_bytes,
@@ -238,6 +245,8 @@ impl AppState {
             default_upstream_clients.clone(),
         );
 
+        let cache = Cache::new(cache_max_size_bytes);
+
         Ok(Self {
             routing: RwLock::new(Arc::new(Routing::default())),
             certs,
@@ -245,7 +254,9 @@ impl AppState {
             default_upstream_tls,
             default_upstream_clients,
             upstream_clients: RwLock::new(clients),
-            cache: Cache::new(cache_max_size_bytes),
+            cache,
+            cache_persist_path,
+            cache_persist_interval_secs,
             cache_flights: Mutex::new(HashMap::new()),
             rate_limiter: RateLimiter::new(rate_limit),
             backend_health: Arc::new(BackendHealth::default()),
@@ -281,6 +292,23 @@ impl AppState {
             .expect("upstream client lock poisoned");
         clients.clear();
         clients.insert(default_profile, default_clients);
+    }
+
+    /// Load the cache snapshot after the initial configuration sync, which
+    /// clears the in-memory cache.
+    pub fn load_cache(&self) -> anyhow::Result<usize> {
+        match self.cache_persist_path.as_deref() {
+            Some(path) => self.cache.load_from_path(path),
+            None => Ok(0),
+        }
+    }
+
+    /// Persist the cache when a snapshot path is configured.
+    pub fn save_cache(&self) -> anyhow::Result<usize> {
+        match self.cache_persist_path.as_deref() {
+            Some(path) => self.cache.save_to_path(path),
+            None => Ok(0),
+        }
     }
 
     /// Return the cached upstream client set for a site, falling back to the

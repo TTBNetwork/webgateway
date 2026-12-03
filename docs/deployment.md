@@ -290,7 +290,7 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 | P2 | 健康状态为单节点 | 站点级主动探测 + 被动失败标记已实现；无跨节点健康状态、无熔断/半开（P-10/U-17 部分修复） |
 | P3 | WAF/CC 暂缓 | 已有每客户端 IP 令牌桶限流（429 + Retry-After）；WAF/CC/UA 规则按用户要求暂缓，全局配额未实现 |
 | P2 | HTTP/3 剩余项 | 请求/响应已流式、已参与停机 drain、已接入共享缓存；仍无 h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers 转发（B-04/P-01 剩余） |
-| P2 | 缓存增强 | `Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并已支持；无 stale-while-revalidate、持久化（B-09 部分修复） |
+| P2 | 缓存剩余项 | `Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/single-flight/stale-while-revalidate/单文件持久化已支持；仍无多级缓存或跨实例共享（B-09/U-23 剩余） |
 | P2 | 登录限流单实例 | 进程内计数，多实例不共享（B-29） |
 | P2 | CI 无 DB E2E | shared 集成测试在 CI 中跳过；h3/WS/gRPC 仅本地验证（U-31/B-22） |
 | P2 | 版本与分页 | 面板版本/schema 硬编码、列表无服务端分页（B-17/B-18） |

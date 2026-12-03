@@ -2,14 +2,21 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
+    path::Path,
     sync::RwLock,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::Context;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use serde::{Deserialize, Serialize};
 
 use crate::metrics;
+
+const PERSIST_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CacheConfig {
@@ -21,6 +28,10 @@ pub struct CacheConfig {
     pub content_types: Vec<String>,
     #[serde(default = "default_max_entry")]
     pub max_entry_size: u64,
+    /// How long an expired entry may still be served while a background
+    /// revalidation runs. Zero disables stale-while-revalidate.
+    #[serde(default, rename = "stale_while_revalidate")]
+    pub stale_while_revalidate_secs: u64,
 }
 
 impl Default for CacheConfig {
@@ -30,6 +41,7 @@ impl Default for CacheConfig {
             ttl_secs: default_ttl(),
             content_types: Vec::new(),
             max_entry_size: default_max_entry(),
+            stale_while_revalidate_secs: 0,
         }
     }
 }
@@ -75,6 +87,36 @@ pub struct CachedResponse {
     pub headers: HeaderMap,
     pub body: Bytes,
     pub etag: Option<String>,
+}
+
+/// A cache hit plus whether it is past its fresh TTL but inside the configured
+/// stale-while-revalidate window.
+#[derive(Debug, Clone)]
+pub struct CacheLookup {
+    pub response: CachedResponse,
+    pub stale: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedCache {
+    version: u32,
+    entries: Vec<PersistedEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedEntry {
+    key: String,
+    status: u16,
+    /// Header name plus base64-encoded value bytes.
+    headers: Vec<(String, String)>,
+    /// Base64-encoded body.
+    body: String,
+    etag: Option<String>,
+    stored_unix: u64,
+    expires_unix: u64,
+    stale_expires_unix: u64,
+    /// Vary header name plus base64-encoded request header values.
+    vary: Vec<(String, Vec<String>)>,
 }
 
 /// Header values covered by a response's `Vary` list.
@@ -125,6 +167,7 @@ struct Entry {
     response: CachedResponse,
     stored: Instant,
     expires: Instant,
+    stale_expires: Instant,
     size: u64,
     vary: VaryKey,
     token: u64,
@@ -155,7 +198,7 @@ impl Cache {
         }
     }
 
-    pub fn get(&self, key: &str, request_headers: &HeaderMap) -> Option<CachedResponse> {
+    pub fn get(&self, key: &str, request_headers: &HeaderMap) -> Option<CacheLookup> {
         self.get_at(key, request_headers, Instant::now())
     }
 
@@ -164,7 +207,7 @@ impl Cache {
         key: &str,
         request_headers: &HeaderMap,
         now: Instant,
-    ) -> Option<CachedResponse> {
+    ) -> Option<CacheLookup> {
         let mut guard = self.inner.write().expect("cache lock poisoned");
         let inner = &mut *guard;
         let mut expired = 0u64;
@@ -176,8 +219,10 @@ impl Cache {
                 metrics::cache_miss();
                 return None;
             };
+            // Keep entries inside the stale-while-revalidate window; drop them
+            // once even the stale window has passed.
             variants.retain(|entry| {
-                if entry.expires <= now {
+                if entry.stale_expires <= now {
                     expired += 1;
                     expired_bytes = expired_bytes.saturating_add(entry.size);
                     false
@@ -191,12 +236,23 @@ impl Cache {
                 .iter()
                 .find(|entry| entry.vary.matches(request_headers))
             {
-                hit = Some((entry.response.clone(), entry.stored, entry.token));
+                hit = Some((
+                    entry.response.clone(),
+                    entry.stored,
+                    entry.token,
+                    entry.expires <= now,
+                ));
             }
         }
 
         if expired > 0 {
             inner.size = inner.size.saturating_sub(expired_bytes);
+            let live: std::collections::HashSet<u64> = inner
+                .entries
+                .values()
+                .flat_map(|variants| variants.iter().map(|entry| entry.token))
+                .collect();
+            inner.order.retain(|(_, token)| live.contains(token));
             for _ in 0..expired {
                 metrics::cache_expired();
             }
@@ -206,11 +262,15 @@ impl Cache {
             metrics::cache_miss();
             return None;
         }
-        let Some((response, stored, token)) = hit else {
+        let Some((response, stored, token, stale)) = hit else {
             metrics::cache_miss();
             return None;
         };
-        metrics::cache_hit();
+        if stale {
+            metrics::cache_stale_hit();
+        } else {
+            metrics::cache_hit();
+        }
 
         if let Some(position) = inner.order.iter().position(|(_, item)| *item == token) {
             inner.order.remove(position);
@@ -222,7 +282,7 @@ impl Cache {
         if let Ok(value) = HeaderValue::from_str(&age.to_string()) {
             response.headers.insert(header::AGE, value);
         }
-        Some(response)
+        Some(CacheLookup { response, stale })
     }
 
     pub fn insert(
@@ -230,6 +290,7 @@ impl Cache {
         key: String,
         response: CachedResponse,
         ttl: Duration,
+        stale_for: Duration,
         request_headers: &HeaderMap,
     ) {
         let size = response.body.len() as u64;
@@ -292,6 +353,7 @@ impl Cache {
             response,
             stored: now,
             expires: now + ttl,
+            stale_expires: now + ttl + stale_for,
             size,
             vary,
             token,
@@ -317,6 +379,207 @@ impl Cache {
             max_bytes: self.max_size,
         }
     }
+
+    /// Write the live cache to a JSON file (body and header values are
+    /// base64-encoded). Returns the number of entries written.
+    pub fn save_to_path(&self, path: &Path) -> anyhow::Result<usize> {
+        let snapshot = self.snapshot();
+        let count = snapshot.entries.len();
+        let data = serde_json::to_vec(&snapshot).context("failed to serialize the cache")?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).context("failed to create the cache directory")?;
+        }
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, data).context("failed to write the cache snapshot")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+                .context("failed to restrict cache snapshot permissions")?;
+        }
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&temporary, path).context("failed to replace the cache snapshot")?;
+        Ok(count)
+    }
+
+    /// Load a snapshot written by save_to_path. Missing files are treated as
+    /// an empty cache; entries past the stale window are discarded.
+    pub fn load_from_path(&self, path: &Path) -> anyhow::Result<usize> {
+        let data = match fs::read(path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error).context("failed to read the cache snapshot"),
+        };
+        let persisted: PersistedCache =
+            serde_json::from_slice(&data).context("failed to parse the cache snapshot")?;
+        if persisted.version != PERSIST_VERSION {
+            anyhow::bail!(
+                "unsupported cache snapshot version {} (expected {})",
+                persisted.version,
+                PERSIST_VERSION
+            );
+        }
+        Ok(self.restore(persisted))
+    }
+
+    fn snapshot(&self) -> PersistedCache {
+        let inner = self.inner.read().expect("cache lock poisoned");
+        let now = Instant::now();
+        let now_unix = unix_now();
+        let mut entries = Vec::new();
+        for (key, token) in &inner.order {
+            let Some(entry) = inner
+                .entries
+                .get(key)
+                .and_then(|variants| variants.iter().find(|entry| entry.token == *token))
+            else {
+                continue;
+            };
+            let stored_unix = now_unix.saturating_sub(now.duration_since(entry.stored).as_secs());
+            let fresh_for = entry.expires.duration_since(entry.stored).as_secs();
+            let stale_for = entry.stale_expires.duration_since(entry.stored).as_secs();
+            entries.push(PersistedEntry {
+                key: key.clone(),
+                status: entry.response.status.as_u16(),
+                headers: entry
+                    .response
+                    .headers
+                    .iter()
+                    .map(|(name, value)| {
+                        (name.as_str().to_string(), BASE64.encode(value.as_bytes()))
+                    })
+                    .collect(),
+                body: BASE64.encode(&entry.response.body),
+                etag: entry.response.etag.clone(),
+                stored_unix,
+                expires_unix: stored_unix.saturating_add(fresh_for),
+                stale_expires_unix: stored_unix.saturating_add(stale_for),
+                vary: entry
+                    .vary
+                    .0
+                    .iter()
+                    .map(|(name, values)| {
+                        (
+                            name.as_str().to_string(),
+                            values
+                                .iter()
+                                .map(|value| BASE64.encode(value.as_bytes()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            });
+        }
+        PersistedCache {
+            version: PERSIST_VERSION,
+            entries,
+        }
+    }
+
+    fn restore(&self, persisted: PersistedCache) -> usize {
+        let now = Instant::now();
+        let now_unix = unix_now();
+        let mut guard = self.inner.write().expect("cache lock poisoned");
+        let inner = &mut *guard;
+        let mut restored = 0usize;
+
+        for entry in persisted.entries {
+            let stale_left = entry.stale_expires_unix.saturating_sub(now_unix);
+            if stale_left == 0 {
+                continue;
+            }
+            let Some(response) = decode_response(&entry) else {
+                continue;
+            };
+            let Some(vary) = decode_vary(&entry) else {
+                continue;
+            };
+            let size = response.body.len() as u64;
+            if size > self.max_size {
+                metrics::cache_rejected();
+                continue;
+            }
+
+            while inner.size.saturating_add(size) > self.max_size {
+                let Some((old_key, token)) = inner.order.pop_front() else {
+                    break;
+                };
+                let mut remove_key = false;
+                if let Some(variants) = inner.entries.get_mut(&old_key) {
+                    if let Some(position) = variants.iter().position(|entry| entry.token == token) {
+                        let removed = variants.remove(position);
+                        inner.size = inner.size.saturating_sub(removed.size);
+                        metrics::cache_eviction();
+                    }
+                    remove_key = variants.is_empty();
+                }
+                if remove_key {
+                    inner.entries.remove(&old_key);
+                }
+            }
+
+            let age = now_unix.saturating_sub(entry.stored_unix);
+            let stored = now.checked_sub(Duration::from_secs(age)).unwrap_or(now);
+            let fresh_left = entry.expires_unix.saturating_sub(now_unix);
+            let token = inner.next_token;
+            inner.next_token = inner.next_token.wrapping_add(1);
+            inner.size = inner.size.saturating_add(size);
+            inner.order.push_back((entry.key.clone(), token));
+            inner.entries.entry(entry.key).or_default().push(Entry {
+                response,
+                stored,
+                expires: now + Duration::from_secs(fresh_left),
+                stale_expires: now + Duration::from_secs(stale_left),
+                size,
+                vary,
+                token,
+            });
+            restored += 1;
+        }
+        restored
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn decode_response(entry: &PersistedEntry) -> Option<CachedResponse> {
+    let status = StatusCode::from_u16(entry.status).ok()?;
+    let body = BASE64.decode(entry.body.as_bytes()).ok()?;
+    let mut headers = HeaderMap::new();
+    for (name, value) in &entry.headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let value = HeaderValue::from_bytes(&BASE64.decode(value.as_bytes()).ok()?).ok()?;
+        headers.append(name, value);
+    }
+    Some(CachedResponse {
+        status,
+        headers,
+        body: Bytes::from(body),
+        etag: entry.etag.clone(),
+    })
+}
+
+fn decode_vary(entry: &PersistedEntry) -> Option<VaryKey> {
+    let mut fields = Vec::with_capacity(entry.vary.len());
+    for (name, values) in &entry.vary {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let values = values
+            .iter()
+            .map(|value| HeaderValue::from_bytes(&BASE64.decode(value.as_bytes()).ok()?).ok())
+            .collect::<Option<Vec<_>>>()?;
+        fields.push((name, values));
+    }
+    Some(VaryKey(fields))
 }
 
 /// Cache occupancy reported as gauges.
@@ -355,6 +618,7 @@ mod tests {
             "a".to_string(),
             response(b"hello"),
             Duration::from_secs(10),
+            Duration::ZERO,
             &request,
         );
         let now = Instant::now();
@@ -373,12 +637,14 @@ mod tests {
             "a".into(),
             response(b"12345"),
             Duration::from_secs(10),
+            Duration::ZERO,
             &request,
         );
         cache.insert(
             "b".into(),
             response(b"1234"),
             Duration::from_secs(10),
+            Duration::ZERO,
             &request,
         );
         assert!(cache.get("a", &request).is_some());
@@ -388,6 +654,7 @@ mod tests {
             "c".into(),
             response(b"12345"),
             Duration::from_secs(10),
+            Duration::ZERO,
             &request,
         );
         assert!(cache.get("b", &request).is_none());
@@ -425,7 +692,13 @@ mod tests {
         gzip_body
             .headers
             .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-        cache.insert("k".into(), gzip_body, Duration::from_secs(10), &gzip);
+        cache.insert(
+            "k".into(),
+            gzip_body,
+            Duration::from_secs(10),
+            Duration::ZERO,
+            &gzip,
+        );
 
         assert_eq!(cache.stats().entries, 1);
         assert!(cache.get("k", &gzip).is_some());
@@ -436,10 +709,16 @@ mod tests {
         brotli_body
             .headers
             .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-        cache.insert("k".into(), brotli_body, Duration::from_secs(10), &brotli);
+        cache.insert(
+            "k".into(),
+            brotli_body,
+            Duration::from_secs(10),
+            Duration::ZERO,
+            &brotli,
+        );
         assert_eq!(cache.stats().entries, 2);
         assert_eq!(
-            cache.get("k", &brotli).unwrap().body,
+            cache.get("k", &brotli).unwrap().response.body,
             Bytes::from_static(b"br-body")
         );
     }
@@ -450,11 +729,77 @@ mod tests {
         let mut star = response(b"body");
         star.headers
             .insert(header::VARY, HeaderValue::from_static("*"));
-        cache.insert("k".into(), star, Duration::from_secs(10), &HeaderMap::new());
+        cache.insert(
+            "k".into(),
+            star,
+            Duration::from_secs(10),
+            Duration::ZERO,
+            &HeaderMap::new(),
+        );
         assert_eq!(cache.stats().entries, 0);
         assert!(cache.get("k", &HeaderMap::new()).is_none());
     }
 
+    #[test]
+    fn stale_entries_are_served_until_the_stale_window_closes() {
+        let cache = Cache::new(1024);
+        let request = HeaderMap::new();
+        let start = Instant::now();
+        cache.insert(
+            "a".into(),
+            response(b"hello"),
+            Duration::from_secs(10),
+            Duration::from_secs(20),
+            &request,
+        );
+
+        let fresh = cache
+            .get_at("a", &request, start + Duration::from_secs(5))
+            .unwrap();
+        assert!(!fresh.stale);
+        let stale = cache
+            .get_at("a", &request, start + Duration::from_secs(11))
+            .unwrap();
+        assert!(stale.stale);
+        assert_eq!(stale.response.body, Bytes::from_static(b"hello"));
+        assert!(
+            cache
+                .get_at("a", &request, start + Duration::from_secs(31))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn snapshot_round_trips_entries() {
+        let cache = Cache::new(1024);
+        let gzip = headers(&[("accept-encoding", "gzip")]);
+        let mut body = response(b"persisted-body");
+        body.headers
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        cache.insert(
+            "k".into(),
+            body,
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+            &gzip,
+        );
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("webgateway-cache-{unique}.json"));
+        assert_eq!(cache.save_to_path(&path).unwrap(), 1);
+
+        let restored = Cache::new(1024);
+        assert_eq!(restored.load_from_path(&path).unwrap(), 1);
+        let hit = restored.get("k", &gzip).unwrap();
+        assert_eq!(hit.response.body, Bytes::from_static(b"persisted-body"));
+        assert_eq!(hit.response.etag.as_deref(), Some("\"v1\""));
+        assert!(restored.get("k", &HeaderMap::new()).is_none());
+
+        let _ = fs::remove_file(path);
+    }
     #[test]
     fn clear_removes_everything() {
         let cache = Cache::new(1024);
@@ -462,6 +807,7 @@ mod tests {
             "a".into(),
             response(b"body"),
             Duration::from_secs(10),
+            Duration::ZERO,
             &HeaderMap::new(),
         );
         cache.clear();
