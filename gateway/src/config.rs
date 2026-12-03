@@ -24,6 +24,8 @@ pub struct UpstreamTlsConfig {
     pub ca_file: Option<String>,
     /// Disable upstream certificate verification (self-signed lab backends).
     pub insecure: bool,
+    /// Also trust the operating system's native root store.
+    pub native_roots: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -106,6 +108,12 @@ impl Config {
         overlay_string("GATEWAY_UPSTREAM_CA_FILE", &mut config.upstream_tls.ca_file);
         if let Ok(raw) = std::env::var("GATEWAY_UPSTREAM_INSECURE") {
             config.upstream_tls.insecure = matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(raw) = std::env::var("GATEWAY_UPSTREAM_NATIVE_ROOTS") {
+            config.upstream_tls.native_roots = matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
             );

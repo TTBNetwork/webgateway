@@ -869,3 +869,11 @@
   后台回源后下一请求得到 cache-3；快照文件 0600，重启日志 `loaded the persistent cache snapshot restored=1`，
   GET HIT（Age=17）。测试站点/日志/快照已清理。
 - 限制：快照是单文件，不支持多实例共享；配置 NOTIFY 同步仍清空内存缓存（不重载旧快照）；无多级缓存。
+
+### 网关上游 TLS native roots（分支 `feat/gateway-upstream-native-roots`）
+- 新增 `[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS`：在 webpki 根之外加载
+  操作系统 native root store（支持 `SSL_CERT_FILE` / `SSL_CERT_DIR`），用于企业内网 CA。
+- 站点级 `websites.config.upstream_tls.native_roots` 可覆盖全局值，未配置时继承全局。
+- 验证：gateway 66 单测 + clippy；beta 库 + 本地 HTTPS 上游（测试 CA + `SSL_CERT_FILE`）：
+  native_roots=true 时返回 200 `native-root-ok`，同一 CA、native_roots=false 返回 502。
+- 限制：无上游 mTLS / SNI 覆盖；native roots 依赖宿主机证书库。

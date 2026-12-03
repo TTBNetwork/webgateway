@@ -40,6 +40,7 @@ pub type BufferedUpstreamClient = Client<UpstreamConnector, Full<Bytes>>;
 pub struct UpstreamTlsProfile {
     pub ca_file: Option<PathBuf>,
     pub insecure: bool,
+    pub native_roots: bool,
 }
 
 pub struct UpstreamClients {
@@ -50,7 +51,11 @@ pub struct UpstreamClients {
 }
 
 fn build_upstream_clients(profile: &UpstreamTlsProfile) -> anyhow::Result<UpstreamClients> {
-    let tls = upstream_tls_config(profile.ca_file.as_deref(), profile.insecure)?;
+    let tls = upstream_tls_config(
+        profile.ca_file.as_deref(),
+        profile.insecure,
+        profile.native_roots,
+    )?;
     let connector = upstream_connector(tls.clone());
     let client = Client::builder(hyper_util::rt::TokioExecutor::new()).build(connector.clone());
 
@@ -80,9 +85,26 @@ fn build_upstream_clients(profile: &UpstreamTlsProfile) -> anyhow::Result<Upstre
 pub fn upstream_tls_config(
     ca_file: Option<&Path>,
     insecure: bool,
+    native_roots: bool,
 ) -> anyhow::Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    if native_roots {
+        let native = rustls_native_certs::load_native_certs();
+        let mut added = 0usize;
+        for certificate in native.certs {
+            if let Err(error) = roots.add(certificate) {
+                tracing::warn!(%error, "failed to add a native root certificate");
+            } else {
+                added += 1;
+            }
+        }
+        for error in native.errors {
+            tracing::warn!(%error, "failed to load a native root certificate store entry");
+        }
+        tracing::info!(added, "added native root certificates for upstream TLS");
+    }
 
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)
@@ -220,6 +242,7 @@ impl AppState {
         logs: mpsc::Sender<AccessEvent>,
         upstream_ca_file: Option<&Path>,
         insecure_upstream_tls: bool,
+        native_upstream_roots: bool,
         limits: StateLimits,
     ) -> anyhow::Result<Self> {
         let StateLimits {
@@ -237,6 +260,7 @@ impl AppState {
         let default_upstream_tls = UpstreamTlsProfile {
             ca_file: upstream_ca_file.map(Path::to_path_buf),
             insecure: insecure_upstream_tls,
+            native_roots: native_upstream_roots,
         };
         let default_upstream_clients = Arc::new(build_upstream_clients(&default_upstream_tls)?);
         let mut clients = HashMap::new();
@@ -1259,5 +1283,11 @@ mod tests {
             ClientIpMode::XRealIP.resolve(peer, None, &headers),
             "198.51.100.9".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn upstream_tls_config_accepts_the_native_roots_flag() {
+        assert!(upstream_tls_config(None, false, false).is_ok());
+        assert!(upstream_tls_config(None, false, true).is_ok());
     }
 }

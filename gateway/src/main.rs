@@ -89,6 +89,7 @@ async fn run() -> anyhow::Result<()> {
         log_sender,
         upstream_ca_file,
         config.upstream_tls.insecure,
+        config.upstream_tls.native_roots,
         StateLimits {
             cache_max_size_bytes: config.server.cache_max_size_bytes,
             cache_persist_path: config.server.cache_persist_path.clone().map(PathBuf::from),

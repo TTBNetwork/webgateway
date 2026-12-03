@@ -35,7 +35,7 @@
 | F-15 | TLS SNI | ✅ | 精确 → 通配符 → 默认自签证书（rcgen） |
 | F-16 | HTTP/3 入站 | ✅ | quinn/h3/h3-quinn，UDP 监听，TLS 1.3 + ALPN h3 |
 | F-17 | HTTP/3 同连接并发 | ✅ | 每个请求独立 spawn；aioquic 单连接 5 请求全部 200 |
-| F-18 | 上游 HTTP / HTTPS | ✅ | hyper-rustls HttpsConnector；可选 ca_file；webpki 根 |
+| F-18 | 上游 HTTP / HTTPS | ✅ | hyper-rustls HttpsConnector；webpki 根 + 可选 ca_file + 可选 native roots；站点级覆盖 |
 | F-19 | gRPC 上游 | ✅ | h2c/TLS、application/grpc 检测、TE: trailers、无 60s 超时；Nezha v2.6.2 + agent v2.4.0 真实 E2E 通过（一元/双向流/trailers） |
 | F-20 | WebSocket 升级 | ✅ | h1 Upgrade、101、双向桥接；wss（TLS）+ 后端 base path；MCSManager daemon 4.19.3 的明文 / wss / 带前缀三种场景实测通过 |
 | F-21 | CONNECT 隧道 | ⚠️ | h1；authority host 必须命中已配置站点；非 MITM |
@@ -120,7 +120,7 @@
 | P-05 | 缓存 | h1/h2/h3 共用；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并/stale-while-revalidate/单文件持久化已支持；仍无多级缓存；配置同步清空内存缓存 |
 | P-06 | 访问日志 | chunked 请求/响应按实际字节记录；WS/CONNECT 关闭行记录字节/时长；headers 重复键仍会被覆盖；已修复 writer 退出 flush |
 | P-07 | 统计 | 分钟/日 `total_ips` 已从原始日志去重；原始保留期可配（7..90 天）；sizes 仍依赖日志 Content-Length；边界分区仍逐行 DELETE |
-| P-08 | 上游 TLS | 只信 webpki + ca_file，不读系统 native roots；无 mTLS/SNI 覆盖 |
+| P-08 | 上游 TLS | webpki + ca_file + 可选 native roots（`native_roots`/`GATEWAY_UPSTREAM_NATIVE_ROOTS`）；无 mTLS/SNI 覆盖 |
 | P-09 | 面板 | 站点/证书/用户已可写；网关只读列表+API 删除；JWT 已改为 HttpOnly Cookie；无 refresh token/每用户 API key；无服务端分页；无静态托管；无前端测试 |
 | P-13 | 证书 | 仅腾讯云 DNS-01；一张证书只能一个 DNS zone；ZeroSSL 必须配置 EAB；通配符未实测；ACME account key 可加密存储（需配置 `SECRET_ENCRYPTION_KEY`，否则明文） |
 | P-10 | 负载均衡 | priority 为静态备用组；站点级健康检查/失败摘除已实现（主动+被动）；无跨节点健康状态/熔断 |
@@ -272,9 +272,10 @@
   HEAD 命中返回 HIT + Content-Length=8 且无 body；GET/HEAD + If-None-Match 均 304。
 - 位置：gateway/src/cache.rs、gateway/src/proxy.rs
 
-#### B-10 上游 TLS 信任范围
-- 只信 webpki + ca_file；不读系统 native roots；企业 CA 必须显式配置。
-- 无 mTLS、无 SNI 覆盖。
+#### B-10 上游 TLS 信任范围（大部分修复，2026-12-03）
+- 已修复：`[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS` 可加载操作系统 root store
+  （含 `SSL_CERT_FILE`/`SSL_CERT_DIR`），站点级 `upstream_tls.native_roots` 可覆盖；webpki + ca_file 行为不变。
+- 仍未做：mTLS、SNI 覆盖。
 - 位置：gateway/src/state.rs（upstream_connector）
 
 #### B-11 无请求体/头/连接数限制（已修复全局层，2026-11-20）
@@ -450,6 +451,8 @@
   （秒）让过期条目在窗口内立即返回并后台 single-flight 回源；`[server].cache_persist_path` /
   `GATEWAY_CACHE_PERSIST` 启用 JSON 快照（0600，周期/停机保存，启动首次同步后加载），
   超过 stale 窗口的条目丢弃。新增 `webgateway_cache_stale_hits_total`。
+- **上游 TLS native roots（B-10/P-08）**：`[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS`
+  加载操作系统 root store（支持 `SSL_CERT_FILE`/`SSL_CERT_DIR`）；站点级 `upstream_tls.native_roots` 可覆盖。
 - **HTTP/3 请求体流式（B-04/P-01）**：split QUIC stream 后把 recv half 直接作为上游请求体；
   声明超限 413、流式超限 502；请求字节按上游实际消费计数。
 - **HTTP/3 缓存（B-04/P-01/P-05）**：h3 的 GET/HEAD 进入与 h1/h2 相同的缓存、
@@ -463,6 +466,7 @@
   `If-None-Match: *`/精确 ETag 304；512 KiB Content-Length 与 chunked 上传均完整到达上游，
   访问日志请求字节 524288；声明 2 MiB 返回 413、chunked 2 MiB 返回 502；
   HTTP/1.1/HTTP/2 HEAD 命中缓存；TTL=1s + stale=30s 时过期请求返回旧条目并后台回源；
-  快照重启后 `restored=1` 且 GET HIT（Age=17）；测试行已清理。
+  快照重启后 `restored=1` 且 GET HIT（Age=17）；`SSL_CERT_FILE` 测试 CA + native_roots=true
+  → 200，native_roots=false → 502；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

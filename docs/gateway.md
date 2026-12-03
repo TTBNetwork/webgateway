@@ -61,6 +61,8 @@ max_tracked_ips = 100000
 [upstream_tls]
 # 额外的 PEM CA，用于 https 后端；webpki 根证书始终受信
 # ca_file = "/etc/webgateway/upstream-ca.pem"
+# 同时信任操作系统 native root store（企业 CA / SSL_CERT_FILE）
+# native_roots = false
 # 实验环境可跳过上游证书校验（不推荐生产）
 # insecure = false
 ````
@@ -76,6 +78,7 @@ max_tracked_ips = 100000
 | `GATEWAY_HTTP3_PORTS` | 逗号分隔的 UDP 端口（HTTP/3） |
 | `GATEWAY_HTTP3_MAX_CONCURRENT_STREAMS` | 每个 HTTP/3 连接的最大并发 bidi stream（默认 100） |
 | `GATEWAY_UPSTREAM_CA_FILE` | https 后端的额外 CA PEM |
+| `GATEWAY_UPSTREAM_NATIVE_ROOTS` | `true` 时同时信任操作系统 native root store（企业 CA） |
 | `GATEWAY_UPSTREAM_INSECURE` | 全局兜底：`true` 时跳过所有上游证书校验；生产优先用站点级 `upstream_tls` |
 | `GATEWAY_BIND` | 监听地址 |
 | `GATEWAY_MAX_CONNECTIONS` | 并发连接上限 |
@@ -169,13 +172,15 @@ max_tracked_ips = 100000
     数值更大的后端是备用组，只有低优先级组没有匹配后端时才参与；
   - 所有配置条件 AND；命中后端按权重轮询；没有任何后端命中时回退到所有后端。
   - 当前**不做失败自动切换**（备用组不是健康检查故障转移）。
-- 上游支持 `http://` 与 `https://`；https 使用 webpki 根 + 可选 `[upstream_tls].ca_file`，gRPC 与
-  WebSocket 升级（wss）同样支持 TLS，WebSocket 还会拼接后端 base path。
+- 上游支持 `http://` 与 `https://`；https 使用 webpki 根 + 可选 `[upstream_tls].ca_file`；
+  `native_roots = true` / `GATEWAY_UPSTREAM_NATIVE_ROOTS=true` 时还会加载操作系统 root store
+  （企业 CA、`SSL_CERT_FILE`/`SSL_CERT_DIR`）。gRPC 与 WebSocket 升级（wss）同样支持 TLS，
+  WebSocket 还会拼接后端 base path。
 - 站点级 `websites.config.upstream_tls` 可覆盖全局策略：
-  `{"ca_file":"/etc/webgateway/proxmox-ca.pem","insecure":false}`，或临时
-  `{"insecure":true}`。未配置时继承 `[upstream_tls]` / 环境变量。
-- 自签名上游（如 Proxmox 8006）优先把其 CA 写入站点 `upstream_tls.ca_file`；生产不建议长期使用
-  全局 `GATEWAY_UPSTREAM_INSECURE`。
+  `{"ca_file":"/etc/webgateway/proxmox-ca.pem","native_roots":true,"insecure":false}`，或临时
+  `{"insecure":true}`。未配置的字段继承 `[upstream_tls]` / 环境变量。
+- 自签名上游（如 Proxmox 8006）优先把其 CA 写入站点 `upstream_tls.ca_file`；企业内网 CA 可用
+  `native_roots` 或显式 `ca_file`；生产不建议长期使用全局 `GATEWAY_UPSTREAM_INSECURE`。
 
 ## 4. 请求头（站点级配置）
 
@@ -429,6 +434,8 @@ max_tracked_ips = 100000
   访问日志请求字节为 524288；声明 2 MiB（limit 1 MiB）返回 413 并写日志，
   chunked 2 MiB 在流式累计超限后返回 502。
 - 上游 TLS：本地 CA + `https://localhost:9443` 后端返回 `upstream-https-ok`。
+- 上游 TLS native roots（2026-12-03）：`SSL_CERT_FILE` 指向测试 CA、`native_roots=true` 时
+  `https://localhost:19443` 返回 200 `native-root-ok`；同一 CA、`native_roots=false` 返回 502。
 - 权重/优先级：40 次请求按 3:1 分到 30/10，备用组 0 次。
 - HTTP/3 并发：同一 QUIC 连接 5 个请求全部 200，按权重 4/1 分流。
 - gRPC（Nezha Dashboard v2.6.2 + agent v2.4.0）：h2c 与 TLS/ALPN h2 两种入口均注册成功；

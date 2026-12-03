@@ -58,5 +58,7 @@ ports = [80, 443]
 # Gateway-wide fallback for https backends. Prefer per-site overrides:
 # websites.config.upstream_tls = {"ca_file":"/path/ca.pem"} or {"insecure":true}.
 # ca_file = "/etc/webgateway/upstream-ca.pem"
+# Also trust the operating system's native root store (enterprise CAs).
+# native_roots = false
 # Skip upstream certificate verification for self-signed lab backends.
 # insecure = false

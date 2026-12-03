@@ -67,6 +67,8 @@ struct SiteUpstreamTlsRow {
     ca_file: Option<String>,
     #[serde(default)]
     insecure: Option<bool>,
+    #[serde(default)]
+    native_roots: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -173,6 +175,9 @@ pub async fn sync_once(
         let upstream_tls = config.upstream_tls.map(|value| UpstreamTlsProfile {
             ca_file: value.ca_file.map(PathBuf::from),
             insecure: value.insecure.unwrap_or(false),
+            native_roots: value
+                .native_roots
+                .unwrap_or(state.default_upstream_tls.native_roots),
         });
 
         let mut backends = Vec::new();
