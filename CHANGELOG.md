@@ -788,7 +788,8 @@
   `.gitignore`/`.dockerignore` 排除 `gateway-bin/`。
 - 新增 `scripts/hot-update-gateway-docker.sh`：校验容器 PID 1 是 supervisor、从
   `/app/update` 挂载反查宿主目录、备份 `gateway.previous`、原子替换二进制、发送
-  `docker kill --signal=USR2`、等待 `hot update complete`；失败自动恢复 previous。
+  `docker kill --signal=USR2`、等待 `hot update complete` 或新进程 `is ready`（旧进程
+  后台排空）；失败自动恢复 previous。
   `--rollback` 可回滚。
 - gateway 的 machine_id 增加 `GATEWAY_MACHINE_ID` / `GATEWAY_MACHINE_ID_FILE` 覆盖；
   compose 把宿主机 `/etc/machine-id` 只读挂到 `/run/host-machine-id`，容器重建或热更新后

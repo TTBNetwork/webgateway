@@ -136,6 +136,10 @@ while (( SECONDS < deadline )); do
         log "hot update complete; new gateway is serving"
         exit 0
     fi
+    if grep -q 'is ready; draining old' <<<"$logs"; then
+        log "new gateway is serving; old process is draining in the background"
+        exit 0
+    fi
     if grep -q 'did not become ready' <<<"$logs"; then
         restore_previous
         die "new gateway did not become ready; old process is still serving (see docker logs $CONTAINER)"

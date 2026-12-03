@@ -632,7 +632,8 @@ supervisor，直接发 `SIGUSR2` 会终止进程，不能用热更新。
 1. 找到 Compose 的 gateway 容器，确认 PID 1 是 `gateway-supervisor`；
 2. 从容器的 `/app/update` 挂载反查宿主 `GATEWAY_BIN_DIR`；
 3. 把当前二进制保存为 `gateway.previous`，原子替换 `gateway`；
-4. 发送 `docker kill --signal=USR2`，等待日志出现 `hot update complete`；
+4. 发送 `docker kill --signal=USR2`，等待 `hot update complete` 或新进程
+   `is ready; draining old`（新进程已接管，旧进程在后台排空）；
 5. 如果新二进制没有 ready，恢复 `gateway.previous` 并保留旧进程继续服务。
 
 也可以手动执行：
