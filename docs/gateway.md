@@ -464,7 +464,7 @@ supervisor 的流程：
 - 实测：一次热更新期间持续 300 次请求全部返回预期的 404，没有连接失败；旧进程日志
   `gateway superseded by a newer instance; leaving it online`，新进程继续监听同一组端口。
 
-Docker 部署使用同样机制：entrypoint 以 `gateway-supervisor` 作为 PID 1，compose 把
+Docker 部署使用同样机制：entrypoint 运行 `gateway-supervisor`，compose 把
 `GATEWAY_BIN_DIR` 挂到 `/app/update`；更新宿主机二进制后执行
 [`scripts/hot-update-gateway-docker.sh`](../scripts/hot-update-gateway-docker.sh)，
 用 `docker kill --signal=USR2` 触发切换，不重建容器。首次切换和 HTTP/3 仍需冷重启，

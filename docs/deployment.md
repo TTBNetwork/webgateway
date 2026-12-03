@@ -604,7 +604,8 @@ WEBGATEWAY_IMAGE=webgateway:local \
 
 ### 13.7 Docker gateway 热更新
 
-gateway 容器现在由 `docker/entrypoint.sh` 启动 `gateway-supervisor` 作为 PID 1；
+gateway 容器现在由 `docker/entrypoint.sh` 启动 `gateway-supervisor` 作为主进程
+（compose 的 `init: true` 会让 `docker-init` 成为 PID 1，supervisor 是它的子进程）；
 compose 把 `${GATEWAY_BIN_DIR:-./gateway-bin}` 只读挂载到容器的 `/app/update`。
 镜像里的 `/app/bin/gateway` 作为初始回退，宿主目录里的
 `gateway-bin/gateway` 一旦存在，supervisor 下一次启动就会使用它。
@@ -629,7 +630,7 @@ supervisor，直接发 `SIGUSR2` 会终止进程，不能用热更新。
 
 脚本会：
 
-1. 找到 Compose 的 gateway 容器，确认 PID 1 是 `gateway-supervisor`；
+1. 找到 Compose 的 gateway 容器，确认容器内运行着 `gateway-supervisor`；
 2. 从容器的 `/app/update` 挂载反查宿主 `GATEWAY_BIN_DIR`；
 3. 把当前二进制保存为 `gateway.previous`，原子替换 `gateway`；
 4. 发送 `docker kill --signal=USR2`，等待 `hot update complete` 或新进程

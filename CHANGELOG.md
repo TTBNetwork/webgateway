@@ -779,14 +779,15 @@
   首次从没有 `SO_REUSEPORT` 的旧 gateway 升级也需要一次冷重启。
 
 ### Docker gateway 热更新（2026-12-02）
-- `docker/entrypoint.sh` 的 `gateway` 分支改为启动 `gateway-supervisor` 作为容器 PID 1；
+- `docker/entrypoint.sh` 的 `gateway` 分支改为运行 `gateway-supervisor`（compose 的
+  `init: true` 下 PID 1 是 docker-init，supervisor 是主子进程）；
   镜像内 `/app/bin/gateway` 作为初始回退，`GATEWAY_UPDATE_BIN` 指向挂载的
   `/app/update/gateway`，每次启动子进程时重新解析，因此放入新二进制后无需重建容器。
 - `docker-compose.yml` / `docker-compose.example.yml` 增加
   `${GATEWAY_BIN_DIR:-./gateway-bin}:/app/update:ro` 挂载，gateway 的
   `stop_grace_period` 改为 360s；`docker.env.example` 增加 `GATEWAY_BIN_DIR`，
   `.gitignore`/`.dockerignore` 排除 `gateway-bin/`。
-- 新增 `scripts/hot-update-gateway-docker.sh`：校验容器 PID 1 是 supervisor、从
+- 新增 `scripts/hot-update-gateway-docker.sh`：校验容器内运行 supervisor、从
   `/app/update` 挂载反查宿主目录、备份 `gateway.previous`、原子替换二进制、发送
   `docker kill --signal=USR2`、等待 `hot update complete` 或新进程 `is ready`（旧进程
   后台排空）；失败自动恢复 previous。

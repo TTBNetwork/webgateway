@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Hot-update the gateway binary inside a running Docker container.
 #
-# The gateway container must run gateway-supervisor as PID 1 (the current
-# Docker entrypoint does this) and mount a writable host directory at
+# The gateway container must run gateway-supervisor as its main process (the
+# current Docker entrypoint does this; compose init: true keeps docker-init at
+# PID 1 and forwards signals) and mount a writable host directory at
 # /app/update. The update is a host-side atomic rename plus
 # `docker kill --signal=USR2`; the container is never recreated.
 #
@@ -83,11 +84,9 @@ fi
 running=$("$DOCKER" inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)
 [[ "$running" == "true" ]] || die "container $CONTAINER is not running"
 
-host_pid=$("$DOCKER" inspect -f '{{.State.Pid}}' "$CONTAINER" 2>/dev/null || true)
-[[ -n "$host_pid" && "$host_pid" != "0" ]] || die "cannot read container PID"
-pid1=$(ps -p "$host_pid" -o args= 2>/dev/null || true)
-if [[ "$pid1" != *gateway-supervisor* ]]; then
-    die "container PID 1 is '$pid1', not gateway-supervisor; recreate the container once with the current image/compose before hot-updating"
+top=$("$DOCKER" top "$CONTAINER" -o args= 2>/dev/null || true)
+if [[ "$top" != *gateway-supervisor* ]]; then
+    die "container is not running gateway-supervisor; recreate the container once with the current image/compose before hot-updating"
 fi
 
 bin_dir=$("$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Destination "/app/update"}}{{.Source}}{{end}}{{end}}' "$CONTAINER")
