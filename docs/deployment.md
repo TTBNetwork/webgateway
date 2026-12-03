@@ -659,6 +659,8 @@ docker logs -f webgateway-gateway-1 | grep -E 'hot update|superseded|ready marke
   socket 不在热更新范围内。
 - 镜像 tag 不会因为热更新变化；排查版本请直接校验
   `gateway-bin/gateway` 或容器内 `/app/update/gateway` 的 sha256。
+  一旦 `gateway-bin/gateway` 存在，它会优先于镜像内二进制；升级镜像后如果不想继续用
+  旧的热更新文件，删除或替换它，下次启动才会使用新镜像。
 - gateway 的 `machine_id` 默认读宿主机 `/etc/machine-id`（compose 挂载到
   `/run/host-machine-id`，`GATEWAY_MACHINE_ID_FILE` 指向它），因此容器重建/热更新不会
   换节点 ID。同一台宿主跑多个 gateway 容器时，用不同的 `GATEWAY_MACHINE_ID` 显式区分，
