@@ -164,18 +164,9 @@ pub async fn handle(
     }
 
     let cache_lookup_key = cache_key_for(&raw_host, request.uri());
-    let cache_lookup = (method_label == "GET" || method_label == "HEAD")
-        && site.cache.enabled
-        && site.cache.ttl_secs > 0
-        && !request.headers().contains_key(header::AUTHORIZATION)
-        && !request.headers().contains_key(header::COOKIE)
-        && request
-            .headers()
-            .get(header::CACHE_CONTROL)
-            .and_then(|value| value.to_str().ok())
-            .is_none_or(|value| !value.to_ascii_lowercase().contains("no-cache"));
+    let cache_lookup = cache_lookup_allowed(&site.cache, request.method(), request.headers());
     // Only GET responses are stored; HEAD requests are answered from them.
-    let request_cacheable = cache_lookup && method_label == "GET";
+    let request_cacheable = cache_lookup && request.method() == http::Method::GET;
     let cache_request_headers = request.headers().clone();
 
     if cache_lookup && let Some(cached) = state.cache.get(&cache_lookup_key, &cache_request_headers)
@@ -568,6 +559,47 @@ pub async fn handle_buffered(
         return response;
     }
 
+    // HTTP/3 uses the same cache as HTTP/1.1 and HTTP/2. Requests are fully
+    // buffered before this point, so cache hits and fills can reuse the shared
+    // helpers without special-casing the response body type.
+    let cache_key = cache_key_for(&raw_host, &uri);
+    let cache_lookup = cache_lookup_allowed(&site.cache, &method, &headers);
+    let request_cacheable = cache_lookup && method == http::Method::GET;
+    let cache_request_headers = headers.clone();
+
+    if cache_lookup && let Some(cached) = state.cache.get(&cache_key, &cache_request_headers) {
+        return cache_hit_response(
+            &state,
+            &request_log,
+            cached,
+            &cache_request_headers,
+            version,
+            method == http::Method::HEAD,
+        );
+    }
+
+    let mut cache_flight_guard = None;
+    if cache_lookup {
+        let (mut flight, leader) = state.begin_cache_flight(&cache_key);
+        if leader {
+            cache_flight_guard = Some(CacheFlightGuard::new(state.clone(), cache_key.clone()));
+        } else if tokio::time::timeout(Duration::from_secs(5), flight.changed())
+            .await
+            .is_ok()
+            && let Some(cached) = state.cache.get(&cache_key, &cache_request_headers)
+        {
+            return cache_hit_response(
+                &state,
+                &request_log,
+                cached,
+                &cache_request_headers,
+                version,
+                method == http::Method::HEAD,
+            );
+        }
+    }
+    let _cache_flight_guard = cache_flight_guard;
+
     let context = MatchContext {
         path: &path,
         query: query.as_deref(),
@@ -681,6 +713,76 @@ pub async fn handle_buffered(
     response_headers.insert(header::SERVER, HeaderValue::from_static("WebGateway"));
     if let Ok(value) = HeaderValue::from_str(&state.node.header_label()) {
         response_headers.insert(HeaderName::from_static("x-webgateway-node"), value);
+    }
+
+    // Cache only bounded responses with a declared length, matching the
+    // HTTP/1.1 and HTTP/2 paths. Uncached responses keep streaming.
+    let declared_length = response_headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let response_limit = site.cache.max_entry_size.min(state.max_response_body_bytes);
+    let cacheable = request_cacheable
+        && status == StatusCode::OK
+        && response_cacheable(&response_headers, &site.cache)
+        && declared_length.is_some_and(|length| length <= response_limit);
+
+    if cacheable {
+        // The upstream declared a Content-Length within response_limit, so
+        // collecting the body is bounded; no extra Limited wrapper is needed
+        // (and Limited<GatewayBody> cannot be used with the boxed error type).
+        let bytes = match upstream_response.into_body().collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(error) => {
+                event!(
+                    Level::WARN,
+                    %error,
+                    "failed to read the cacheable HTTP/3 upstream body"
+                );
+                return buffered_error(
+                    &state,
+                    &request_log,
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    version,
+                    error_presentation,
+                );
+            }
+        };
+
+        if bytes.len() as u64 <= response_limit {
+            let etag = response_headers
+                .get(header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+                .unwrap_or_else(|| weak_etag(&bytes));
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                response_headers.insert(header::ETAG, value);
+            }
+
+            state.cache.insert(
+                cache_key,
+                CachedResponse {
+                    status,
+                    headers: response_headers.clone(),
+                    body: bytes.clone(),
+                    etag: Some(etag),
+                },
+                cache_ttl(&site.cache, &response_headers),
+                &cache_request_headers,
+            );
+        }
+
+        response_headers.insert(cache_header(), HeaderValue::from_static("MISS"));
+        log_event(
+            &state,
+            &request_log,
+            status,
+            &response_headers,
+            Some(bytes.len() as u64),
+            version,
+        );
+        return full_response(status, version, response_headers, bytes);
     }
 
     // Stream the upstream body; HTTP/3 no longer buffers the full response.
@@ -800,6 +902,18 @@ fn insert_error_headers(headers: &mut HeaderMap, presentation: Presentation) {
     }
 }
 
+fn cache_lookup_allowed(cache: &CacheConfig, method: &http::Method, headers: &HeaderMap) -> bool {
+    (method == http::Method::GET || method == http::Method::HEAD)
+        && cache.enabled
+        && cache.ttl_secs > 0
+        && !headers.contains_key(header::AUTHORIZATION)
+        && !headers.contains_key(header::COOKIE)
+        && headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(|value| !value.to_ascii_lowercase().contains("no-cache"))
+}
+
 fn cache_key_for(host: &str, uri: &Uri) -> String {
     format!(
         "{}|{}",
@@ -860,18 +974,26 @@ fn not_modified(
 ) -> bool {
     // If-None-Match takes precedence over If-Modified-Since (RFC 9110).
     if request_headers.contains_key(header::IF_NONE_MATCH) {
-        let Some(etag) = etag else {
-            return false;
-        };
-        let etag = etag.trim_start_matches("W/");
-        return request_headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|candidate| candidate.trim().trim_start_matches("W/") == etag)
-            });
+        let candidates = request_headers
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim);
+        // "*" matches any existing representation, including one without an
+        // ETag (for example a legacy cached entry).
+        let mut star = false;
+        let mut matched = false;
+        for candidate in candidates {
+            if candidate == "*" {
+                star = true;
+            } else if let Some(etag) = etag
+                && candidate.trim_start_matches("W/") == etag.trim_start_matches("W/")
+            {
+                matched = true;
+            }
+        }
+        return star || matched;
     }
 
     let Some(if_modified_since) = request_headers
@@ -1407,5 +1529,62 @@ mod tests {
 
         request.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
         assert!(!not_modified(&request, &cached, Some("\"cached\"")));
+
+        // "*" matches an existing representation even without a known ETag.
+        request.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert!(not_modified(&request, &cached, None));
+
+        // Weak comparison and multiple header lines are honoured.
+        let mut request = HeaderMap::new();
+        request.append(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"unrelated\""),
+        );
+        request.append(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("W/\"cached\""),
+        );
+        assert!(not_modified(&request, &cached, Some("\"cached\"")));
+    }
+
+    #[test]
+    fn cache_lookup_skips_unsafe_methods_and_private_requests() {
+        let cache = CacheConfig {
+            enabled: true,
+            ..CacheConfig::default()
+        };
+        assert!(cache_lookup_allowed(
+            &cache,
+            &http::Method::GET,
+            &HeaderMap::new()
+        ));
+        assert!(cache_lookup_allowed(
+            &cache,
+            &http::Method::HEAD,
+            &HeaderMap::new()
+        ));
+        assert!(!cache_lookup_allowed(
+            &cache,
+            &http::Method::POST,
+            &HeaderMap::new()
+        ));
+
+        let mut request = HeaderMap::new();
+        request.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer token"),
+        );
+        assert!(!cache_lookup_allowed(&cache, &http::Method::GET, &request));
+
+        let mut request = HeaderMap::new();
+        request.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        assert!(!cache_lookup_allowed(&cache, &http::Method::GET, &request));
+
+        let disabled = CacheConfig::default();
+        assert!(!cache_lookup_allowed(
+            &disabled,
+            &http::Method::GET,
+            &HeaderMap::new()
+        ));
     }
 }

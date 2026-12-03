@@ -101,8 +101,10 @@ max_tracked_ips = 100000
   （客户端看到 502/连接错误），不会无限缓冲。
 - **响应体**：缓存只在响应带 `Content-Length` 且不超过
   `min(cache.max_entry_size, max_response_body_bytes)` 时启用；chunked 响应直接流式转发、不缓存。
-  HTTP/3 响应同样从上游流式转发，不完整缓冲；h3 请求体仍先缓冲，h3 不接入缓存。
-- **缓存**：HTTP/3 仍不接入缓存（请求走 `handle_buffered`）；HTTP/1/2 缓存行为不变。
+  HTTP/3 响应同样从上游流式转发；可缓存响应（`Content-Length` 未超限）会先缓冲再写入共享缓存，
+  其余响应保持流式。h3 请求体仍先缓冲。
+- **缓存**：HTTP/1.1、HTTP/2、HTTP/3 共用同一进程内缓存和 single-flight；协议差异只在于
+  h3 的请求体缓冲与响应发送方式。
 
 ### 2.2 监控指标（/metrics）
 
@@ -287,7 +289,10 @@ max_tracked_ips = 100000
 - 启用 h3 时，TLS 的 HTTP/1.1 与 HTTP/2 响应自动带
   `Alt-Svc: h3=":<udp_port>"; ma=86400`；明文 HTTP 与 h3 自身不返回该头。
 - 访问日志记录 `HTTP/3.0`；`get_request_ip` 的 raw/XFF 模式可用，PROXY protocol 不适用。
-- 限制：请求体仍整体缓冲；h3 不走缓存；WebSocket / gRPC over h3 未实现；
+- 缓存：h3 GET/HEAD 与 h1/h2 共用缓存（MISS→HIT、`If-None-Match`、`If-Modified-Since`、
+  `Vary`、single-flight），304 与 HEAD 命中行为一致；可缓存响应会先收集到
+  `max_entry_size` / `max_response_body_bytes` 上限内再写入缓存。
+- 限制：请求体仍整体缓冲；WebSocket / gRPC over h3 未实现；
   未调 0-RTT / 连接迁移。
 
 ### 5.4 缓存
@@ -319,6 +324,8 @@ max_tracked_ips = 100000
   HEAD + `If-None-Match` 同样可返回 304。
 - 配置同步（NOTIFY）时清空缓存。
 - 同一 cache key 的并发 miss 会合并：一个请求负责回源填充，其余等待后重查缓存（最多 5s）。
+- HTTP/3 与 HTTP/1.1/HTTP/2 共用同一缓存（同一 cache key / Vary 变体）；
+  h3 的 GET/HEAD 同样支持 HIT/MISS、304 与 single-flight。
 - 限制：不缓存 POST、不支持 `stale-while-revalidate`、无持久化/多级缓存；
   `If-Modified-Since` 已支持（无 `If-None-Match` 时按缓存响应的 `Last-Modified` 返回 304）。
 
@@ -397,6 +404,9 @@ max_tracked_ips = 100000
 - HTTP/3：aioquic 客户端 GET `/h3` → 200，body `http3-upstream-ok`；访问日志 `HTTP/3.0`。
 - 统计：3 条合成日志 → 秒级 30/150 字节；旧秒归并分钟 70/700；旧分归并日 90/900。
 - 缓存：MISS count=1 → HIT count=1 → 304 → 配置更新后 MISS count=2。
+- HTTP/3 缓存（2026-12-03）：同一 QUIC 连接 GET MISS → HIT（上游仅回源一次）、
+  `If-None-Match: *` 与精确 ETag 均返回 304；HTTP/1.1/HTTP/2 HEAD 从缓存 GET 返回
+  `Content-Length` 且无 body。
 - 上游 TLS：本地 CA + `https://localhost:9443` 后端返回 `upstream-https-ok`。
 - 权重/优先级：40 次请求按 3:1 分到 30/10，备用组 0 次。
 - HTTP/3 并发：同一 QUIC 连接 5 个请求全部 200，按权重 4/1 分流。
@@ -410,10 +420,10 @@ max_tracked_ips = 100000
 
 ## 8. 尚未实现（下一步）
 
-- 缓存增强：持久化/多级缓存、stale-while-revalidate、Vary 维度、命中率指标。
+- 缓存增强：持久化/多级缓存、stale-while-revalidate、命中率指标。
 - IP / User-Agent 拦截（优先级低）。
 - 上游传输扩展：
-  - HTTP/3 流式请求/响应、0-RTT / 连接迁移调优；
+  - HTTP/3 流式请求体、0-RTT / 连接迁移调优；
   - HTTP/2 extended CONNECT / WebSocket over h2；
   - 其余特殊 RFC 按需补充。
 - 更复杂的路由（header / 正则）、跨节点健康状态/熔断、上游客户端证书（mTLS）。

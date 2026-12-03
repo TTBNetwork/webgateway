@@ -1,6 +1,6 @@
 # WebGateway v2 — Features & Issue Tracker
 
-> 生成时间：2026-11-19；更新：2026-11-20  
+> 生成时间：2026-11-19；更新：2026-11-20、2026-12-03
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
 > 验证环境：beta PostgreSQL（schema v6）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
@@ -54,7 +54,7 @@
 | F-29 | 权重 / 优先级 | ✅ | weight 默认 1；priority 越小越优先；备用组静态 |
 | F-30 | 站点 headers | ✅ | set/remove、$remote_addr/$scheme/$host、逐跳头剔除 |
 | F-31 | 节点标识头 | ✅ | X-WebGateway-Node: cn-shanghai-<16 hex> |
-| F-32 | 缓存 | ⚠️ | 默认 16MiB LRU（可配）、TTL/类型白名单、ETag/304、HIT/MISS/Age；h3 不缓存 |
+| F-32 | 缓存 | ⚠️ | 默认 16MiB LRU（可配）、TTL/类型白名单、ETag/304、HIT/MISS/Age；HTTP/1.1·2·3 共用 |
 
 ### 1.4 管理面板
 
@@ -113,11 +113,11 @@
 
 | ID | Feature | 限制 |
 |---|---|---|
-| P-01 | HTTP/3 | 响应已流式、参与停机 drain；请求体仍整体缓冲；无 0-RTT/连接迁移；h3 不走缓存；WS/gRPC over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
+| P-01 | HTTP/3 | 响应已流式、参与停机 drain；请求体仍整体缓冲；无 0-RTT/连接迁移；h3 已接入共享缓存；WS/gRPC over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
 | P-02 | gRPC | 已在 Nezha 上验证；`grpc-status`/`grpc-message` trailer 已写入访问日志 headers；无 gRPC-Web |
 | P-03 | WebSocket | 握手后关闭时会追加带总/上行/下行字节与持续时间的关闭记录；无 mTLS / SNI 覆盖；wss 与后端 base path 已支持（2026-11-19） |
 | P-04 | CONNECT | 仅 h1；400/403 日志与全局端口白名单已实现；支持站点级 `connect.enabled/ports`；无鉴权 / mTLS；无 HTTP/2 extended CONNECT |
-| P-05 | 缓存 | 仅 h1/h2；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并已支持；仍无持久化/stale-while-revalidate；配置同步清空全部 |
+| P-05 | 缓存 | h1/h2/h3 共用；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并已支持；仍无持久化/stale-while-revalidate；配置同步清空全部 |
 | P-06 | 访问日志 | chunked 请求/响应按实际字节记录；WS/CONNECT 关闭行记录字节/时长；headers 重复键仍会被覆盖；已修复 writer 退出 flush |
 | P-07 | 统计 | 分钟/日 `total_ips` 已从原始日志去重；原始保留期可配（7..90 天）；sizes 仍依赖日志 Content-Length；边界分区仍逐行 DELETE |
 | P-08 | 上游 TLS | 只信 webpki + ca_file，不读系统 native roots；无 mTLS/SNI 覆盖 |
@@ -214,7 +214,9 @@
 - 已修复（本轮）：响应改为从上游流式转发（h3 下载不再整体缓冲，`max_response_body_bytes`
   不再限制 h3 响应）；SIGTERM 时停止接受新 QUIC 连接并等待在途 h3 请求（与 TCP 共享 Inflight，
   上限 10s）。
-- 仍未做：h3 不查/写缓存；请求体仍整体缓冲；WS/gRPC over h3；0-RTT/连接迁移。
+- 已修复（2026-12-03）：h3 GET/HEAD 接入共享缓存（含 Vary、HEAD、304、single-flight），
+  可缓存响应在 `max_entry_size` 上限内先缓冲后写入；未缓存响应继续流式。
+- 仍未做：请求体仍整体缓冲；WS/gRPC over h3；0-RTT/连接迁移。
 - 实测：h3 请求 64 KiB 响应（网关 max_response_body=1 KiB）返回 200 且字节完整；
   3s 慢 h3 请求在 SIGTERM 后仍返回 200，gateway exit 0 并 offline。
 - 位置：gateway/src/http3.rs、gateway/src/proxy.rs（handle_buffered）、gateway/src/main.rs
@@ -352,7 +354,7 @@
 
 #### B-20 ETag/缓存校验限制
 - 弱 ETag 使用 DefaultHasher（非加密哈希）。
-- 已支持 If-Modified-Since；If-None-Match: * 尚未处理。
+- 已支持 If-Modified-Since 与 `If-None-Match: *`（任一已缓存表示返回 304，2026-12-03）。
 - 无 Date/Age 上游校正。
 
 ### P3 — 工程 / 运维
@@ -390,7 +392,7 @@
   访问日志详情弹窗；所有列表自动刷新；自定义 Select；设置页可配 ACME 代理。
 - 网关数据面：默认监听 80/443；每 IP 令牌桶限流、站点级上游健康检查/失败摘除、HTTP/3 流式响应与停机 drain、
   自签名 HTTPS 上游可配置跳过校验；访问日志记录 query 与实际流式响应字节；
-  缓存 Vary/HEAD/304、资源上限（连接/header/body）、CONNECT 白名单与 Alt-Svc
+  缓存 Vary/HEAD/304（HTTP/1.1·2·3 共用）、资源上限（连接/header/body）、CONNECT 白名单与 Alt-Svc
 - 证书：手动上传 + ACME（Let's Encrypt 实测签发；ZeroSSL 需 EAB）→ 网关 SNI 加载验证通过，见 `certificates.md`
 - 实时协议：Nezha gRPC（h2c/TLS/双向流）与 MCSManager WS（101/鉴权/长连接）已用真实软件验证，见 `e2e-realtime.md`
 - 统计：`total_ips` 分钟/日按原始日志去重；原始保留期可配；面板“今日”按浏览器时区
@@ -403,14 +405,14 @@
 2. ~~面板 CRUD + 用户管理/RBAC/JWT 撤销（U-01/U-02）~~ ✅；~~B-15/B-16/B-27（Cookie 会话、安全头、错误脱敏）~~ ✅；
    ~~B-31/P-13（密钥静态加密）~~ ✅（剩 refresh token / 每用户 API Key / 服务令牌过期 / 自动重加密）
 3. ~~B-03~~ ✅ / ~~B-05~~ ✅ / ~~B-06~~ ✅ / ~~B-11~~ ✅ / ~~B-07~~ ✅ / ~~B-12~~ ✅ /
-   ~~B-04 h3 流式响应 + drain~~ ✅（剩 h3 缓存、请求体流式）
+   ~~B-04 h3 流式响应 + drain + 缓存~~ ✅（剩请求体流式）
 4. U-11/U-13：h3 流式/Alt-Svc、h2 extended CONNECT
 5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查~~ ✅（熔断未做）；
    U-23：缓存持久化（single-flight 已完成）
 6. ~~B-08/B-14 统计准确性 + 时区~~ ✅（sizes 精度仍为 CL 估算）；
 7. ~~B-21：合并分支、清理 PR 栈~~ ✅（master / v1 重整完成，feature 分支已删除）
 8. 剩余增强：B-30 refresh token / 每用户 API Key / 服务令牌过期；缓存持久化/stale-while-revalidate；
-   h3 缓存与请求体流式；WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
+   h3 请求体流式；WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
    统计 sizes 精度（含 chunked 实际字节统计，v1 已实现——下一编码批次）
 ---
 
@@ -438,3 +440,17 @@
 **结论**：代码层面已具备生产部署条件（单 dashboard 实例、TLS 反向代理、所有节点同一 `SECRET_ENCRYPTION_KEY`、
 按 `deployment.md` 第 8 节上线）。B-21 已完成（master/v1 重整）；剩余为增强项（见第 6 节第 8 项）
 与外部接入（如需集中告警、CI DB E2E）。
+
+## 8. 2026-12-03 网关增量
+
+- **HTTP/3 缓存（B-04/P-01/P-05）**：h3 的 GET/HEAD 进入与 h1/h2 相同的缓存、
+  `Vary` 变体与 single-flight；可缓存响应按 `Content-Length` 且在
+  `min(cache.max_entry_size, max_response_body_bytes)` 内先收集后写入，未缓存响应继续流式；
+  HEAD 命中从缓存 GET 返回、`If-None-Match`/`If-Modified-Since` 返回 304。
+- **`If-None-Match: *`（B-20）**：按 RFC 9110 视为匹配任意已缓存表示，返回 304；
+  同时支持多行 `If-None-Match` 的弱比较。
+- 验证：gateway 63 单测、`cargo clippy -p gateway --all-targets --locked -- -D warnings`；
+  beta 库临时站点 + aioquic：同一 QUIC 连接 GET MISS→HIT（上游仅一次回源）、
+  `If-None-Match: *`/精确 ETag 304；HTTP/1.1/HTTP/2 HEAD 命中缓存；测试行已清理。
+- 仍未做：h3 请求体流式、h3 WebSocket/gRPC、0-RTT/连接迁移、缓存持久化与
+  stale-while-revalidate。

@@ -831,3 +831,15 @@
   `build` 通过；用 beta PostgreSQL 实测 summary/geo/qps/per-site SQL；Headless Chromium
   验证筛选 URL、世界/中国切换、排行静态布局、QPS SVG/DOM 动图、站点卡片与 390–1920 布局。
 - 未改数据库结构；30d 历史仍受 `STATS_RAW_RETENTION_DAYS` 限制。
+
+### 网关 HTTP/3 缓存与 If-None-Match（分支 `feat/gateway-h3-cache`）
+- HTTP/3 的 GET/HEAD 接入与 HTTP/1.1/HTTP/2 相同的进程内缓存、`Vary` 变体与 single-flight；
+  可缓存响应按 `Content-Length` 且在 `min(cache.max_entry_size, max_response_body_bytes)` 内
+  先收集后写入，未缓存响应继续流式。HEAD 从缓存 GET 返回（保留 `Content-Length`、无 body），
+  `If-None-Match`/`If-Modified-Since` 返回 304。
+- `If-None-Match: *` 按 RFC 9110 匹配任意已缓存表示返回 304；支持多行头部与弱比较。
+- 验证：gateway 63 单测 + `clippy -D warnings`；beta 库临时站点用 aioquic 在同一个 QUIC 连接
+  验证 GET MISS→HIT（上游仅一次回源）、`If-None-Match: *`/精确 ETag 304；
+  HTTP/1.1/HTTP/2 HEAD 命中缓存；测试站点、网关与访问日志已清理。
+- 限制：h3 请求体仍整体缓冲，h3 WebSocket/gRPC 与 0-RTT/连接迁移未实现；
+  缓存仍无持久化/stale-while-revalidate。
