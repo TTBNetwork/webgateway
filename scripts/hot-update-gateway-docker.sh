@@ -84,7 +84,7 @@ fi
 running=$("$DOCKER" inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)
 [[ "$running" == "true" ]] || die "container $CONTAINER is not running"
 
-top=$("$DOCKER" top "$CONTAINER" -o args= 2>/dev/null || true)
+top=$("$DOCKER" top "$CONTAINER" 2>/dev/null || true)
 if [[ "$top" != *gateway-supervisor* ]]; then
     die "container is not running gateway-supervisor; recreate the container once with the current image/compose before hot-updating"
 fi
