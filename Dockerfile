@@ -33,13 +33,14 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# The archive contains VERSION, entrypoint.sh, bin/{dashboard,gateway,webgateway-mnt}
-# and panel/; ADD extracts it into /app. DL3020 is suppressed because extraction
+# The archive contains VERSION, entrypoint.sh,
+# bin/{dashboard,gateway,webgateway-mnt,gateway-supervisor} and panel/; ADD
+# extracts it into /app. DL3020 is suppressed because extraction
 # is exactly what we want here (the archive is built outside Docker).
 # hadolint ignore=DL3020
 ADD release/webgateway-linux-amd64.tar.gz /app/
 
-RUN chmod 0755 /app/bin/dashboard /app/bin/gateway /app/bin/webgateway-mnt /app/entrypoint.sh \
+RUN chmod 0755 /app/bin/dashboard /app/bin/gateway /app/bin/webgateway-mnt /app/bin/gateway-supervisor /app/entrypoint.sh \
  && mkdir -p /run/webgateway \
  && chown 10001:10001 /run/webgateway
 

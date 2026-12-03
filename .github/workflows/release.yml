@@ -214,6 +214,7 @@ jobs:
             test -x /app/bin/dashboard
             test -x /app/bin/gateway
             test -x /app/bin/webgateway-mnt
+            test -x /app/bin/gateway-supervisor
             test -x /app/entrypoint.sh
             test -f /app/panel/index.html
             test -f /app/panel/theme-init.js

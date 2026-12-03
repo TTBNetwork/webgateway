@@ -48,7 +48,8 @@ cd ../..
 ## 下载与发布
 
 - [GitHub Releases](https://github.com/TTBNetwork/webgateway/releases)：`webgateway-linux-amd64.tar.gz`
-  与 `.sha256`，包含 `bin/dashboard`、`bin/gateway`、`bin/webgateway-mnt` 和面板。
+  与 `.sha256`，包含 `bin/dashboard`、`bin/gateway`、`bin/webgateway-mnt`、
+  `bin/gateway-supervisor` 和面板。
 - GHCR：`ghcr.io/ttbnetwork/webgateway`。稳定版使用 `latest`，预览版使用 `preview` 或精确版本。
 - 发布流程、tag 规则和 release note 格式见 [docs/release.md](docs/release.md)。
 

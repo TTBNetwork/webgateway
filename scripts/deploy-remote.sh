@@ -357,7 +357,7 @@ backup() {
   BK="$ROOT/backup/$TS"
   mkdir -p "$BK" || die "cannot create backup dir $BK"
   if [[ "$BINS" == 1 ]]; then
-    for b in dashboard gateway webgateway-mnt; do
+    for b in dashboard gateway webgateway-mnt gateway-supervisor; do
       if [[ -f "$BIN_DIR/$b" ]]; then
         cp -a "$BIN_DIR/$b" "$BK/$b" || die "failed to back up $b"
       fi
@@ -372,7 +372,7 @@ backup() {
   chmod 600 "$BK"/*.env
   (
     cd "$BK"
-    sha256sum dashboard gateway webgateway-mnt panel.tar.gz dashboard.env gateway.env \
+    sha256sum dashboard gateway webgateway-mnt gateway-supervisor panel.tar.gz dashboard.env gateway.env \
       2>/dev/null >SHA256SUMS || true
   )
   printf '%s\n' "$TS" >"$ROOT/backup/LAST"
@@ -413,6 +413,14 @@ install_bins() {
     mv "$BIN_DIR/webgateway-mnt.new" "$BIN_DIR/webgateway-mnt" \
       || die "failed to activate webgateway-mnt"
   fi
+  if [[ -f "$STAGE/gateway-supervisor" ]]; then
+    group=$(stat -c %G "$BIN_DIR/gateway-supervisor" 2>/dev/null \
+      || stat -c %G "$BIN_DIR/gateway" 2>/dev/null || echo root)
+    install -m 0755 -o root -g "$group" "$STAGE/gateway-supervisor" "$BIN_DIR/gateway-supervisor.new" \
+      || die "failed to install gateway-supervisor"
+    mv "$BIN_DIR/gateway-supervisor.new" "$BIN_DIR/gateway-supervisor" \
+      || die "failed to activate gateway-supervisor"
+  fi
   log "binaries installed"
 }
 
@@ -420,10 +428,21 @@ restart_services() {
   systemctl restart "$DASH" || die "failed to restart $DASH"
   wait_health 45 || die "$DASH did not become healthy"
   if [[ "$BINS" == 1 ]]; then
-    systemctl restart "$GW" || die "failed to restart $GW"
+    local reload
+    reload=$(systemctl show "$GW" -p ExecReload --value 2>/dev/null || true)
+    if [[ -n "$reload" ]]; then
+      log "reloading $GW (gateway hot update)"
+      systemctl reload "$GW" || {
+        warn "reload failed; falling back to a full restart"
+        systemctl restart "$GW" || die "failed to restart $GW"
+      }
+    else
+      log "$GW has no ExecReload; restarting it"
+      systemctl restart "$GW" || die "failed to restart $GW"
+    fi
     wait_gateway 30 || die "$GW did not start listening"
   fi
-  log "services restarted"
+  log "services updated"
 }
 
 do_rollback() {
@@ -450,7 +469,7 @@ do_rollback() {
     find "$PANEL_DIR" -type d -exec chmod 755 {} + || true
     find "$PANEL_DIR" -type f -exec chmod 644 {} + || true
   fi
-  for b in dashboard gateway webgateway-mnt; do
+  for b in dashboard gateway webgateway-mnt gateway-supervisor; do
     if [[ -f "$bk/$b" ]]; then
       group=$(stat -c %G "$BIN_DIR/$b" 2>/dev/null || echo root)
       install -m 0755 -o root -g "$group" "$bk/$b" "$BIN_DIR/$b" \
@@ -540,6 +559,7 @@ check_artifacts() {
   if (( BINS == 1 )); then
     [[ -x target/release/dashboard ]] || die "missing target/release/dashboard (run without --no-build)"
     [[ -x target/release/gateway ]] || die "missing target/release/gateway (run without --no-build)"
+    [[ -f scripts/gateway-supervisor.sh ]] || die "missing scripts/gateway-supervisor.sh"
     if [[ -x target/release/webgateway-mnt ]]; then
       MNT_ARTIFACT=1
     fi
@@ -562,7 +582,8 @@ stage_artifacts() {
   if (( BINS == 1 )); then
     cp target/release/dashboard "$STAGE/dashboard"
     cp target/release/gateway "$STAGE/gateway"
-    files+=(dashboard gateway)
+    cp scripts/gateway-supervisor.sh "$STAGE/gateway-supervisor"
+    files+=(dashboard gateway gateway-supervisor)
     if (( MNT_ARTIFACT == 1 )); then
       cp target/release/webgateway-mnt "$STAGE/webgateway-mnt"
       files+=(webgateway-mnt)
@@ -654,8 +675,8 @@ print_plan() {
   fi
   if (( RESTART == 1 )); then
     restart="dashboard"
-    if (( BINS == 1 )); then restart+=" then gateway"; fi
-    log "would back up to $REMOTE_ROOT/backup/$TS and restart $restart after swapping files"
+    if (( BINS == 1 )); then restart+=" then gateway (reload when ExecReload is set)"; fi
+    log "would back up to $REMOTE_ROOT/backup/$TS and update $restart after swapping files"
   else
     log "would back up to $REMOTE_ROOT/backup/$TS and swap files without restarting services"
   fi
@@ -679,7 +700,7 @@ else
   echo "health: unavailable"
 fi
 echo "panel asset: $(grep -oE 'assets/index-[A-Za-z0-9_-]+\.(js|css)' "$PANEL_DIR/index.html" | head -n1 || echo missing)"
-sha256sum "$BIN_DIR/dashboard" "$BIN_DIR/gateway" 2>/dev/null || true
+sha256sum "$BIN_DIR/dashboard" "$BIN_DIR/gateway" "$BIN_DIR/gateway-supervisor" 2>/dev/null || true
 echo "last backup: $(cat "$ROOT/backup/LAST" 2>/dev/null || echo none)"
 ls -1 "$ROOT/backup" 2>/dev/null | tail -n5 || true
 STATUS_SCRIPT

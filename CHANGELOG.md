@@ -759,3 +759,21 @@
   浏览器 404/502 返回 HTML 错误页（中文/英文），默认 `curl` 返回
   `text/plain`（`Not Found` / `Bad Gateway`）；CSP 与 no-store 头实测存在。
   测试实例未使用生产 `SECRET_ENCRYPTION_KEY`，因此日志出现证书解密告警，不影响错误页与地图验证。
+
+### Gateway 二进制热更新（2026-12-02）
+- TCP 监听改为 `TcpSocket` + `SO_REUSEPORT`，新进程可以在旧进程仍服务时绑定同一批端口；
+  监听 socket 改为在 `Listeners::reconcile` 中同步绑定，绑定失败可在写 ready 标记前退出。
+- 新增 `scripts/gateway-supervisor.sh` 并打入发布包 `bin/gateway-supervisor`：
+  初始子进程 + 失败自动重启；收到 `SIGUSR2`（`systemctl reload`）时启动新 gateway，
+  等其写 ready 文件后给旧进程发 SIGTERM，旧进程停止 accept 并按
+  `GATEWAY_DRAIN_TIMEOUT_SECS`（supervisor 默认 300s）排空。
+- gateway 支持 `GATEWAY_READY_FILE`，在 TCP/HTTP3 监听绑定和首次配置同步完成后写入 PID；
+  新增 `GATEWAY_DRAIN_TIMEOUT_SECS`，默认 10s，supervisor 下默认 300s。
+- 修复热更新时旧进程把新进程标记 offline：`gateways.started_at` 作为实例令牌返回并保存，
+  `mark_offline` 只在 `started_at` 仍属于自己时更新；旧进程日志
+  `gateway superseded by a newer instance; leaving it online`。
+- metrics 监听也使用 `SO_REUSEPORT`，否则新进程启动时会因 127.0.0.1:9102/9103 被旧进程占用而失败。
+- 2.8 实测：`webgateway_hot_test` 独立库、supervisor + gateway :18080/18443；热更新期间连续
+  300 次请求全部返回 404，无连接失败；旧进程正常 drain 并报告 superseded，新进程继续监听。
+- 限制：只交接 TCP；`GATEWAY_HTTP3_PORTS` 非空时 supervisor 拒绝热更新，HTTP/3 需冷重启；
+  首次从没有 `SO_REUSEPORT` 的旧 gateway 升级也需要一次冷重启。

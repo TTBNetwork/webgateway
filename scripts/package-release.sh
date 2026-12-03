@@ -5,7 +5,7 @@
 #   release/webgateway-linux-amd64.tar.gz
 #     VERSION
 #     entrypoint.sh
-#     bin/{dashboard,gateway,webgateway-mnt}
+#     bin/{dashboard,gateway,webgateway-mnt,gateway-supervisor}
 #     panel/...
 #
 # The Dockerfile only ADDs this archive; it never runs cargo, pnpm or node.
@@ -82,6 +82,7 @@ fi
 [[ -x target/release/webgateway-mnt ]] || die "missing target/release/webgateway-mnt"
 [[ -f dashboard/frontend/dist/index.html ]] || die "missing dashboard/frontend/dist/index.html"
 [[ -f docker/entrypoint.sh ]] || die "missing docker/entrypoint.sh"
+[[ -f scripts/gateway-supervisor.sh ]] || die "missing scripts/gateway-supervisor.sh"
 
 if [[ -z "$VERSION" ]]; then
   VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -96,6 +97,7 @@ install -d "$STAGING/bin" "$STAGING/panel"
 install -m 0755 target/release/dashboard "$STAGING/bin/dashboard"
 install -m 0755 target/release/gateway "$STAGING/bin/gateway"
 install -m 0755 target/release/webgateway-mnt "$STAGING/bin/webgateway-mnt"
+install -m 0755 scripts/gateway-supervisor.sh "$STAGING/bin/gateway-supervisor"
 cp -a dashboard/frontend/dist/. "$STAGING/panel/"
 install -m 0755 docker/entrypoint.sh "$STAGING/entrypoint.sh"
 printf '%s\n' "$VERSION" >"$STAGING/VERSION"

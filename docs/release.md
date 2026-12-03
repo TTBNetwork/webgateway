@@ -35,6 +35,7 @@ webgateway-linux-amd64.tar.gz
 ├── bin/dashboard
 ├── bin/gateway
 ├── bin/webgateway-mnt
+├── bin/gateway-supervisor
 └── panel/...
 ```
 

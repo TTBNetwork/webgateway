@@ -126,7 +126,7 @@ async fn run() -> anyhow::Result<()> {
     let initial_sync = sync::sync_once(&database, &state, &config.server.ports).await;
     metrics::record_sync_result(initial_sync.is_ok());
     let (mut ports, mut watermark) = initial_sync.context("initial configuration sync failed")?;
-    listeners.reconcile(&ports, state.clone());
+    listeners.reconcile(&ports, state.clone())?;
 
     let mut http3 = if config.server.http3_ports.is_empty() {
         None
@@ -140,6 +140,22 @@ async fn run() -> anyhow::Result<()> {
             config.server.http3_max_concurrent_streams,
         )?)
     };
+
+    // The supervisor uses this marker to decide when a hot-update child is
+    // ready to take over. It is written only after every configured TCP and
+    // HTTP/3 listener has bound successfully and the initial sync completed.
+    if let Some(path) = std::env::var_os("GATEWAY_READY_FILE") {
+        let path = std::path::PathBuf::from(path);
+        match std::fs::write(&path, format!("{}\n", std::process::id())) {
+            Ok(()) => event!(Level::INFO, path = %path.display(), "gateway ready marker written"),
+            Err(error) => event!(
+                Level::WARN,
+                path = %path.display(),
+                %error,
+                "failed to write the gateway ready marker"
+            ),
+        }
+    }
 
     let heartbeat = spawn_heartbeat(database.clone(), node.clone());
     let (event_tx, mut event_rx) = mpsc::channel(8);
@@ -180,7 +196,13 @@ async fn run() -> anyhow::Result<()> {
                             metrics::record_sync_result(true);
                             ports = next_ports;
                             watermark = next_watermark;
-                            listeners.reconcile(&ports, state.clone());
+                            if let Err(error) = listeners.reconcile(&ports, state.clone()) {
+                                event!(
+                                    Level::WARN,
+                                    %error,
+                                    "listener reconciliation failed; keeping the existing listeners"
+                                );
+                            }
                         }
                         Err(error) => {
                             metrics::record_sync_result(false);
@@ -201,7 +223,12 @@ async fn run() -> anyhow::Result<()> {
     if let Some(http3) = http3.as_mut() {
         http3.stop_accepting();
     }
-    let drained = listeners.shutdown(Duration::from_secs(10)).await;
+    let drain_secs = std::env::var("GATEWAY_DRAIN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(10)
+        .clamp(1, 3600);
+    let drained = listeners.shutdown(Duration::from_secs(drain_secs)).await;
     if !drained {
         event!(
             Level::WARN,

@@ -20,7 +20,6 @@ use http::{HeaderValue, Response, header};
 use http_body_util::Full;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
 use tracing::{Level, event};
 
 use crate::{access, state::AppState};
@@ -400,8 +399,7 @@ pub async fn spawn(
     port: u16,
     state: Arc<AppState>,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    let listener = TcpListener::bind((bind, port))
-        .await
+    let listener = crate::listeners::bind_tcp_listener(bind, port)
         .with_context(|| format!("failed to bind the metrics listener on {bind}:{port}"))?;
     event!(Level::INFO, %bind, port, "metrics listener started");
     Ok(tokio::spawn(async move {

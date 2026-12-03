@@ -420,4 +420,42 @@ max_tracked_ips = 100000
 # 配置：复制 config.example.toml 为 config.toml，或用环境变量
 DATABASE_URL='postgres://...' GATEWAY_PORTS=80,443 GATEWAY_HTTP3_PORTS=443 cargo run -p gateway
 # 本地非 root 开发时可用 GATEWAY_PORTS=8080,8443（需要额外权限或高位端口）
-````
+```
+
+### 9.1 二进制热更新（systemd）
+
+发布包的 `bin/gateway-supervisor` 负责管理 gateway 子进程。systemd 单元用 supervisor 作为
+主进程：
+
+```ini
+ExecStart=/opt/webgateway/bin/gateway-supervisor /opt/webgateway/bin/gateway
+ExecReload=/bin/kill -USR2 $MAINPID
+KillMode=mixed
+TimeoutStopSec=360
+```
+
+更新二进制后执行：
+
+```bash
+systemctl reload webgateway-gateway
+```
+
+supervisor 的流程：
+
+1. 用新二进制启动一个子进程，设置 `GATEWAY_HOT_UPDATE=1` 和 `GATEWAY_READY_FILE`；
+2. 新进程用 `SO_REUSEPORT` 绑定 TCP 监听端口，等待首次配置同步完成并写 ready 文件；
+3. 新进程 ready 后给旧进程发 SIGTERM；旧进程停止 accept，按
+   `GATEWAY_DRAIN_TIMEOUT_SECS`（supervisor 默认设置为 300 秒）排空在途连接；
+4. 旧进程的 `started_at` 已被新进程覆盖，所以它不会把 `gateways` 行改成 offline；
+5. 新进程继续服务。
+
+注意：
+
+- 首次从还没有 `SO_REUSEPORT` 的旧版 gateway 切换到 supervisor 时，需要一次冷重启；
+  之后的二进制更新都可以热切换。
+- 只交接 TCP 监听端口。`GATEWAY_HTTP3_PORTS` 非空时 supervisor 会拒绝热更新，避免
+  QUIC 连接被拆到没有连接状态的进程；HTTP/3 部署请使用冷重启。
+- 超过 drain 上限的长连接会在旧进程退出时关闭；普通 HTTP 请求、短连接和正在排空的
+  请求不受影响。
+- 实测：一次热更新期间持续 300 次请求全部返回预期的 404，没有连接失败；旧进程日志
+  `gateway superseded by a newer instance; leaving it online`，新进程继续监听同一组端口。`

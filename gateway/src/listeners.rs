@@ -15,7 +15,7 @@ use anyhow::Context;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
     sync::{Semaphore, watch},
     task::JoinHandle,
 };
@@ -89,7 +89,7 @@ impl Listeners {
         }
     }
 
-    pub fn reconcile(&mut self, ports: &BTreeSet<u16>, state: Arc<AppState>) {
+    pub fn reconcile(&mut self, ports: &BTreeSet<u16>, state: Arc<AppState>) -> anyhow::Result<()> {
         let finished: Vec<u16> = self
             .tasks
             .iter()
@@ -106,15 +106,27 @@ impl Listeners {
             }
 
             let state = state.clone();
-            let bind = self.bind;
             let port = *port;
+            // Bind synchronously so a hot-update child can fail before it
+            // advertises readiness. SO_REUSEPORT lets the new process share
+            // the listening socket with the old one.
+            let listener = match bind_tcp_listener(self.bind, port) {
+                Ok(listener) => listener,
+                Err(error) => {
+                    if hot_update_mode() {
+                        return Err(error);
+                    }
+                    event!(Level::ERROR, port, %error, "listener stopped");
+                    continue;
+                }
+            };
             let shutdown = self.shutdown.subscribe();
             let inflight = self.inflight.clone();
             let connections = self.connections.clone();
             let max_header_bytes = self.max_header_bytes;
             let handle = tokio::spawn(async move {
-                if let Err(error) = serve_port(
-                    bind,
+                if let Err(error) = serve_listener(
+                    listener,
                     port,
                     state,
                     shutdown,
@@ -142,6 +154,7 @@ impl Listeners {
                 event!(Level::INFO, port, "listener removed");
             }
         }
+        Ok(())
     }
 
     /// Clone of the in-flight counter, shared with the HTTP/3 listener.
@@ -160,8 +173,34 @@ impl Listeners {
     }
 }
 
-async fn serve_port(
-    bind: IpAddr,
+pub(crate) fn bind_tcp_listener(bind: IpAddr, port: u16) -> anyhow::Result<TcpListener> {
+    let socket = if bind.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    }
+    .with_context(|| format!("failed to create a socket for port {port}"))?;
+    socket
+        .set_reuseaddr(true)
+        .with_context(|| format!("failed to enable SO_REUSEADDR on port {port}"))?;
+    #[cfg(target_family = "unix")]
+    socket
+        .set_reuseport(true)
+        .with_context(|| format!("failed to enable SO_REUSEPORT on port {port}"))?;
+    socket
+        .bind(SocketAddr::new(bind, port))
+        .with_context(|| format!("failed to bind port {port}"))?;
+    socket
+        .listen(1024)
+        .with_context(|| format!("failed to listen on port {port}"))
+}
+
+fn hot_update_mode() -> bool {
+    std::env::var("GATEWAY_HOT_UPDATE").is_ok_and(|value| value == "1")
+}
+
+async fn serve_listener(
+    listener: TcpListener,
     port: u16,
     state: Arc<AppState>,
     mut shutdown: watch::Receiver<bool>,
@@ -169,9 +208,6 @@ async fn serve_port(
     connections: Arc<Semaphore>,
     max_header_bytes: usize,
 ) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(SocketAddr::new(bind, port))
-        .await
-        .with_context(|| format!("failed to bind port {port}"))?;
     event!(Level::INFO, port, "gateway listener started");
 
     loop {

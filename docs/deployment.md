@@ -196,13 +196,15 @@ User=webgateway
 Group=webgateway
 WorkingDirectory=/opt/webgateway
 EnvironmentFile=/etc/webgateway/gateway.env
-ExecStart=/opt/webgateway/bin/gateway
+ExecStart=/opt/webgateway/bin/gateway-supervisor /opt/webgateway/bin/gateway
+ExecReload=/bin/kill -USR2 $MAINPID
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 Restart=on-failure
 RestartSec=3
+KillMode=mixed
 KillSignal=SIGTERM
-TimeoutStopSec=30
+TimeoutStopSec=360
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -212,8 +214,20 @@ ReadOnlyPaths=/opt/webgateway
 WantedBy=multi-user.target
 ```
 
-dashboard 收到 SIGTERM/Ctrl-C 后停止 accept，最多等待 30 秒；gateway 同样在 10 秒内 drain 在途
-HTTP/TCP 与 HTTP/3 请求、flush 访问日志并标记 offline。
+dashboard 收到 SIGTERM/Ctrl-C 后停止 accept，最多等待 30 秒；gateway 由 supervisor 管理，
+收到 SIGTERM 后停止 accept、drain 在途 HTTP/TCP 请求（默认最多 300 秒，可由
+`GATEWAY_DRAIN_TIMEOUT_SECS` 覆盖）、flush 访问日志并标记 offline；systemd 的
+`TimeoutStopSec=360` 作为最终兜底。
+
+发布包已包含 `bin/gateway-supervisor`；首次把单元切换到 supervisor 时需要
+`systemctl daemon-reload` 并冷重启一次 gateway。
+
+`gateway-supervisor` 还处理 `SIGUSR2`：收到 `systemctl reload webgateway-gateway` 时，
+先用 `SO_REUSEPORT` 启动新 gateway，等新进程完成端口绑定和首次配置同步后，再给旧进程发
+SIGTERM 排空连接。旧进程如果发现数据库里的 `started_at` 已被新进程覆盖，不会把节点标记为
+offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进程还没有 `SO_REUSEPORT`；之后
+即可热更新。HTTP/3（`GATEWAY_HTTP3_PORTS`）暂不支持套接字交接，supervisor 会拒绝热更新，
+请改用冷重启。
 
 ## 7. gateway 配置
 
@@ -430,7 +444,8 @@ feature 分支删除）。剩余为第 9 节列出的增强项与可选外部接
 
 - `Dockerfile`：运行时镜像；不在 Docker 内编译。release 二进制与面板由
   `scripts/package-release.sh` 在宿主/CI 构建并压缩为 `release/webgateway-linux-amd64.tar.gz`，
-  Dockerfile 仅 `ADD` 该归档；镜像内含 dashboard、gateway、webgateway-mnt 与面板，
+  Dockerfile 仅 `ADD` 该归档；镜像内含 dashboard、gateway、webgateway-mnt、
+  gateway-supervisor 与面板，
   运行时使用非 root UID/GID 10001。
 - `scripts/package-release.sh`：构建并压缩发布产物（`--no-build` 复用现有 `target/release` 与 `dist`）。
 - `docker-compose.example.yml`：面向 GHCR 发布镜像的生产部署示例，包含健康检查、

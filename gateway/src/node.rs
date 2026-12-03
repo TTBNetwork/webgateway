@@ -1,6 +1,9 @@
 //! Node identity and gateway registration (online / heartbeat / offline).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Context;
 use machine_id::MachineId;
@@ -17,6 +20,10 @@ pub struct NodeInfo {
     pub city: Option<String>,
     pub address: Option<String>,
     pub version: &'static str,
+    /// The database `started_at` value written by this process. A hot-update
+    /// successor overwrites it, so the old process must not mark the new
+    /// process offline when it drains.
+    started_at: Arc<Mutex<Option<String>>>,
 }
 
 impl NodeInfo {
@@ -28,6 +35,7 @@ impl NodeInfo {
             city: config.city.clone(),
             address: config.address.clone(),
             version: env!("CARGO_PKG_VERSION"),
+            started_at: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -78,7 +86,7 @@ impl NodeInfo {
     }
 
     pub async fn register_online(&self, database: &Database) -> anyhow::Result<()> {
-        sqlx::query(
+        let started_at: String = sqlx::query_scalar(
             "INSERT INTO gateways (id, machine_id, name, country, city, address, version, status, last_seen_at, started_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'online', now(), now())
              ON CONFLICT (machine_id) DO UPDATE SET
@@ -90,7 +98,8 @@ impl NodeInfo {
                  status = 'online',
                  last_seen_at = now(),
                  started_at = now(),
-                 stopped_at = NULL",
+                 stopped_at = NULL
+             RETURNING started_at::text",
         )
         .bind(generate_id())
         .bind(&self.machine_id)
@@ -99,9 +108,13 @@ impl NodeInfo {
         .bind(self.city.as_deref())
         .bind(self.address.as_deref())
         .bind(self.version)
-        .execute(database.pool())
+        .fetch_one(database.pool())
         .await
         .context("failed to register this gateway in PostgreSQL")?;
+        *self
+            .started_at
+            .lock()
+            .expect("node start-time lock poisoned") = Some(started_at);
 
         event!(
             Level::INFO,
@@ -123,16 +136,46 @@ impl NodeInfo {
     }
 
     pub async fn mark_offline(&self, database: &Database) -> anyhow::Result<()> {
-        sqlx::query(
-            "UPDATE gateways SET status = 'offline', stopped_at = now(), last_seen_at = now()
-              WHERE machine_id = $1",
-        )
-        .bind(&self.machine_id)
-        .execute(database.pool())
-        .await
-        .context("failed to mark the gateway offline")?;
+        let started_at = self
+            .started_at
+            .lock()
+            .expect("node start-time lock poisoned")
+            .clone();
+        let updated = if let Some(started_at) = started_at {
+            // A hot-update successor overwrites started_at. In that case this
+            // process is draining while the successor is already online, so it
+            // must not flip the shared gateway row to offline.
+            sqlx::query(
+                "UPDATE gateways SET status = 'offline', stopped_at = now(), last_seen_at = now()
+                  WHERE machine_id = $1 AND started_at::text = $2",
+            )
+            .bind(&self.machine_id)
+            .bind(started_at)
+            .execute(database.pool())
+            .await
+            .context("failed to mark the gateway offline")?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "UPDATE gateways SET status = 'offline', stopped_at = now(), last_seen_at = now()
+                  WHERE machine_id = $1",
+            )
+            .bind(&self.machine_id)
+            .execute(database.pool())
+            .await
+            .context("failed to mark the gateway offline")?
+            .rows_affected()
+        };
 
-        event!(Level::INFO, machine_id = %self.machine_id, "gateway marked offline");
+        if updated == 0 {
+            event!(
+                Level::INFO,
+                machine_id = %self.machine_id,
+                "gateway superseded by a newer instance; leaving it online"
+            );
+        } else {
+            event!(Level::INFO, machine_id = %self.machine_id, "gateway marked offline");
+        }
         Ok(())
     }
 }
@@ -169,6 +212,7 @@ mod tests {
             city: Some("Shanghai".to_string()),
             address: None,
             version: "0.1.0",
+            started_at: Arc::new(Mutex::new(None)),
         }
     }
 
