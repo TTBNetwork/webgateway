@@ -290,8 +290,8 @@ max_tracked_ips = 100000
 - 连接数由独立 `max_connections` 信号量控制；每连接的并发 bidi stream 由
   `http3_max_concurrent_streams`（默认 100）通过 QUIC transport 限制。
 - QUIC 使用 TLS 1.3 + ALPN `h3`，证书复用 TLS 的 SNI 存储（含默认自签证书）。
-- 请求体从 QUIC 接收流（split 后的 recv half）直接作为上游 HTTP/1.1 请求体流式转发；
-  **响应体从上游流式转发**，大文件上传/下载的内存占用都是一个 chunk，不再整体缓冲。
+- 请求体从 QUIC 接收流（split 后的 recv half）直接作为上游请求体流式转发（普通请求 HTTP/1.1，
+  gRPC 走 h2c/h2 client）；**响应体从上游流式转发**，大文件上传/下载的内存占用都是一个 chunk。
 - 请求体超过 `max_request_body_bytes`：声明 `Content-Length` 超限时在转发前返回 **413**；
   无长度/chunked 请求在流式累计超限时中断上游请求并返回 **502**（与 h1/h2 的 chunked 行为一致）。
   两种结果都会写访问日志。
@@ -299,12 +299,15 @@ max_tracked_ips = 100000
   最多等待 10s 后关闭 endpoint 并退出。
 - 启用 h3 时，TLS 的 HTTP/1.1 与 HTTP/2 响应自动带
   `Alt-Svc: h3=":<udp_port>"; ma=86400`；明文 HTTP 与 h3 自身不返回该头。
+- gRPC over h3：`content-type: application/grpc*` 使用 HTTP/2-only 上游 client（h2c/TLS），
+  不套 60s 超时；请求 trailers 由 `H3RequestBody` 在 DATA 结束后读取并作为 trailing HEADERS 转发，
+  响应 trailers（`grpc-status`/`grpc-message`）通过 h3 `send_trailers` 返回，并合并进访问日志 headers。
 - 访问日志记录 `HTTP/3.0`；`get_request_ip` 的 raw/XFF 模式可用，PROXY protocol 不适用。
 - 缓存：h3 GET/HEAD 与 h1/h2 共用缓存（MISS→HIT、`If-None-Match`、`If-Modified-Since`、
   `Vary`、single-flight），304 与 HEAD 命中行为一致；可缓存响应会先收集到
   `max_entry_size` / `max_response_body_bytes` 上限内再写入缓存。
-- 限制：WebSocket / gRPC over h3 未实现；未调 0-RTT / 连接迁移；
-  请求 trailers 未转发。
+- 限制：WebSocket over h3 未实现（h3 0.0.8 的扩展 CONNECT 仅识别 webtransport/connect-udp，
+  不支持任意 `:protocol=websocket`）；未启用 0-RTT/连接迁移（需要额外的重放保护设计）。
 
 ### 5.4 缓存
 
@@ -436,6 +439,8 @@ max_tracked_ips = 100000
 - HTTP/3 缓存（2026-12-03）：同一 QUIC 连接 GET MISS → HIT（上游仅回源一次）、
   `If-None-Match: *` 与精确 ETag 均返回 304；HTTP/1.1/HTTP/2 HEAD 从缓存 GET 返回
   `Content-Length` 且无 body。
+- HTTP/3 gRPC + trailers（2026-12-03）：h3 `application/grpc` POST 经 h2c 上游返回 200、
+  body 与 `grpc-status: 0`/`grpc-message: ok` trailers；请求 trailer `x-request-trailer` 到达上游。
 - HTTP/3 请求体（2026-12-03）：512 KiB `Content-Length` 上传与 512 KiB chunked 上传均完整到达上游，
   访问日志请求字节为 524288；声明 2 MiB（limit 1 MiB）返回 413 并写日志，
   chunked 2 MiB 在流式累计超限后返回 502。

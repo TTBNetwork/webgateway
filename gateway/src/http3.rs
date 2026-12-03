@@ -196,6 +196,7 @@ struct H3RequestBody {
     stream: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
     limit: u64,
     seen: u64,
+    data_done: bool,
     done: bool,
 }
 
@@ -205,6 +206,7 @@ impl H3RequestBody {
             stream,
             limit,
             seen: 0,
+            data_done: false,
             done: false,
         }
     }
@@ -223,33 +225,54 @@ impl Body for H3RequestBody {
             return Poll::Ready(None);
         }
 
-        match this.stream.poll_recv_data(cx) {
-            Poll::Ready(Ok(Some(mut chunk))) => {
-                let length = chunk.remaining();
-                if this.seen.saturating_add(length as u64) > this.limit {
-                    this.done = true;
-                    event!(
-                        Level::WARN,
-                        limit = this.limit,
-                        "rejecting streamed HTTP/3 request body over the limit"
-                    );
-                    return Poll::Ready(Some(Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "HTTP/3 request body exceeds the configured limit",
-                    )))));
+        loop {
+            if this.data_done {
+                // Forward request trailers (for example gRPC metadata) as a
+                // trailing HEADERS frame before ending the body.
+                return match this.stream.poll_recv_trailers(cx) {
+                    Poll::Ready(Ok(Some(trailers))) => {
+                        this.done = true;
+                        Poll::Ready(Some(Ok(Frame::trailers(trailers))))
+                    }
+                    Poll::Ready(Ok(None)) => {
+                        this.done = true;
+                        Poll::Ready(None)
+                    }
+                    Poll::Ready(Err(error)) => {
+                        this.done = true;
+                        Poll::Ready(Some(Err(Box::new(error))))
+                    }
+                    Poll::Pending => Poll::Pending,
+                };
+            }
+
+            match this.stream.poll_recv_data(cx) {
+                Poll::Ready(Ok(Some(mut chunk))) => {
+                    let length = chunk.remaining();
+                    if this.seen.saturating_add(length as u64) > this.limit {
+                        this.done = true;
+                        event!(
+                            Level::WARN,
+                            limit = this.limit,
+                            "rejecting streamed HTTP/3 request body over the limit"
+                        );
+                        return Poll::Ready(Some(Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP/3 request body exceeds the configured limit",
+                        )))));
+                    }
+                    this.seen += length as u64;
+                    return Poll::Ready(Some(Ok(Frame::data(chunk.copy_to_bytes(length)))));
                 }
-                this.seen += length as u64;
-                Poll::Ready(Some(Ok(Frame::data(chunk.copy_to_bytes(length)))))
+                Poll::Ready(Ok(None)) => {
+                    this.data_done = true;
+                }
+                Poll::Ready(Err(error)) => {
+                    this.done = true;
+                    return Poll::Ready(Some(Err(Box::new(error))));
+                }
+                Poll::Pending => return Poll::Pending,
             }
-            Poll::Ready(Ok(None)) => {
-                this.done = true;
-                Poll::Ready(None)
-            }
-            Poll::Ready(Err(error)) => {
-                this.done = true;
-                Poll::Ready(Some(Err(Box::new(error))))
-            }
-            Poll::Pending => Poll::Pending,
         }
     }
 }
@@ -376,6 +399,12 @@ async fn handle_request(
                 .send_data(data.clone())
                 .await
                 .context("failed to send the HTTP/3 response body")?;
+        }
+        if let Some(trailers) = frame.trailers_ref() {
+            send_stream
+                .send_trailers(trailers.clone())
+                .await
+                .context("failed to send the HTTP/3 response trailers")?;
         }
     }
     send_stream

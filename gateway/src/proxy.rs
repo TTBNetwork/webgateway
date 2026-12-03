@@ -550,6 +550,7 @@ pub async fn handle_h3(
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    let grpc = is_grpc(&headers);
     let declared_body_length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -720,6 +721,9 @@ pub async fn handle_h3(
 
     let mut upstream_headers = headers;
     remove_hop_by_hop(&mut upstream_headers);
+    if grpc {
+        upstream_headers.insert(header::TE, HeaderValue::from_static("trailers"));
+    }
     if !raw_host.is_empty()
         && let Ok(value) = HeaderValue::from_str(&raw_host)
     {
@@ -740,7 +744,11 @@ pub async fn handle_h3(
     let mut upstream_request = match Request::builder()
         .method(method)
         .uri(upstream_uri)
-        .version(Version::HTTP_11)
+        .version(if grpc {
+            Version::HTTP_2
+        } else {
+            Version::HTTP_11
+        })
         .body(body)
     {
         Ok(request) => request,
@@ -759,39 +767,61 @@ pub async fn handle_h3(
     *upstream_request.headers_mut() = upstream_headers;
     let upstream_clients = state.clients_for(&site);
 
-    let upstream_response = match tokio::time::timeout(
-        Duration::from_secs(60),
-        upstream_clients.client.request(upstream_request),
-    )
-    .await
-    {
-        Ok(Ok(response)) => {
-            crate::health::record_passive(&state, &site, &backend, true);
-            response
+    let upstream_response = if grpc {
+        // gRPC streams are long-lived; do not apply the HTTP timeout here.
+        match upstream_clients.grpc_client.request(upstream_request).await {
+            Ok(response) => {
+                crate::health::record_passive(&state, &site, &backend, true);
+                response
+            }
+            Err(error) => {
+                crate::health::record_passive(&state, &site, &backend, false);
+                event!(Level::WARN, %error, "HTTP/3 gRPC upstream request failed");
+                return h3_error(
+                    &state,
+                    &request_log,
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    version,
+                    error_presentation,
+                );
+            }
         }
-        Ok(Err(error)) => {
-            crate::health::record_passive(&state, &site, &backend, false);
-            event!(Level::WARN, %error, "HTTP/3 upstream request failed");
-            return h3_error(
-                &state,
-                &request_log,
-                StatusCode::BAD_GATEWAY,
-                "Bad Gateway",
-                version,
-                error_presentation,
-            );
-        }
-        Err(_) => {
-            crate::health::record_passive(&state, &site, &backend, false);
-            event!(Level::WARN, "HTTP/3 upstream request timed out");
-            return h3_error(
-                &state,
-                &request_log,
-                StatusCode::GATEWAY_TIMEOUT,
-                "Gateway Timeout",
-                version,
-                error_presentation,
-            );
+    } else {
+        match tokio::time::timeout(
+            Duration::from_secs(60),
+            upstream_clients.client.request(upstream_request),
+        )
+        .await
+        {
+            Ok(Ok(response)) => {
+                crate::health::record_passive(&state, &site, &backend, true);
+                response
+            }
+            Ok(Err(error)) => {
+                crate::health::record_passive(&state, &site, &backend, false);
+                event!(Level::WARN, %error, "HTTP/3 upstream request failed");
+                return h3_error(
+                    &state,
+                    &request_log,
+                    StatusCode::BAD_GATEWAY,
+                    "Bad Gateway",
+                    version,
+                    error_presentation,
+                );
+            }
+            Err(_) => {
+                crate::health::record_passive(&state, &site, &backend, false);
+                event!(Level::WARN, "HTTP/3 upstream request timed out");
+                return h3_error(
+                    &state,
+                    &request_log,
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Gateway Timeout",
+                    version,
+                    error_presentation,
+                );
+            }
         }
     };
 

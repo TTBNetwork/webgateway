@@ -113,8 +113,8 @@
 
 | ID | Feature | 限制 |
 |---|---|---|
-| P-01 | HTTP/3 | 请求/响应均已流式、参与停机 drain；声明超限 413、流式超限 502；无 0-RTT/连接迁移；h3 已接入共享缓存；WS/gRPC over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
-| P-02 | gRPC | 已在 Nezha 上验证；`grpc-status`/`grpc-message` trailer 已写入访问日志 headers；无 gRPC-Web |
+| P-01 | HTTP/3 | 请求/响应/请求 trailers 均已流式，gRPC over h3 已实现；声明超限 413、流式超限 502；无 0-RTT/连接迁移；h3 已接入共享缓存；WebSocket over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
+| P-02 | gRPC | h1/h2/h3 入口均已验证；`grpc-status`/`grpc-message` trailer 会透传并写入访问日志 headers；h3 请求 trailers 也转发；无 gRPC-Web |
 | P-03 | WebSocket | 握手后关闭时会追加带总/上行/下行字节与持续时间的关闭记录；无 mTLS / SNI 覆盖；wss 与后端 base path 已支持（2026-11-19） |
 | P-04 | CONNECT | 仅 h1；400/403 日志与全局端口白名单已实现；支持站点级 `connect.enabled/ports`；无鉴权 / mTLS；无 HTTP/2 extended CONNECT |
 | P-05 | 缓存 | h1/h2/h3 共用；`Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/并发 miss 合并/stale-while-revalidate/单文件持久化已支持；仍无多级缓存；配置同步清空内存缓存 |
@@ -144,7 +144,7 @@
 ### 3.2 协议
 
 - U-11 HTTP/3 流式 body、Alt-Svc、0-RTT、连接迁移
-- U-12 gRPC / WebSocket over HTTP/3
+- U-12 WebSocket over HTTP/3（gRPC over h3 已实现；h3 0.0.8 不支持 websocket 扩展 CONNECT）
 - U-13 HTTP/2 extended CONNECT / WebSocket over h2
 - U-15 gRPC-Web、CONNECT-UDP 等扩展
 - U-16 HTTP/3 单连接并发请求限制/流控
@@ -410,7 +410,7 @@
    ~~B-31/P-13（密钥静态加密）~~ ✅（剩 refresh token / 每用户 API Key / 服务令牌过期 / 自动重加密）
 3. ~~B-03~~ ✅ / ~~B-05~~ ✅ / ~~B-06~~ ✅ / ~~B-11~~ ✅ / ~~B-07~~ ✅ / ~~B-12~~ ✅ /
    ~~B-04 h3 流式请求/响应 + drain + 缓存~~ ✅
-4. U-11/U-13：h3 流式/Alt-Svc、h2 extended CONNECT
+4. U-11/U-13：h3 流式/Alt-Svc 已完成；剩 h2 extended CONNECT / WebSocket over h2/h3、0-RTT
 5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查 + 熔断 + 跨节点~~ ✅；
    ~~U-23：缓存持久化/stale-while-revalidate~~ ✅（多级缓存未做）
 6. ~~B-08/B-14 统计准确性 + 时区~~ ✅（sizes 精度仍为 CL 估算）；
@@ -456,6 +456,9 @@
   在标记 unhealthy 后忽略恢复信号。新增 `webgateway_backends_unhealthy_remote`。
 - **上游 TLS native roots（B-10/P-08）**：`[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS`
   加载操作系统 root store（支持 `SSL_CERT_FILE`/`SSL_CERT_DIR`）；站点级 `upstream_tls.native_roots` 可覆盖。
+- **HTTP/3 gRPC + trailers（P-01/P-02/U-12）**：`application/grpc*` 走 h2c/h2 上游 client、
+  不套 60s 超时；请求 trailing HEADERS 由 `H3RequestBody` 转发；响应 trailers 通过 h3
+  `send_trailers` 返回并合并进访问日志。WebSocket over h3 受 h3 0.0.8 限制未实现；0-RTT 未启用。
 - **HTTP/3 请求体流式（B-04/P-01）**：split QUIC stream 后把 recv half 直接作为上游请求体；
   声明超限 413、流式超限 502；请求字节按上游实际消费计数。
 - **HTTP/3 缓存（B-04/P-01/P-05）**：h3 的 GET/HEAD 进入与 h1/h2 相同的缓存、
@@ -471,6 +474,7 @@
   HTTP/1.1/HTTP/2 HEAD 命中缓存；TTL=1s + stale=30s 时过期请求返回旧条目并后台回源；
   快照重启后 `restored=1` 且 GET HIT（Age=17）；`SSL_CERT_FILE` 测试 CA + native_roots=true
   → 200，native_roots=false → 502；两后端 5/5 分流，插入 peer unhealthy 行后 7s 内
-  `backends_unhealthy_remote=1`、10/10 请求只命中健康后端；测试行已清理。
+  `backends_unhealthy_remote=1`、10/10 请求只命中健康后端；
+  h3 gRPC POST → h2c 上游返回 200 + `grpc-status: 0` trailers，请求 trailer 到达上游；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

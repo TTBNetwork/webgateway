@@ -888,3 +888,13 @@
   插入 peer 的 backend2 unhealthy 行后 7s 内 remote gauge=1，后续 10/10 请求只命中 backend1。
   测试站点/backend_health/日志已清理。
 - 限制：没有请求级半开探测/熔断计数；跨节点状态依赖 DB 轮询，窗口 30s；探测仍会在上游留访问记录。
+
+### 网关 H3 gRPC 与 trailers（分支 `feat/gateway-h3-grpc-trailers`）
+- HTTP/3 `content-type: application/grpc*` 请求改用 HTTP/2-only 上游 client（h2c/TLS），
+  不套 60s 超时，保留 `TE: trailers`。
+- `H3RequestBody` 在请求 DATA 结束后读取 trailing HEADERS，作为 `Frame::trailers` 交给上游；
+  响应 trailers 通过 h3 `send_trailers` 返回，并合并进访问日志 headers。
+- 验证：gateway 68 单测 + clippy；beta 库 + Node h2c gRPC 测试服务：h3 gRPC POST 返回 200、
+  响应 body 与 `grpc-status: 0`/`grpc-message: ok` trailers；请求 trailer `x-request-trailer` 到达上游。
+- 限制：WebSocket over h3 未实现（h3 0.0.8 仅识别 webtransport/connect-udp，不支持 `:protocol=websocket`）；
+  0-RTT/连接迁移未启用（需要重放保护设计）。
