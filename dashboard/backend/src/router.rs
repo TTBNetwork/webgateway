@@ -739,6 +739,12 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 struct SummaryQuery {
     /// Browser UTC offset in minutes (e.g. 480 for UTC+8).
     tz_offset_minutes: Option<i64>,
+    /// Dashboard time range in days (24h/7d/30d).
+    days: Option<i64>,
+    /// Optional single-site filter.
+    website_id: Option<String>,
+    /// Only count requests matched to a configured site.
+    only_sites: Option<bool>,
 }
 
 /// Clamp a client-supplied offset to the valid UTC-14..UTC+14 range.
@@ -746,11 +752,17 @@ fn normalize_tz_offset(offset: Option<i64>) -> i32 {
     offset.unwrap_or(0).clamp(-14 * 60, 14 * 60) as i32
 }
 
+fn normalize_days(days: Option<i64>) -> i32 {
+    days.unwrap_or(1).clamp(1, 30) as i32
+}
+
 async fn summary(
     State(state): State<AppState>,
     Query(query): Query<SummaryQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let tz_offset = normalize_tz_offset(query.tz_offset_minutes);
+    let days = normalize_days(query.days);
+    let website_id = query.website_id.as_deref();
+    let only_sites = query.only_sites.unwrap_or(false);
     let counts = sqlx::query(
         "SELECT
             (SELECT count(*) FROM websites) AS websites,
@@ -762,81 +774,106 @@ async fn summary(
     .await
     .map_err(internal)?;
 
-    // Raw logs are used for the local-day window: stats rollups split at UTC
-    // midnight, so a UTC+8 panel day straddles two daily rows. Raw logs are kept
-    // for the configured retention and today's window is always inside it.
-    let today = sqlx::query(
+    // The dashboard range is a rolling window (24h/7d/30d), not a calendar
+    // day. Raw logs are used so the same window can also be filtered by site.
+    let totals = sqlx::query(
         "WITH bounds AS (
-            SELECT date_trunc('day', now() + make_interval(mins => $1))
-                   - make_interval(mins => $1) AS start_at
+            SELECT now() - make_interval(days => $1) AS start_at,
+                   now() AS end_at
          )
          SELECT
             (SELECT count(*) FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
-                AND r.requested_at < b.start_at + interval '1 day') AS requests,
+                AND r.requested_at < b.end_at
+                AND ($2::text IS NULL OR r.website_id = $2)
+                AND (NOT $3::boolean OR r.website_id IS NOT NULL)) AS requests,
             (SELECT count(*) FROM access_response_logs s, bounds b
               WHERE s.responsed_at >= b.start_at
-                AND s.responsed_at < b.start_at + interval '1 day') AS responses,
+                AND s.responsed_at < b.end_at
+                AND ($2::text IS NULL OR s.website_id = $2)
+                AND (NOT $3::boolean OR s.website_id IS NOT NULL)) AS responses,
             (SELECT count(*) FROM access_response_logs s, bounds b
               WHERE s.responsed_at >= b.start_at
-                AND s.responsed_at < b.start_at + interval '1 day'
-                AND s.status::int BETWEEN 400 AND 499) AS e4xx,
+                AND s.responsed_at < b.end_at
+                AND s.status::int BETWEEN 400 AND 499
+                AND ($2::text IS NULL OR s.website_id = $2)
+                AND (NOT $3::boolean OR s.website_id IS NOT NULL)) AS e4xx,
             (SELECT count(*) FROM access_response_logs s, bounds b
               WHERE s.responsed_at >= b.start_at
-                AND s.responsed_at < b.start_at + interval '1 day'
-                AND s.status::int BETWEEN 500 AND 599) AS e5xx,
+                AND s.responsed_at < b.end_at
+                AND s.status::int BETWEEN 500 AND 599
+                AND ($2::text IS NULL OR s.website_id = $2)
+                AND (NOT $3::boolean OR s.website_id IS NOT NULL)) AS e5xx,
             (SELECT count(*) FROM access_response_logs s, bounds b
               WHERE s.responsed_at >= b.start_at
-                AND s.responsed_at < b.start_at + interval '1 day'
-                AND s.status::int IN (502, 504)) AS backend_errors,
+                AND s.responsed_at < b.end_at
+                AND s.status::int IN (502, 504)
+                AND ($2::text IS NULL OR s.website_id = $2)
+                AND (NOT $3::boolean OR s.website_id IS NOT NULL)) AS backend_errors,
             (SELECT count(DISTINCT r.remote_addr)
                FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
-                AND r.requested_at < b.start_at + interval '1 day') AS unique_ips,
+                AND r.requested_at < b.end_at
+                AND ($2::text IS NULL OR r.website_id = $2)
+                AND (NOT $3::boolean OR r.website_id IS NOT NULL)) AS unique_ips,
             (SELECT count(DISTINCT (r.remote_addr, COALESCE(r.headers->>'user-agent', '')))
                FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
-                AND r.requested_at < b.start_at + interval '1 day') AS uv,
+                AND r.requested_at < b.end_at
+                AND ($2::text IS NULL OR r.website_id = $2)
+                AND (NOT $3::boolean OR r.website_id IS NOT NULL)) AS uv,
             (SELECT COALESCE(sum(r.body_length::numeric), 0)::text
                FROM access_request_logs r, bounds b
               WHERE r.requested_at >= b.start_at
-                AND r.requested_at < b.start_at + interval '1 day') AS request_size,
+                AND r.requested_at < b.end_at
+                AND ($2::text IS NULL OR r.website_id = $2)
+                AND (NOT $3::boolean OR r.website_id IS NOT NULL)) AS request_size,
             (SELECT COALESCE(sum(COALESCE(s.body_length, 0::bigint::uint8)::numeric), 0)::text
                FROM access_response_logs s, bounds b
               WHERE s.responsed_at >= b.start_at
-                AND s.responsed_at < b.start_at + interval '1 day') AS response_size",
+                AND s.responsed_at < b.end_at
+                AND ($2::text IS NULL OR s.website_id = $2)
+                AND (NOT $3::boolean OR s.website_id IS NOT NULL)) AS response_size",
     )
-    .bind(tz_offset)
+    .bind(days)
+    .bind(website_id)
+    .bind(only_sites)
     .fetch_one(state.database.pool())
     .await
     .map_err(internal)?;
 
-    let traffic = sqlx::query(
+    // Unique IPs per bucket: hourly for 24h, daily for 7d/30d.
+    let ip_traffic = sqlx::query(
         "WITH points AS (
-            SELECT date_trunc('hour', minute_at) AS bucket, total_requests AS requests
-              FROM access_stats_minute
-             WHERE minute_at >= now() - interval '24 hours'
-            UNION ALL
-            SELECT date_trunc('hour', second_at), total_requests
-              FROM access_stats_second
-             WHERE second_at >= now() - interval '1 hour'
+            SELECT date_bin(
+                       CASE WHEN $1 <= 1 THEN interval '1 hour' ELSE interval '1 day' END,
+                       requested_at,
+                       TIMESTAMPTZ 'epoch'
+                   ) AS bucket,
+                   count(DISTINCT remote_addr)::bigint AS ips
+              FROM access_request_logs
+             WHERE requested_at >= now() - make_interval(days => $1)
+               AND ($2::text IS NULL OR website_id = $2)
+               AND (NOT $3::boolean OR website_id IS NOT NULL)
+             GROUP BY 1
          )
-         SELECT to_char(bucket, 'YYYY-MM-DD\"T\"HH24:00:00\"Z\"') AS bucket,
-                sum(requests)::bigint AS requests
+         SELECT to_char(bucket, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket, ips
            FROM points
-          GROUP BY bucket
           ORDER BY bucket",
     )
+    .bind(days)
+    .bind(website_id)
+    .bind(only_sites)
     .fetch_all(state.database.pool())
     .await
     .map_err(internal)?;
 
-    let traffic: Vec<Value> = traffic
+    let ip_traffic: Vec<Value> = ip_traffic
         .into_iter()
         .filter_map(|row| {
             let bucket: String = row.try_get("bucket").ok()?;
-            let requests: i64 = row.try_get("requests").ok()?;
-            Some(json!({ "bucket": bucket, "requests": requests }))
+            let ips: i64 = row.try_get("ips").ok()?;
+            Some(json!({ "bucket": bucket, "ips": ips }))
         })
         .collect();
 
@@ -845,23 +882,28 @@ async fn summary(
         "certificates": counts.try_get::<i64, _>("certificates").map_err(internal)?,
         "gateways_online": counts.try_get::<i64, _>("gateways_online").map_err(internal)?,
         "gateways_total": counts.try_get::<i64, _>("gateways_total").map_err(internal)?,
-        "requests_today": today.try_get::<i64, _>("requests").map_err(internal)?,
-        "responses_today": today.try_get::<i64, _>("responses").map_err(internal)?,
-        "e4xx_today": today.try_get::<i64, _>("e4xx").map_err(internal)?,
-        "e5xx_today": today.try_get::<i64, _>("e5xx").map_err(internal)?,
-        "backend_errors_today": today.try_get::<i64, _>("backend_errors").map_err(internal)?,
-        "uv_today": today.try_get::<i64, _>("uv").map_err(internal)?,
-        "unique_ips_today": today.try_get::<i64, _>("unique_ips").map_err(internal)?,
-        "requests_size_today": today.try_get::<String, _>("request_size").map_err(internal)?,
-        "response_size_today": today.try_get::<String, _>("response_size").map_err(internal)?,
-        "traffic": traffic,
-        "timezone_offset_minutes": tz_offset,
+        "requests_today": totals.try_get::<i64, _>("requests").map_err(internal)?,
+        "responses_today": totals.try_get::<i64, _>("responses").map_err(internal)?,
+        "e4xx_today": totals.try_get::<i64, _>("e4xx").map_err(internal)?,
+        "e5xx_today": totals.try_get::<i64, _>("e5xx").map_err(internal)?,
+        "backend_errors_today": totals.try_get::<i64, _>("backend_errors").map_err(internal)?,
+        "uv_today": totals.try_get::<i64, _>("uv").map_err(internal)?,
+        "unique_ips_today": totals.try_get::<i64, _>("unique_ips").map_err(internal)?,
+        "requests_size_today": totals.try_get::<String, _>("request_size").map_err(internal)?,
+        "response_size_today": totals.try_get::<String, _>("response_size").map_err(internal)?,
+        "ip_traffic": ip_traffic,
+        "retention_days": state.raw_retention_days,
     })))
 }
 
 /// Lightweight live QPS endpoint, polled separately from the dashboard
 /// summary. Returns only aggregate counts for the last five minutes.
-async fn qps(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn qps(
+    State(state): State<AppState>,
+    Query(query): Query<SummaryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let website_id = query.website_id.as_deref();
+    let only_sites = query.only_sites.unwrap_or(false);
     let clock = sqlx::query(
         "SELECT to_char(now() AT TIME ZONE 'UTC',
                         'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS current_time",
@@ -877,6 +919,8 @@ async fn qps(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
                    count(*)::float8 AS requests
               FROM access_request_logs
              WHERE requested_at >= now() - interval '5 minutes'
+               AND ($1::text IS NULL OR website_id = $1)
+               AND (NOT $2::boolean OR website_id IS NOT NULL)
              GROUP BY 1
          )
          SELECT to_char(bucket, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
@@ -884,6 +928,8 @@ async fn qps(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
            FROM points
           ORDER BY bucket",
     )
+    .bind(website_id)
+    .bind(only_sites)
     .fetch_all(state.database.pool())
     .await
     .map_err(internal)?;
@@ -903,17 +949,50 @@ async fn qps(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     })))
 }
 
-async fn websites(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn websites(
+    State(state): State<AppState>,
+    Query(query): Query<SummaryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let tz_offset = normalize_tz_offset(query.tz_offset_minutes);
     let rows = sqlx::query(
-        "SELECT id, name, hosts,
-                ARRAY(SELECT p::int FROM unnest(ports) AS p)::int[] AS ports,
-                backends::text AS backends,
-                config::text AS config,
-                to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
-           FROM websites
-          ORDER BY updated_at DESC",
+        "WITH bounds AS (
+            SELECT date_trunc('day', now() + make_interval(mins => $1))
+                   - make_interval(mins => $1) AS start_at
+         ),
+         site_stats AS (
+            SELECT website_id,
+                   sum(requests)::bigint AS requests,
+                   sum(bytes)::numeric AS bytes
+              FROM (
+                SELECT r.website_id, 1::bigint AS requests,
+                       r.body_length::numeric AS bytes
+                  FROM access_request_logs r, bounds b
+                 WHERE r.requested_at >= b.start_at
+                   AND r.requested_at < b.start_at + interval '1 day'
+                   AND r.website_id IS NOT NULL
+                UNION ALL
+                SELECT s.website_id, 0::bigint,
+                       COALESCE(s.body_length, 0::bigint::uint8)::numeric
+                  FROM access_response_logs s, bounds b
+                 WHERE s.responsed_at >= b.start_at
+                   AND s.responsed_at < b.start_at + interval '1 day'
+                   AND s.website_id IS NOT NULL
+              ) events
+             GROUP BY website_id
+         )
+         SELECT w.id, w.name, w.hosts,
+                ARRAY(SELECT p::int FROM unnest(w.ports) AS p)::int[] AS ports,
+                w.backends::text AS backends,
+                w.config::text AS config,
+                to_char(w.created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                to_char(w.updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at,
+                COALESCE(st.requests, 0) AS today_requests,
+                COALESCE(st.bytes, 0)::text AS today_traffic
+           FROM websites w
+           LEFT JOIN site_stats st ON st.website_id = w.id
+          ORDER BY w.updated_at DESC",
     )
+    .bind(tz_offset)
     .fetch_all(state.database.pool())
     .await
     .map_err(internal)?;
@@ -930,6 +1009,8 @@ async fn websites(State(state): State<AppState>) -> Result<Json<Value>, ApiError
                 "config": parse_json(&row.try_get::<String, _>("config").map_err(internal)?),
                 "created_at": row.try_get::<String, _>("created_at").map_err(internal)?,
                 "updated_at": row.try_get::<String, _>("updated_at").map_err(internal)?,
+                "today_requests": row.try_get::<i64, _>("today_requests").map_err(internal)?,
+                "today_traffic": row.try_get::<String, _>("today_traffic").map_err(internal)?,
             }))
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
@@ -1130,22 +1211,20 @@ async fn delete_dns_provider(
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct GeoQuery {
-    days: Option<i64>,
-}
-
 /// Country-level access distribution for the geographic map. GeoIP is
 /// optional; when `GEOIP_MMDB` is not set the response is explicit about it.
 async fn geo(
     State(state): State<AppState>,
-    Query(query): Query<GeoQuery>,
+    Query(query): Query<SummaryQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    // The map supports the panel's 24h/7d/30d ranges. Historical coverage is
-    // bounded by the configured raw-log retention (7 days by default).
-    let days = query.days.unwrap_or(1).clamp(1, 30);
+    // The map supports the dashboard's 24h/7d/30d range and site scope.
+    // Historical coverage is bounded by the configured raw-log retention.
+    let days = normalize_days(query.days);
+    let website_id = query.website_id.as_deref();
+    let only_sites = query.only_sites.unwrap_or(false);
     let configured = crate::geoip::configured();
     let mut countries: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut provinces: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut unknown = 0_i64;
 
     if configured {
@@ -1154,9 +1233,13 @@ async fn geo(
                     count(*)::bigint AS requests
                FROM access_request_logs
               WHERE requested_at >= now() - make_interval(days => $1)
+                AND ($2::text IS NULL OR website_id = $2)
+                AND (NOT $3::boolean OR website_id IS NOT NULL)
               GROUP BY remote_addr",
         )
-        .bind(days as i32)
+        .bind(days)
+        .bind(website_id)
+        .bind(only_sites)
         .fetch_all(state.database.pool())
         .await
         .map_err(internal)?;
@@ -1165,8 +1248,13 @@ async fn geo(
             let address: String = row.try_get("remote_addr").map_err(internal)?;
             let count: i64 = row.try_get("requests").map_err(internal)?;
             match address.parse::<std::net::IpAddr>() {
-                Ok(ip) => match crate::geoip::lookup_country(ip) {
-                    Some(country) => *countries.entry(country).or_insert(0) += count,
+                Ok(ip) => match crate::geoip::lookup_region(ip) {
+                    Some(region) => {
+                        *countries.entry(region.country).or_insert(0) += count;
+                        if let Some(province) = region.province {
+                            *provinces.entry(province).or_insert(0) += count;
+                        }
+                    }
                     None => unknown += count,
                 },
                 Err(_) => unknown += count,
@@ -1203,6 +1291,7 @@ async fn geo(
         "days": days,
         "retention_days": state.raw_retention_days,
         "countries": countries,
+        "provinces": provinces,
         "unknown": unknown,
         "nodes": nodes,
     })))

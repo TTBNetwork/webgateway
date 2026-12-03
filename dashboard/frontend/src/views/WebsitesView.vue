@@ -7,7 +7,7 @@ import InfoTip from '../components/InfoTip.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { api, type Website, type WebsiteInput } from '../api'
 import { usePolling } from '../composables/usePolling'
-import { errorMessage, formatDate } from '../format'
+import { errorMessage, formatBytes, formatNumber } from '../format'
 import { t } from '../i18n'
 import { session } from '../session'
 import { notifySuccess } from '../toast'
@@ -68,21 +68,24 @@ function siteTitle(item: Website): string {
   return item.name || item.hosts[0] || item.id
 }
 
-function hostSummary(item: Website): string {
-  const [first, ...rest] = item.hosts
-  if (!first) return '—'
-  return rest.length > 0 ? first + ' +' + String(rest.length) : first
-}
-
 function portSummary(item: Website): string {
   if (item.ports.length === 0) return '—'
   return item.ports.map((port) => (port === 443 ? '443/HTTPS' : String(port))).join(' · ')
 }
 
-function upstream(item: Website): string {
-  const list = Array.isArray(item.backends) ? (item.backends as Array<Record<string, unknown>>) : []
-  const first = list[0]?.url
-  return typeof first === 'string' && first ? first : '—'
+function closeMenu(event: MouseEvent): void {
+  const details = (event.currentTarget as HTMLElement | null)?.closest('details')
+  if (details) details.open = false
+}
+
+function editSite(item: Website, event: MouseEvent): void {
+  closeMenu(event)
+  openEdit(item)
+}
+
+function deleteSite(item: Website, event: MouseEvent): void {
+  closeMenu(event)
+  void remove(item)
 }
 
 function cacheEnabled(item: Website): boolean {
@@ -344,45 +347,69 @@ usePolling(load)
 
     <div v-else-if="filtered.length" class="site-grid">
       <article v-for="item in filtered" :key="item.id" class="card site-card">
-        <div class="site-card-head">
-          <div class="site-title">
-            <span class="entity-icon"><AppIcon name="websites" :size="17" /></span>
-            <div>
-              <h3 :title="siteTitle(item)">{{ siteTitle(item) }}</h3>
-              <small :title="item.hosts.join(', ')">{{ hostSummary(item) }}</small>
+        <div class="site-side">
+          <span class="site-avatar"><AppIcon name="websites" :size="22" /></span>
+          <span class="site-mode">{{ t('websites.proxyMode') }}</span>
+          <div class="site-stats">
+            <div class="site-stat">
+              <span>{{ t('websites.requestsToday') }}</span>
+              <strong>{{ formatNumber(item.today_requests) }}</strong>
+            </div>
+            <div class="site-stat">
+              <span>{{ t('websites.todayTraffic') }}</span>
+              <strong>{{ formatBytes(item.today_traffic) }}</strong>
             </div>
           </div>
         </div>
 
-        <dl class="site-fields">
-          <dt>{{ t('websites.ports') }}</dt>
-          <dd :title="portSummary(item)">{{ portSummary(item) }}</dd>
-          <dt>{{ t('websites.backends') }}</dt>
-          <dd :title="upstream(item)">
-            {{ upstream(item) }}
-            <span v-if="backendCount(item.backends) > 1" class="site-count">
-              +{{ backendCount(item.backends) - 1 }}
-            </span>
-          </dd>
-        </dl>
-
-        <div class="site-features">
-          <span v-if="cacheEnabled(item)" class="chip">{{ t('websites.cache') }}</span>
-          <span v-if="healthEnabled(item)" class="chip">{{ t('websites.health') }}</span>
-          <span v-if="!cacheEnabled(item) && !healthEnabled(item)" class="chip">—</span>
-        </div>
-
-        <footer class="site-card-foot">
-          <span>{{ formatDate(item.updated_at) }}</span>
-          <div v-if="canAdmin" class="button-row">
-            <button class="btn small text" type="button" @click="openEdit(item)">
-              {{ t('websites.edit') }}
-            </button>
-            <button class="btn small text danger" type="button" @click="remove(item)">
-              {{ t('websites.delete') }}
-            </button>
+        <div class="site-main">
+          <div class="site-card-head">
+            <h3 :title="siteTitle(item)">{{ siteTitle(item) }}</h3>
+            <div class="site-card-actions">
+              <button class="site-detail" type="button" @click="openEdit(item)">
+                {{ t('common.details') }}
+              </button>
+              <details v-if="canAdmin" class="site-menu">
+                <summary class="site-menu-trigger" :aria-label="t('common.actions')">
+                  <AppIcon name="more" :size="16" />
+                </summary>
+                <div class="site-menu-list">
+                  <button type="button" @click="editSite(item, $event)">
+                    {{ t('websites.edit') }}
+                  </button>
+                  <button class="danger" type="button" @click="deleteSite(item, $event)">
+                    {{ t('websites.delete') }}
+                  </button>
+                </div>
+              </details>
+            </div>
           </div>
-        </footer>
+
+          <div class="site-meta">
+            <div class="site-meta-row">
+              <span class="site-meta-label">
+                <AppIcon name="websites" :size="13" />
+                {{ t('websites.domain') }}
+              </span>
+              <strong :title="item.hosts.join(', ')">{{ item.hosts.join(', ') || '—' }}</strong>
+            </div>
+            <div class="site-meta-row">
+              <span class="site-meta-label">
+                <AppIcon name="gateways" :size="13" />
+                {{ t('websites.ports') }}
+              </span>
+              <strong>{{ portSummary(item) }}</strong>
+            </div>
+          </div>
+
+          <div class="site-features">
+            <span v-if="cacheEnabled(item)" class="site-pill">{{ t('websites.cache') }}</span>
+            <span v-if="healthEnabled(item)" class="site-pill">{{ t('websites.health') }}</span>
+            <span class="site-pill">
+              {{ t('websites.backends') }} {{ backendCount(item.backends) }}
+            </span>
+          </div>
+        </div>
       </article>
     </div>
 

@@ -18,23 +18,14 @@ function timeLabel(bucket: string): string {
   }).format(date)
 }
 
-const labels = computed(() => {
-  const first = props.points.at(0)
-  const last = props.points.at(-1)
-  return {
-    start: first ? timeLabel(first.bucket) : '',
-    end: last ? timeLabel(last.bucket) : '',
-  }
-})
-
 const option = computed<Record<string, unknown>>(() => {
   const theme = chartTheme()
   return {
-    animationDuration: 420,
-    animationDurationUpdate: 500,
+    animationDuration: 500,
     animationEasing: 'cubicOut',
+    animationDurationUpdate: 500,
     animationEasingUpdate: 'cubicOut',
-    grid: { left: 2, right: 2, top: 8, bottom: 2, containLabel: false },
+    grid: { top: 10, bottom: 10, right: 0, left: 0, containLabel: false },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow', shadowStyle: { color: theme.border } },
@@ -43,29 +34,41 @@ const option = computed<Record<string, unknown>>(() => {
       textStyle: { color: theme.text, fontSize: 11 },
       formatter: (params: { name: string; value: number }[]) => {
         const first = params[0]
-        return first ? first.name + '<br/>' + Number(first.value).toFixed(2) + ' QPS' : ''
+        if (!first) return ''
+        const value = Number(first.value)
+        return (
+          '<div style="font-size:11px;color:' +
+          theme.muted +
+          ';line-height:1.4">' +
+          first.name +
+          '</div><div style="margin-top:6px;display:flex;align-items:center;gap:6px;font-size:12px">' +
+          '<span style="width:7px;height:7px;border-radius:50%;background:' +
+          theme.accent +
+          ';display:inline-block"></span>' +
+          '<span>QPS</span>' +
+          '<strong style="margin-left:18px">' +
+          (Number.isFinite(value) ? value.toFixed(2) : '0.00') +
+          '</strong>' +
+          '</div>'
+        )
       },
     },
     xAxis: {
       type: 'category',
+      show: false,
       data: props.points.map((point) => timeLabel(point.bucket)),
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { show: false },
     },
     yAxis: {
       type: 'value',
       show: false,
-      splitLine: {
-        lineStyle: { color: theme.border, type: 'dashed' },
-      },
     },
     series: [
       {
         name: 'QPS',
         type: 'bar',
-        barCategoryGap: '28%',
-        barMaxWidth: 10,
+        barGap: '0',
+        barMinHeight: 4,
+        z: 2,
         data: props.points.map((point) => point.qps),
         itemStyle: {
           color: theme.accent,
@@ -79,12 +82,7 @@ const option = computed<Record<string, unknown>>(() => {
 
 <template>
   <div class="qps-chart">
-    <EChart v-if="points.length" :option="option" class="qps-echart" />
+    <EChart v-if="points.length" :option="option" renderer="svg" class="qps-echart" />
     <div v-else class="qps-empty">{{ t('dashboard.qpsEmpty') }}</div>
-    <div v-if="points.length" class="qps-axis">
-      <span>{{ labels.start }}</span>
-      <span>QPS</span>
-      <span>{{ labels.end }}</span>
-    </div>
   </div>
 </template>

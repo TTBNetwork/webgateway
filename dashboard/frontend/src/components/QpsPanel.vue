@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import QpsChart from './QpsChart.vue'
 import QpsLiveIcon from './QpsLiveIcon.vue'
+import QpsOrbitIcon from './QpsOrbitIcon.vue'
 import { api, type QpsPoint } from '../api'
 import { errorMessage } from '../format'
 import { t } from '../i18n'
+
+const props = withDefaults(
+  defineProps<{
+    websiteId?: string
+    onlySites?: boolean
+  }>(),
+  { websiteId: undefined, onlySites: false },
+)
 
 const INTERVAL_MS = 10_000
 const OFFSET_MS = 5_000
@@ -38,7 +47,7 @@ async function refresh(): Promise<void> {
   if (refreshing) return
   refreshing = true
   try {
-    const response = await api.qps()
+    const response = await api.qps(props.websiteId, props.onlySites)
     align(response.series, response.current_time)
     error.value = ''
   } catch (reason) {
@@ -79,6 +88,15 @@ function onVisibility(): void {
   }
 }
 
+watch(
+  () => [props.websiteId, props.onlySites] as const,
+  () => {
+    points.value = []
+    latest.value = 0
+    void refresh()
+  },
+)
+
 onMounted(() => {
   void refresh()
   schedule()
@@ -93,12 +111,15 @@ onUnmounted(() => {
 
 <template>
   <div class="card qps-card">
-    <div class="card-header">
-      <h3>{{ t('dashboard.qpsTitle') }}</h3>
-      <span class="badge badge-muted qps-live">
-        <QpsLiveIcon :size="14" />
-        {{ latest.toFixed(2) }} QPS
-      </span>
+    <div class="card-header qps-header">
+      <div class="qps-title">
+        <h3>{{ t('dashboard.qpsTitle') }}</h3>
+        <span class="badge badge-muted qps-live">
+          <QpsLiveIcon :size="14" />
+          {{ latest.toFixed(2) }} QPS
+        </span>
+      </div>
+      <span class="qps-orbit"><QpsOrbitIcon :size="18" /></span>
     </div>
     <QpsChart :points="points" />
     <p v-if="error" class="form-error qps-error">{{ error }}</p>
