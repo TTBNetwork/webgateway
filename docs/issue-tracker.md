@@ -72,7 +72,7 @@
 | F-56 | Prometheus 指标 | ✅ | dashboard/gateway 独立回环 `/metrics`：请求、h3/WS/CONNECT、缓存命中/eviction/占用、连接/在途、访问日志丢弃与队列、配置同步、证书/路由数、统计水位、登录/API 错误；deployment.md 含抓取与告警示例 |
 | F-57 | 每 IP 限流 | ✅ | 令牌桶（rps + burst，16 分片、全局 IP 上限、过期清理、满表 fail-open）；按站点 client_ip 解析客户端 IP；HTTP/1/2/3/WS/CONNECT 统一；429 + Retry-After + 访问日志；指标 `rate_limited_total`/`rate_limit_tracked_ips` |
 | F-58 | 上游健康检查 | ✅ | 站点级 `config.health_check`：主动 GET 探测（interval/timeout/阈值）+ 被动失败标记；选择时优先健康后端、全不健康回退完整集合、priority 备用组自动生效；指标 `health_check_*`、`backends_unhealthy` |
-| F-59 | HTTP/3 流式响应与停机 drain | ✅ | h3 响应从上游流式转发（不再受 `max_response_body_bytes` 限制）；SIGTERM 先停止接受新 QUIC 连接，在途 h3 请求与 TCP 共享 Inflight 计数（最多 10s）；请求体仍缓冲、无 h3 缓存 |
+| F-59 | HTTP/3 流式响应与停机 drain | ✅ | h3 响应从上游流式转发（不再受 `max_response_body_bytes` 限制）；SIGTERM 先停止接受新 QUIC 连接，在途 h3 请求与 TCP 共享 Inflight 计数（最多 10s）；请求体自 2026-12-03 起也流式转发 |
 | F-60 | 缓存 Vary / HEAD / 304 | ✅ | 按 `Vary` 请求头保存多个变体（`*` 不缓存）；HEAD 从缓存 GET 返回（保留 Content-Length、无 body）；GET/HEAD `If-None-Match` 返回 304；LRU 按 (key, variant) 维护 |
 | F-61 | 统计准确性与时区 | ✅ | 分钟/日 `total_ips` 从原始日志去重；原始日志保留期可配（7..90 天）；面板“今日”按浏览器时区从原始日志计算（`tz_offset_minutes`，-840..840，响应回显） |
 | F-62 | mnt 本地运维 CLI + Docker 打包 | ✅ | `webgateway-mnt` 经 Unix socket（0600）获取管理员 TOTP 验证码/secret；`Dockerfile` + `docker-compose.yml`（dashboard/gateway/mnt，外部 DB） |
@@ -113,7 +113,7 @@
 
 | ID | Feature | 限制 |
 |---|---|---|
-| P-01 | HTTP/3 | 响应已流式、参与停机 drain；请求体仍整体缓冲；无 0-RTT/连接迁移；h3 已接入共享缓存；WS/gRPC over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
+| P-01 | HTTP/3 | 请求/响应均已流式、参与停机 drain；声明超限 413、流式超限 502；无 0-RTT/连接迁移；h3 已接入共享缓存；WS/gRPC over h3 未实现；TLS h1/h2 已广播 Alt-Svc |
 | P-02 | gRPC | 已在 Nezha 上验证；`grpc-status`/`grpc-message` trailer 已写入访问日志 headers；无 gRPC-Web |
 | P-03 | WebSocket | 握手后关闭时会追加带总/上行/下行字节与持续时间的关闭记录；无 mTLS / SNI 覆盖；wss 与后端 base path 已支持（2026-11-19） |
 | P-04 | CONNECT | 仅 h1；400/403 日志与全局端口白名单已实现；支持站点级 `connect.enabled/ports`；无鉴权 / mTLS；无 HTTP/2 extended CONNECT |
@@ -209,23 +209,24 @@
   三种场景均完成 Socket.IO 握手/鉴权/`info/overview`/ping-pong；网关 34 个单测通过。
 - 位置：gateway/src/upgrade.rs、gateway/src/state.rs
 
-#### B-04 HTTP/3 缓冲 / 缓存 / 停机（大部分修复，2026-11-20）
-- 已修复：请求体声明/流式累计超过 `max_request_body_bytes` 返回 413。
+#### B-04 HTTP/3 流式 / 缓存 / 停机（已修复，2026-12-03）
+- 已修复：请求体从 QUIC recv half 流式转发给上游；声明 `Content-Length` 超限返回 413，
+  无长度/chunked 流式累计超限中止上游请求并返回 502（与 h1/h2 一致），两种结果都写访问日志。
 - 已修复（本轮）：响应改为从上游流式转发（h3 下载不再整体缓冲，`max_response_body_bytes`
   不再限制 h3 响应）；SIGTERM 时停止接受新 QUIC 连接并等待在途 h3 请求（与 TCP 共享 Inflight，
   上限 10s）。
 - 已修复（2026-12-03）：h3 GET/HEAD 接入共享缓存（含 Vary、HEAD、304、single-flight），
   可缓存响应在 `max_entry_size` 上限内先缓冲后写入；未缓存响应继续流式。
-- 仍未做：请求体仍整体缓冲；WS/gRPC over h3；0-RTT/连接迁移。
+- 仍未做：WS/gRPC over h3；0-RTT/连接迁移；请求 trailers 未转发。
 - 实测：h3 请求 64 KiB 响应（网关 max_response_body=1 KiB）返回 200 且字节完整；
   3s 慢 h3 请求在 SIGTERM 后仍返回 200，gateway exit 0 并 offline。
-- 位置：gateway/src/http3.rs、gateway/src/proxy.rs（handle_buffered）、gateway/src/main.rs
+- 位置：gateway/src/http3.rs、gateway/src/proxy.rs（handle_h3/H3RequestBody）、gateway/src/main.rs
 
 #### B-05 停机丢日志 / 丢在途请求（已修复，2026-11-19）
 - 修复：SIGTERM 后停止 accept → 用 Inflight 计数等待在途 HTTP/TCP 请求（上限 10s）→
   access writer 显式 shutdown 并 flush → 标记 offline → 关闭连接池。
 - 实测：慢请求（3s）在内置 SIGTERM 后仍返回 200，访问日志入库，gateway 正常 exit 0 并 offline。
-- 限制：HTTP/3 accept loop 仍直接 abort，QUIC 在途请求未做 drain。
+- 限制：HTTP/3 在途请求 drain 已在 B-04 修复（SIGTERM 停止接受新 QUIC 连接，最多等 10s）。
 - 位置：gateway/src/listeners.rs、gateway/src/access.rs、gateway/src/main.rs
 
 #### B-06 日志通道满/批量失败丢数据（部分修复，2026-11-19）
@@ -405,14 +406,14 @@
 2. ~~面板 CRUD + 用户管理/RBAC/JWT 撤销（U-01/U-02）~~ ✅；~~B-15/B-16/B-27（Cookie 会话、安全头、错误脱敏）~~ ✅；
    ~~B-31/P-13（密钥静态加密）~~ ✅（剩 refresh token / 每用户 API Key / 服务令牌过期 / 自动重加密）
 3. ~~B-03~~ ✅ / ~~B-05~~ ✅ / ~~B-06~~ ✅ / ~~B-11~~ ✅ / ~~B-07~~ ✅ / ~~B-12~~ ✅ /
-   ~~B-04 h3 流式响应 + drain + 缓存~~ ✅（剩请求体流式）
+   ~~B-04 h3 流式请求/响应 + drain + 缓存~~ ✅
 4. U-11/U-13：h3 流式/Alt-Svc、h2 extended CONNECT
 5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查~~ ✅（熔断未做）；
    U-23：缓存持久化（single-flight 已完成）
 6. ~~B-08/B-14 统计准确性 + 时区~~ ✅（sizes 精度仍为 CL 估算）；
 7. ~~B-21：合并分支、清理 PR 栈~~ ✅（master / v1 重整完成，feature 分支已删除）
 8. 剩余增强：B-30 refresh token / 每用户 API Key / 服务令牌过期；缓存持久化/stale-while-revalidate；
-   h3 请求体流式；WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
+   WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
    统计 sizes 精度（含 chunked 实际字节统计，v1 已实现——下一编码批次）
 ---
 
@@ -443,6 +444,8 @@
 
 ## 8. 2026-12-03 网关增量
 
+- **HTTP/3 请求体流式（B-04/P-01）**：split QUIC stream 后把 recv half 直接作为上游请求体；
+  声明超限 413、流式超限 502；请求字节按上游实际消费计数。
 - **HTTP/3 缓存（B-04/P-01/P-05）**：h3 的 GET/HEAD 进入与 h1/h2 相同的缓存、
   `Vary` 变体与 single-flight；可缓存响应按 `Content-Length` 且在
   `min(cache.max_entry_size, max_response_body_bytes)` 内先收集后写入，未缓存响应继续流式；
@@ -451,6 +454,8 @@
   同时支持多行 `If-None-Match` 的弱比较。
 - 验证：gateway 63 单测、`cargo clippy -p gateway --all-targets --locked -- -D warnings`；
   beta 库临时站点 + aioquic：同一 QUIC 连接 GET MISS→HIT（上游仅一次回源）、
-  `If-None-Match: *`/精确 ETag 304；HTTP/1.1/HTTP/2 HEAD 命中缓存；测试行已清理。
-- 仍未做：h3 请求体流式、h3 WebSocket/gRPC、0-RTT/连接迁移、缓存持久化与
+  `If-None-Match: *`/精确 ETag 304；512 KiB Content-Length 与 chunked 上传均完整到达上游，
+  访问日志请求字节 524288；声明 2 MiB 返回 413、chunked 2 MiB 返回 502；
+  HTTP/1.1/HTTP/2 HEAD 命中缓存；测试行已清理。
+- 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

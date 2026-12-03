@@ -841,5 +841,17 @@
 - 验证：gateway 63 单测 + `clippy -D warnings`；beta 库临时站点用 aioquic 在同一个 QUIC 连接
   验证 GET MISS→HIT（上游仅一次回源）、`If-None-Match: *`/精确 ETag 304；
   HTTP/1.1/HTTP/2 HEAD 命中缓存；测试站点、网关与访问日志已清理。
-- 限制：h3 请求体仍整体缓冲，h3 WebSocket/gRPC 与 0-RTT/连接迁移未实现；
-  缓存仍无持久化/stale-while-revalidate。
+- 限制：h3 WebSocket/gRPC 与 0-RTT/连接迁移未实现；缓存仍无持久化/stale-while-revalidate。
+
+### 网关 HTTP/3 请求体流式与请求字节修复（分支 `feat/gateway-h3-request-streaming`）
+- HTTP/3 不再整体缓冲请求体：解析请求后 split QUIC stream，recv half 通过自定义 `Body` 直接作为
+  上游 HTTP/1.1 请求体流式转发，send half 负责响应；大上传的内存占用降为单个 chunk。
+- 声明 `Content-Length` 超限仍在转发前返回 413；无长度/chunked 流式累计超限中止上游请求并返回
+  502（与 h1/h2 的 chunked 行为一致），两种结果都写访问日志。
+- 修复请求体字节重复计数：`CountingBody` 计数器从 0 开始，访问日志取 `Content-Length` 与实际
+  消费字节的较大值；h1/h2/h3 带 `Content-Length` 的 POST 不再把 body_length 记成两倍。
+- H3 header 超限 431 现在写访问日志；H3 声明超限 413 改走共享 h3 handler，带 website_id/client_ip。
+- 验证：gateway 63 单测 + clippy；beta 库 + aioquic：512 KiB `Content-Length` 与 chunked 上传均完整
+  到达上游、访问日志请求字节 524288；2 MiB 声明返回 413、2 MiB chunked 返回 502；
+  HTTP/1.1 POST 5 字节日志为 5；缓存 MISS→HIT/304 回归通过；测试数据已清理。
+- 限制：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers 转发仍未实现。

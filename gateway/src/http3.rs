@@ -1,24 +1,27 @@
 //! HTTP/3 (QUIC) listener.
 //!
-//! Request bodies are still buffered up to `max_request_body_bytes`; responses
-//! are streamed from the upstream so large downloads do not consume memory.
+//! Request bodies stream from the client to the upstream while responses stream
+//! back, so large uploads and downloads stay O(chunk) in memory.
 
 use std::{
     net::{IpAddr, SocketAddr},
+    pin::Pin,
     sync::Arc,
+    task::{Context as TaskContext, Poll},
 };
 
 use anyhow::Context;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use http::StatusCode;
+use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tracing::{Level, event};
 
 use crate::{
     listeners::Inflight,
-    proxy::{self, BufferedRequest},
-    state::AppState,
+    proxy::{self, H3Request},
+    state::{AppState, BoxError},
     tls,
 };
 
@@ -185,6 +188,110 @@ async fn reject(
     Ok(())
 }
 
+/// Bridges the HTTP/3 receive half into a streaming request body. The body is
+/// consumed by the upstream HTTP client; if the client sends more than the
+/// configured limit the stream errors and the proxy returns 502 (matching the
+/// chunked-request behaviour of the HTTP/1.1 and HTTP/2 paths).
+struct H3RequestBody {
+    stream: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
+    limit: u64,
+    seen: u64,
+    done: bool,
+}
+
+impl H3RequestBody {
+    fn new(stream: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>, limit: u64) -> Self {
+        Self {
+            stream,
+            limit,
+            seen: 0,
+            done: false,
+        }
+    }
+}
+
+impl Body for H3RequestBody {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+
+        match this.stream.poll_recv_data(cx) {
+            Poll::Ready(Ok(Some(mut chunk))) => {
+                let length = chunk.remaining();
+                if this.seen.saturating_add(length as u64) > this.limit {
+                    this.done = true;
+                    event!(
+                        Level::WARN,
+                        limit = this.limit,
+                        "rejecting streamed HTTP/3 request body over the limit"
+                    );
+                    return Poll::Ready(Some(Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "HTTP/3 request body exceeds the configured limit",
+                    )))));
+                }
+                this.seen += length as u64;
+                Poll::Ready(Some(Ok(Frame::data(chunk.copy_to_bytes(length)))))
+            }
+            Poll::Ready(Ok(None)) => {
+                this.done = true;
+                Poll::Ready(None)
+            }
+            Poll::Ready(Err(error)) => {
+                this.done = true;
+                Poll::Ready(Some(Err(Box::new(error))))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+fn request_log_for(request: &http::Request<()>, peer: SocketAddr) -> crate::access::RequestLog {
+    let host = request
+        .headers()
+        .get(http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(|authority| authority.as_str().to_string())
+        })
+        .unwrap_or_default();
+    let path = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+    let body_length = request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    crate::access::RequestLog {
+        id: crate::access::next_id(),
+        host,
+        method: request.method().as_str().to_string(),
+        path,
+        headers: crate::access::headers_json(request.headers()),
+        http_version: crate::access::version_label(request.version()),
+        remote_addr: peer.ip().to_string(),
+        body_length,
+        website_id: None,
+    }
+}
+
 async fn handle_request(
     resolver: h3::server::RequestResolver<h3_quinn::Connection, Bytes>,
     state: Arc<AppState>,
@@ -212,75 +319,43 @@ async fn handle_request(
             limit = state.max_header_bytes,
             "rejecting oversized HTTP/3 request headers"
         );
-        reject(
-            &mut stream,
+        const MESSAGE: &str = "Request Header Fields Too Large";
+        let request_log = request_log_for(&request, peer);
+        proxy::log_event(
+            &state,
+            &request_log,
             StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            "Request Header Fields Too Large",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let declared_length = request
-        .headers()
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if declared_length.is_some_and(|length| length > state.max_request_body_bytes) {
-        event!(
-            Level::WARN,
-            length = ?declared_length,
-            limit = state.max_request_body_bytes,
-            "rejecting oversized HTTP/3 request body"
+            &http::HeaderMap::new(),
+            Some(MESSAGE.len() as u64),
+            request.version(),
         );
         reject(
             &mut stream,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Payload Too Large",
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            MESSAGE,
         )
         .await?;
         return Ok(());
     }
 
-    let mut body = BytesMut::new();
-    while let Some(mut chunk) = stream
-        .recv_data()
-        .await
-        .context("failed to read the HTTP/3 request body")?
-    {
-        let length = chunk.remaining();
-        if (body.len() as u64).saturating_add(length as u64) > state.max_request_body_bytes {
-            event!(
-                Level::WARN,
-                limit = state.max_request_body_bytes,
-                "rejecting streamed HTTP/3 request body over the limit"
-            );
-            reject(
-                &mut stream,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Payload Too Large",
-            )
-            .await?;
-            return Ok(());
-        }
-        let data = chunk.copy_to_bytes(length);
-        body.extend_from_slice(&data);
-    }
-
     let (parts, _) = request.into_parts();
-    let buffered = BufferedRequest {
+    // Split the stream before reading the body: the receive half feeds the
+    // upstream request body while the send half writes the response.
+    let (mut send_stream, recv_stream) = stream.split();
+    let body = H3RequestBody::new(recv_stream, state.max_request_body_bytes).boxed();
+    let h3_request = H3Request {
         method: parts.method,
         uri: parts.uri,
         version: parts.version,
         headers: parts.headers,
-        body: body.freeze(),
+        body,
         peer,
     };
-    let response = proxy::handle_buffered(state, buffered, "https").await;
+    let response = proxy::handle_h3(state, h3_request, "https").await;
     let (response_parts, response_body) = response.into_parts();
     let response = http::Response::from_parts(response_parts, ());
 
-    stream
+    send_stream
         .send_response(response)
         .await
         .context("failed to send the HTTP/3 response headers")?;
@@ -297,13 +372,13 @@ async fn handle_request(
         if let Some(data) = frame.data_ref()
             && !data.is_empty()
         {
-            stream
+            send_stream
                 .send_data(data.clone())
                 .await
                 .context("failed to send the HTTP/3 response body")?;
         }
     }
-    stream
+    send_stream
         .finish()
         .await
         .context("failed to finish the HTTP/3 response")?;

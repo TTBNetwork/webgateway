@@ -29,13 +29,13 @@ use crate::state::{AppState, Backend, BoxError, CacheFlightGuard, GatewayBody, M
 
 pub type ProxyBody = GatewayBody;
 
-/// A fully buffered request, used by the HTTP/3 path.
-pub struct BufferedRequest {
+/// An HTTP/3 request whose body may still be streaming from the client.
+pub struct H3Request {
     pub method: http::Method,
     pub uri: Uri,
     pub version: Version,
     pub headers: HeaderMap,
-    pub body: Bytes,
+    pub body: GatewayBody,
     pub peer: SocketAddr,
 }
 
@@ -271,7 +271,9 @@ pub async fn handle(
 
     let method = request.method().clone();
     let body_limit = usize::try_from(state.max_request_body_bytes).unwrap_or(usize::MAX);
-    let request_bytes = Arc::new(AtomicU64::new(request_log.body_length));
+    // Count bytes as the upstream consumes them; the access-log row keeps the
+    // larger of the declared Content-Length and the actual count.
+    let request_bytes = Arc::new(AtomicU64::new(0));
     let body = CountingBody {
         inner: Limited::new(request.into_body(), body_limit).boxed(),
         bytes: request_bytes.clone(),
@@ -496,12 +498,12 @@ pub async fn handle(
     response
 }
 
-pub async fn handle_buffered(
+pub async fn handle_h3(
     state: Arc<AppState>,
-    request: BufferedRequest,
+    request: H3Request,
     scheme: &'static str,
 ) -> Response<GatewayBody> {
-    let BufferedRequest {
+    let H3Request {
         method,
         uri,
         version,
@@ -521,6 +523,11 @@ pub async fn handle_buffered(
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    let declared_body_length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
     let mut request_log = access::RequestLog {
         id: access::next_id(),
         host: raw_host.clone(),
@@ -529,7 +536,7 @@ pub async fn handle_buffered(
         headers: access::headers_json(&headers),
         http_version: access::version_label(version),
         remote_addr: peer.ip().to_string(),
-        body_length: body.len() as u64,
+        body_length: declared_body_length,
         website_id: None,
     };
 
@@ -539,7 +546,7 @@ pub async fn handle_buffered(
         .expect("routing lock poisoned")
         .lookup(&raw_host)
     else {
-        return buffered_error(
+        return h3_error(
             &state,
             &request_log,
             StatusCode::NOT_FOUND,
@@ -554,14 +561,39 @@ pub async fn handle_buffered(
     request_log.website_id = Some(site.id.clone());
 
     if let Some(response) =
-        buffered_rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
+        h3_rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
     {
         return response;
     }
 
-    // HTTP/3 uses the same cache as HTTP/1.1 and HTTP/2. Requests are fully
-    // buffered before this point, so cache hits and fills can reuse the shared
-    // helpers without special-casing the response body type.
+    // Match the HTTP/1.1/HTTP/2 path: a declared body over the limit is
+    // rejected before the cache or the upstream, and the 413 is logged with
+    // the resolved site.
+    if let Some(length) = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        && length > state.max_request_body_bytes
+    {
+        event!(
+            Level::WARN,
+            length,
+            limit = state.max_request_body_bytes,
+            "request body exceeds the configured limit"
+        );
+        return h3_error(
+            &state,
+            &request_log,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Payload Too Large",
+            version,
+            error_presentation,
+        );
+    }
+
+    // HTTP/3 uses the same cache as HTTP/1.1 and HTTP/2. The request body may
+    // still be streaming from the client; cache hits can answer without
+    // consuming it, while cache fills are bounded by the response limit.
     let cache_key = cache_key_for(&raw_host, &uri);
     let cache_lookup = cache_lookup_allowed(&site.cache, &method, &headers);
     let request_cacheable = cache_lookup && method == http::Method::GET;
@@ -610,7 +642,7 @@ pub async fn handle_buffered(
         .next_backend(&context, Some(&state.backend_health))
         .cloned()
     else {
-        return buffered_error(
+        return h3_error(
             &state,
             &request_log,
             StatusCode::BAD_GATEWAY,
@@ -623,8 +655,8 @@ pub async fn handle_buffered(
     let upstream_uri = match build_upstream_uri(&backend, &uri) {
         Ok(uri) => uri,
         Err(error) => {
-            event!(Level::ERROR, %error, "failed to build the buffered upstream uri");
-            return buffered_error(
+            event!(Level::ERROR, %error, "failed to build the HTTP/3 upstream uri");
+            return h3_error(
                 &state,
                 &request_log,
                 StatusCode::BAD_GATEWAY,
@@ -645,16 +677,25 @@ pub async fn handle_buffered(
     site.headers
         .apply(&mut upstream_headers, &raw_host, scheme, client_ip);
 
+    // Count request-body bytes as the upstream client consumes them; HTTP/3
+    // bodies arrive from the client stream and are no longer pre-buffered.
+    let request_bytes = Arc::new(AtomicU64::new(0));
+    let body = CountingBody {
+        inner: body,
+        bytes: request_bytes.clone(),
+    }
+    .boxed();
+
     let mut upstream_request = match Request::builder()
         .method(method)
         .uri(upstream_uri)
         .version(Version::HTTP_11)
-        .body(full_gateway_body(body))
+        .body(body)
     {
         Ok(request) => request,
         Err(error) => {
-            event!(Level::ERROR, %error, "failed to build the buffered upstream request");
-            return buffered_error(
+            event!(Level::ERROR, %error, "failed to build the HTTP/3 upstream request");
+            return h3_error(
                 &state,
                 &request_log,
                 StatusCode::BAD_GATEWAY,
@@ -679,8 +720,8 @@ pub async fn handle_buffered(
         }
         Ok(Err(error)) => {
             crate::health::record_passive(&state, &site, &backend, false);
-            event!(Level::WARN, %error, "buffered upstream request failed");
-            return buffered_error(
+            event!(Level::WARN, %error, "HTTP/3 upstream request failed");
+            return h3_error(
                 &state,
                 &request_log,
                 StatusCode::BAD_GATEWAY,
@@ -691,8 +732,8 @@ pub async fn handle_buffered(
         }
         Err(_) => {
             crate::health::record_passive(&state, &site, &backend, false);
-            event!(Level::WARN, "buffered upstream request timed out");
-            return buffered_error(
+            event!(Level::WARN, "HTTP/3 upstream request timed out");
+            return h3_error(
                 &state,
                 &request_log,
                 StatusCode::GATEWAY_TIMEOUT,
@@ -739,7 +780,7 @@ pub async fn handle_buffered(
                     %error,
                     "failed to read the cacheable HTTP/3 upstream body"
                 );
-                return buffered_error(
+                return h3_error(
                     &state,
                     &request_log,
                     StatusCode::BAD_GATEWAY,
@@ -774,6 +815,9 @@ pub async fn handle_buffered(
         }
 
         response_headers.insert(cache_header(), HeaderValue::from_static("MISS"));
+        request_log.body_length = request_log
+            .body_length
+            .max(request_bytes.load(Ordering::Relaxed));
         log_event(
             &state,
             &request_log,
@@ -786,7 +830,6 @@ pub async fn handle_buffered(
     }
 
     // Stream the upstream body; HTTP/3 no longer buffers the full response.
-    let request_bytes = Arc::new(AtomicU64::new(request_log.body_length));
     let body = logged_stream_body(
         state.clone(),
         request_log,
@@ -822,7 +865,7 @@ fn parts_host(headers: &HeaderMap, uri: &Uri) -> String {
         .unwrap_or_default()
 }
 
-fn buffered_error(
+fn h3_error(
     state: &AppState,
     request: &access::RequestLog,
     status: StatusCode,
@@ -838,10 +881,10 @@ fn buffered_error(
         Some(message.len() as u64),
         version,
     );
-    buffered_text_response(state, status, message, version, presentation)
+    h3_text_response(state, status, message, version, presentation)
 }
 
-fn buffered_text_response(
+fn h3_text_response(
     state: &AppState,
     status: StatusCode,
     message: &'static str,
@@ -1383,8 +1426,8 @@ pub(crate) fn rate_limit_response(
     Some(response)
 }
 
-/// HTTP/3 variant: the buffered path returns a byte body instead of a stream.
-fn buffered_rate_limit_response(
+/// HTTP/3 variant: rejections use a byte body instead of a stream.
+fn h3_rate_limit_response(
     state: &AppState,
     request_log: &crate::access::RequestLog,
     client_ip: IpAddr,
@@ -1392,7 +1435,7 @@ fn buffered_rate_limit_response(
     presentation: Presentation,
 ) -> Option<Response<GatewayBody>> {
     let retry_after = rate_limit_decision(state, request_log, client_ip, version)?;
-    let mut response = buffered_text_response(
+    let mut response = h3_text_response(
         state,
         StatusCode::TOO_MANY_REQUESTS,
         RATE_LIMIT_BODY,

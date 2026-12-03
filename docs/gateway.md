@@ -97,14 +97,15 @@ max_tracked_ips = 100000
 - **Header**：HTTP/1 使用 hyper `max_buf_size`，HTTP/2 使用 `max_header_list_size`；
   超限由 hyper 返回 431 或断开；HTTP/3 在解析请求头后按同样的 `max_header_bytes` 返回 431。
 - **请求体**：有 `Content-Length` 且超过 `max_request_body_bytes` 时，网关在转发前返回
-  **413 Payload Too Large**；chunked/无长度请求用 `Limited` 包装，达到上限后上游请求失败
-  （客户端看到 502/连接错误），不会无限缓冲。
+  **413 Payload Too Large**（HTTP/1.1/2/3 一致）；chunked/无长度请求由流式包装限制，达到上限后
+  上游请求失败（客户端看到 502/连接错误），不会无限缓冲。HTTP/3 请求体从 QUIC 接收流直接
+  转发给上游，不再整体缓冲。
 - **响应体**：缓存只在响应带 `Content-Length` 且不超过
   `min(cache.max_entry_size, max_response_body_bytes)` 时启用；chunked 响应直接流式转发、不缓存。
   HTTP/3 响应同样从上游流式转发；可缓存响应（`Content-Length` 未超限）会先缓冲再写入共享缓存，
-  其余响应保持流式。h3 请求体仍先缓冲。
-- **缓存**：HTTP/1.1、HTTP/2、HTTP/3 共用同一进程内缓存和 single-flight；协议差异只在于
-  h3 的请求体缓冲与响应发送方式。
+  其余响应保持流式。h3 请求体从客户端流式转发，不整体缓冲。
+- **缓存**：HTTP/1.1、HTTP/2、HTTP/3 共用同一进程内缓存和 single-flight；h3 的请求与响应
+  都按 chunk 流式处理。
 
 ### 2.2 监控指标（/metrics）
 
@@ -238,6 +239,8 @@ max_tracked_ips = 100000
   （`get_request_ip` 解析后的）、`website_id`、status、响应字节。
 - 响应字节现在按**实际流式传输**计数：chunked/未知长度响应在 body 结束（或客户端断开）时写日志，
   不再是 NULL；请求字节对 chunked/未知长度请求也在 body 被上游消费完后按实际字节写入。
+- HTTP/3 请求体按上游实际消费的字节计数；声明 `Content-Length` 超限的 413 与 header 超限的 431
+  也会写访问日志。
 - WebSocket / CONNECT 在握手行之外，隧道关闭时再写一行带 `x-webgateway-tunnel-close: 1` 的访问记录，
   headers 中包含总字节、上行/下行字节和 `x-webgateway-tunnel-duration-ms`；该行 body_length 为空，
   不污染 HTTP body 流量统计。
@@ -280,10 +283,11 @@ max_tracked_ips = 100000
 - 连接数由独立 `max_connections` 信号量控制；每连接的并发 bidi stream 由
   `http3_max_concurrent_streams`（默认 100）通过 QUIC transport 限制。
 - QUIC 使用 TLS 1.3 + ALPN `h3`，证书复用 TLS 的 SNI 存储（含默认自签证书）。
-- 请求体完整缓冲后，通过上游 client（HTTP/1.1）转发；**响应体从上游流式转发**，
-  不再整体 collect，大文件下载的内存占用为单个 chunk。
-- 请求体超过 `max_request_body_bytes` 返回 **413**（声明 Content-Length 或流式累计均检查）；
-  响应走流式，`max_response_body_bytes` 不再限制 h3 响应。
+- 请求体从 QUIC 接收流（split 后的 recv half）直接作为上游 HTTP/1.1 请求体流式转发；
+  **响应体从上游流式转发**，大文件上传/下载的内存占用都是一个 chunk，不再整体缓冲。
+- 请求体超过 `max_request_body_bytes`：声明 `Content-Length` 超限时在转发前返回 **413**；
+  无长度/chunked 请求在流式累计超限时中断上游请求并返回 **502**（与 h1/h2 的 chunked 行为一致）。
+  两种结果都会写访问日志。
 - 停机：SIGTERM 时先停止接受新 QUIC 连接，在途 h3 请求与 TCP 请求共享 Inflight 计数，
   最多等待 10s 后关闭 endpoint 并退出。
 - 启用 h3 时，TLS 的 HTTP/1.1 与 HTTP/2 响应自动带
@@ -292,8 +296,8 @@ max_tracked_ips = 100000
 - 缓存：h3 GET/HEAD 与 h1/h2 共用缓存（MISS→HIT、`If-None-Match`、`If-Modified-Since`、
   `Vary`、single-flight），304 与 HEAD 命中行为一致；可缓存响应会先收集到
   `max_entry_size` / `max_response_body_bytes` 上限内再写入缓存。
-- 限制：请求体仍整体缓冲；WebSocket / gRPC over h3 未实现；
-  未调 0-RTT / 连接迁移。
+- 限制：WebSocket / gRPC over h3 未实现；未调 0-RTT / 连接迁移；
+  请求 trailers 未转发。
 
 ### 5.4 缓存
 
@@ -407,6 +411,9 @@ max_tracked_ips = 100000
 - HTTP/3 缓存（2026-12-03）：同一 QUIC 连接 GET MISS → HIT（上游仅回源一次）、
   `If-None-Match: *` 与精确 ETag 均返回 304；HTTP/1.1/HTTP/2 HEAD 从缓存 GET 返回
   `Content-Length` 且无 body。
+- HTTP/3 请求体（2026-12-03）：512 KiB `Content-Length` 上传与 512 KiB chunked 上传均完整到达上游，
+  访问日志请求字节为 524288；声明 2 MiB（limit 1 MiB）返回 413 并写日志，
+  chunked 2 MiB 在流式累计超限后返回 502。
 - 上游 TLS：本地 CA + `https://localhost:9443` 后端返回 `upstream-https-ok`。
 - 权重/优先级：40 次请求按 3:1 分到 30/10，备用组 0 次。
 - HTTP/3 并发：同一 QUIC 连接 5 个请求全部 200，按权重 4/1 分流。
@@ -423,7 +430,7 @@ max_tracked_ips = 100000
 - 缓存增强：持久化/多级缓存、stale-while-revalidate、命中率指标。
 - IP / User-Agent 拦截（优先级低）。
 - 上游传输扩展：
-  - HTTP/3 流式请求体、0-RTT / 连接迁移调优；
+  - HTTP/3 0-RTT / 连接迁移调优；
   - HTTP/2 extended CONNECT / WebSocket over h2；
   - 其余特殊 RFC 按需补充。
 - 更复杂的路由（header / 正则）、跨节点健康状态/熔断、上游客户端证书（mTLS）。
