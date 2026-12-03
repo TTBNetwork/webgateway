@@ -161,14 +161,14 @@
 
 ### 3.4 前端
 
-- U-26 服务端分页、排序、高级筛选
+- U-26 高级筛选（服务端分页/排序已实现）
 - U-28 图表时间范围选择、导出
 - U-29 前端单测 / 组件测试 / 浏览器 E2E
 - U-30 面板深链部署（history fallback）文档/配置
 
 ### 3.5 工程
 
-- U-31 CI 中跑真实 E2E（DB、HTTP/2、HTTP/3、WS、gRPC）
+- U-31 CI 中跑真实 E2E（DB 已接入；HTTP/2/3、WS、gRPC 仍仅本地）
 - U-32 cargo audit / 依赖安全扫描
 - U-33 分支合并策略：当前 13 个 feature 分支逐层堆叠，main 未集成
 - U-34 PostgreSQL 18 beta + uint128 扩展的生产兼容性方案
@@ -345,9 +345,11 @@
 - 实测：无效角色、重复用户名均为 400 原文；单测覆盖 internal()/auth_error() 脱敏。
 - 位置：dashboard/backend/src/router.rs
 
-#### B-17 面板无服务端分页/排序
-- websites/certificates/gateways 全量返回；logs 只支持 limit<=500。
-- 数据量大时性能和体验下降。
+#### B-17 面板服务端分页/排序（已修复，2026-12-03）
+- `websites`/`certificates`/`gateways`/`logs` 支持 `page`/`page_size`/`sort`/`order`，
+  返回 `total`/`page`/`page_size`；排序字段白名单，未知字段回退默认。
+- `page_size=0` 保留旧的全量行为；`logs` 默认 50，最大 500，前端 Logs 页增加上一页/下一页。
+- 位置：dashboard/backend/src/router.rs、dashboard/frontend/src/api.ts、LogsView.vue。
 
 #### B-18 面板硬编码版本信息
 - schema v5 / panel 0.1.0 / API 基址写死。
@@ -365,7 +367,8 @@
 
 - B-21 分支堆叠未合并（已解决，2026-11-20）：旧 master 重命名为 v1；在原 v2 提交上建立 master 并
   快进合并全部 31 个 feature 分支（de1da22），随后删除远端/本地 feature 分支；默认分支为 master。
-- B-22 CI 不跑 E2E：shared 集成测试在无 DATABASE_URL 时跳过；HTTP/3/WS/gRPC/CONNECT 仅本地验证。
+- B-22 CI 不跑 DB E2E（已修复，2026-12-03）：新增 `rust-db-e2e` job 构建 PostgreSQL 扩展镜像并设置
+  `DATABASE_URL` 跑 `cargo test -p shared`；HTTP/3/WS/gRPC/CONNECT 仍仅本地/人工验证。
 - B-23 无 cargo audit / 前端依赖审计。
 - B-24 PostgreSQL 18 beta + uint128 扩展的生产兼容/升级风险。
 - B-25 无 metrics/告警（部分修复，2026-11-20）：dashboard/gateway 已导出 Prometheus 指标
@@ -456,6 +459,10 @@
   在标记 unhealthy 后忽略恢复信号。新增 `webgateway_backends_unhealthy_remote`。
 - **上游 TLS native roots（B-10/P-08）**：`[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS`
   加载操作系统 root store（支持 `SSL_CERT_FILE`/`SSL_CERT_DIR`）；站点级 `upstream_tls.native_roots` 可覆盖。
+- **面板服务端分页/排序（B-17/U-26）**：websites/certificates/gateways/logs 支持 `page`/`page_size`/
+  `sort`/`order`，返回 `total`；排序白名单防注入，`page_size=0` 保持旧全量行为；Logs 页加上一页/下一页。
+- **CI DB E2E（B-22/U-31）**：新增 `rust-db-e2e` job，构建带 uint128/btree_gin 的 PostgreSQL 镜像，
+  设置 `DATABASE_URL` 跑 `cargo test -p shared`（迁移/统计集成测试）；协议 E2E 仍本地。
 - **HTTP/3 gRPC + trailers（P-01/P-02/U-12）**：`application/grpc*` 走 h2c/h2 上游 client、
   不套 60s 超时；请求 trailing HEADERS 由 `H3RequestBody` 转发；响应 trailers 通过 h3
   `send_trailers` 返回并合并进访问日志。WebSocket over h3 受 h3 0.0.8 限制未实现；0-RTT 未启用。
@@ -475,6 +482,8 @@
   快照重启后 `restored=1` 且 GET HIT（Age=17）；`SSL_CERT_FILE` 测试 CA + native_roots=true
   → 200，native_roots=false → 502；两后端 5/5 分流，插入 peer unhealthy 行后 7s 内
   `backends_unhealthy_remote=1`、10/10 请求只命中健康后端；
-  h3 gRPC POST → h2c 上游返回 200 + `grpc-status: 0` trailers，请求 trailer 到达上游；测试行已清理。
+  h3 gRPC POST → h2c 上游返回 200 + `grpc-status: 0` trailers，请求 trailer 到达上游；
+  `/api/websites?page=1&page_size=2&sort=name&order=asc` 返回 total=3/A/B，page=2 返回 C；
+  shared DB 集成测试在 `DATABASE_URL` 下 3/3 通过；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

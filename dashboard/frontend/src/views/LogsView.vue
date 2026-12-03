@@ -15,6 +15,8 @@ const loading = ref(false)
 const error = ref('')
 const search = ref('')
 const limit = ref(50)
+const page = ref(1)
+const total = ref(0)
 const selected = ref<AccessLog | null>(null)
 
 const limitOptions = [
@@ -49,11 +51,18 @@ function headers(value: Record<string, unknown> | null): Array<[string, string]>
   ])
 }
 
+const pages = computed(() => Math.max(1, Math.ceil(total.value / limit.value)))
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    items.value = await api.logs(limit.value)
+    const result = await api.logsPage(limit.value, page.value)
+    items.value = result.items
+    total.value = result.total
+    if (items.value.length === 0 && page.value > 1) {
+      page.value = 1
+    }
   } catch (reason) {
     error.value = errorMessage(reason)
   } finally {
@@ -64,6 +73,11 @@ async function load(): Promise<void> {
 usePolling(load, 15_000)
 
 watch(limit, () => {
+  page.value = 1
+  void load()
+})
+
+watch(page, () => {
   void load()
 })
 </script>
@@ -83,6 +97,11 @@ watch(limit, () => {
         <span>{{ t('logs.limit') }}</span>
         <SelectField v-model="limit" :options="limitOptions" />
       </label>
+      <div class="pager">
+        <button class="btn small" :disabled="page <= 1" @click="page--">‹</button>
+        <span>{{ page }} / {{ pages }}</span>
+        <button class="btn small" :disabled="page >= pages" @click="page++">›</button>
+      </div>
     </div>
 
     <div v-if="error" class="error-banner">

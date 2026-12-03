@@ -135,6 +135,47 @@ jobs:
       - name: Type-check and build
         run: pnpm build
 
+  rust-db-e2e:
+    name: Rust DB E2E
+    needs: detect
+    if: needs.detect.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+
+      - name: Build PostgreSQL image with extensions
+        run: docker build -f postgresql-dockerfile -t webgateway-postgres:ci .
+
+      - name: Start PostgreSQL
+        shell: bash
+        run: |
+          docker run -d --name webgateway-pg \
+            -e POSTGRES_USER=webgateway \
+            -e POSTGRES_PASSWORD=webgateway \
+            -e POSTGRES_DB=webgateway_ci \
+            -p 5432:5432 webgateway-postgres:ci
+          for _ in $(seq 1 60); do
+            if docker exec webgateway-pg pg_isready -U webgateway >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs webgateway-pg
+          exit 1
+
+      - name: Shared tests against PostgreSQL
+        env:
+          DATABASE_URL: postgres://webgateway:webgateway@127.0.0.1:5432/webgateway_ci
+        run: cargo test -p shared --locked
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f webgateway-pg || true
   ci-success:
     name: CI success
     if: always()
@@ -142,6 +183,7 @@ jobs:
       - detect
       - rust-fmt
       - rust-check
+      - rust-db-e2e
       - frontend-lint
       - frontend-build
     runs-on: ubuntu-latest

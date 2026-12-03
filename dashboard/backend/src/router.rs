@@ -737,8 +737,6 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 #[derive(Debug, Deserialize)]
 struct SummaryQuery {
-    /// Browser UTC offset in minutes (e.g. 480 for UTC+8).
-    tz_offset_minutes: Option<i64>,
     /// Dashboard time range in days (24h/7d/30d).
     days: Option<i64>,
     /// Optional single-site filter.
@@ -747,6 +745,55 @@ struct SummaryQuery {
     only_sites: Option<bool>,
 }
 
+/// Shared pagination/sorting query parameters for list endpoints.
+#[derive(Debug, Deserialize, Default)]
+struct PageQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+    sort: Option<String>,
+    order: Option<String>,
+}
+
+/// Return (page, page_size, offset). A page_size of zero means "all rows"
+/// for backwards compatibility with callers that never paginate.
+fn page_window(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
+    let page = page.unwrap_or(1).max(1);
+    let page_size = page_size.unwrap_or(0).clamp(0, 500);
+    let offset = if page_size == 0 {
+        0
+    } else {
+        page.saturating_sub(1).saturating_mul(page_size)
+    };
+    (page, page_size, offset)
+}
+
+fn list_limit(page_size: i64) -> i64 {
+    if page_size == 0 { i64::MAX } else { page_size }
+}
+
+/// Build a safe ORDER BY clause from a whitelist of (client key, SQL column)
+/// pairs. Unknown keys fall back to `default_column`.
+fn order_clause(
+    sort: Option<&str>,
+    order: Option<&str>,
+    allowed: &[(&str, &str)],
+    default_column: &str,
+) -> String {
+    let column = sort
+        .and_then(|key| {
+            allowed
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, column)| *column)
+        })
+        .unwrap_or(default_column);
+    let direction = if order.is_some_and(|value| value.eq_ignore_ascii_case("asc")) {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    format!("{column} {direction}")
+}
 /// Clamp a client-supplied offset to the valid UTC-14..UTC+14 range.
 fn normalize_tz_offset(offset: Option<i64>) -> i32 {
     offset.unwrap_or(0).clamp(-14 * 60, 14 * 60) as i32
@@ -949,12 +996,34 @@ async fn qps(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+struct WebsiteQuery {
+    tz_offset_minutes: Option<i64>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+    sort: Option<String>,
+    order: Option<String>,
+}
+
 async fn websites(
     State(state): State<AppState>,
-    Query(query): Query<SummaryQuery>,
+    Query(query): Query<WebsiteQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let tz_offset = normalize_tz_offset(query.tz_offset_minutes);
-    let rows = sqlx::query(
+    let (page, page_size, offset) = page_window(query.page, query.page_size);
+    let order = order_clause(
+        query.sort.as_deref(),
+        query.order.as_deref(),
+        &[
+            ("updated_at", "w.updated_at"),
+            ("created_at", "w.created_at"),
+            ("name", "w.name"),
+            ("today_requests", "today_requests"),
+            ("today_traffic", "today_traffic"),
+        ],
+        "w.updated_at",
+    );
+    let sql = format!(
         "WITH bounds AS (
             SELECT date_trunc('day', now() + make_interval(mins => $1))
                    - make_interval(mins => $1) AS start_at
@@ -966,36 +1035,41 @@ async fn websites(
               FROM (
                 SELECT r.website_id, 1::bigint AS requests,
                        r.body_length::numeric AS bytes
-                  FROM access_request_logs r, bounds b
-                 WHERE r.requested_at >= b.start_at
-                   AND r.requested_at < b.start_at + interval '1 day'
-                   AND r.website_id IS NOT NULL
-                UNION ALL
-                SELECT s.website_id, 0::bigint,
-                       COALESCE(s.body_length, 0::bigint::uint8)::numeric
-                  FROM access_response_logs s, bounds b
-                 WHERE s.responsed_at >= b.start_at
-                   AND s.responsed_at < b.start_at + interval '1 day'
-                   AND s.website_id IS NOT NULL
-              ) events
-             GROUP BY website_id
-         )
-         SELECT w.id, w.name, w.hosts,
-                ARRAY(SELECT p::int FROM unnest(w.ports) AS p)::int[] AS ports,
-                w.backends::text AS backends,
-                w.config::text AS config,
-                to_char(w.created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                to_char(w.updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at,
-                COALESCE(st.requests, 0) AS today_requests,
-                COALESCE(st.bytes, 0)::text AS today_traffic
-           FROM websites w
-           LEFT JOIN site_stats st ON st.website_id = w.id
-          ORDER BY w.updated_at DESC",
-    )
-    .bind(tz_offset)
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(internal)?;
+                   FROM access_request_logs r, bounds b
+                  WHERE r.requested_at >= b.start_at
+                    AND r.requested_at < b.start_at + interval '1 day'
+                    AND r.website_id IS NOT NULL
+                 UNION ALL
+                 SELECT s.website_id, 0::bigint,
+                        COALESCE(s.body_length, 0::bigint::uint8)::numeric
+                   FROM access_response_logs s, bounds b
+                  WHERE s.responsed_at >= b.start_at
+                    AND s.responsed_at < b.start_at + interval '1 day'
+                    AND s.website_id IS NOT NULL
+               ) events
+              GROUP BY website_id
+          )
+          SELECT w.id, w.name, w.hosts,
+                 ARRAY(SELECT p::int FROM unnest(w.ports) AS p)::int[] AS ports,
+                 w.backends::text AS backends,
+                 w.config::text AS config,
+                 to_char(w.created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                 to_char(w.updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at,
+                 COALESCE(st.requests, 0) AS today_requests,
+                 COALESCE(st.bytes, 0)::text AS today_traffic
+            FROM websites w
+            LEFT JOIN site_stats st ON st.website_id = w.id
+           ORDER BY {order}
+           LIMIT $2 OFFSET $3"
+    );
+
+    let rows = sqlx::query(&sql)
+        .bind(tz_offset)
+        .bind(list_limit(page_size))
+        .bind(offset)
+        .fetch_all(state.database.pool())
+        .await
+        .map_err(internal)?;
 
     let items: Vec<Value> = rows
         .into_iter()
@@ -1015,11 +1089,34 @@ async fn websites(
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    Ok(Json(json!({ "items": items })))
-}
+    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM websites")
+        .fetch_one(state.database.pool())
+        .await
+        .map_err(internal)?;
 
-async fn certificates(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let rows = sqlx::query(
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
+}
+async fn certificates(
+    State(state): State<AppState>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, page_size, offset) = page_window(query.page, query.page_size);
+    let order = order_clause(
+        query.sort.as_deref(),
+        query.order.as_deref(),
+        &[
+            ("expires_at", "expires_at"),
+            ("created_at", "created_at"),
+            ("name", "name"),
+        ],
+        "expires_at",
+    );
+    let sql = format!(
         "SELECT id, name, hostnames, email, dns_provider_id, auto_renew, dns_zone, last_error,
                 CASE
                     WHEN fullchain IS NULL THEN 'pending'
@@ -1031,11 +1128,15 @@ async fn certificates(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                 to_char(expires_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at,
                 to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
            FROM certificates
-          ORDER BY expires_at ASC NULLS LAST",
-    )
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(internal)?;
+          ORDER BY {order}
+          LIMIT $1 OFFSET $2"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(list_limit(page_size))
+        .bind(offset)
+        .fetch_all(state.database.pool())
+        .await
+        .map_err(internal)?;
 
     let items: Vec<Value> = rows
         .into_iter()
@@ -1057,7 +1158,17 @@ async fn certificates(State(state): State<AppState>) -> Result<Json<Value>, ApiE
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    Ok(Json(json!({ "items": items })))
+    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM certificates")
+        .fetch_one(state.database.pool())
+        .await
+        .map_err(internal)?;
+
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1297,18 +1408,37 @@ async fn geo(
     })))
 }
 
-async fn gateways(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let rows = sqlx::query(
+async fn gateways(
+    State(state): State<AppState>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, page_size, offset) = page_window(query.page, query.page_size);
+    let order = order_clause(
+        query.sort.as_deref(),
+        query.order.as_deref(),
+        &[
+            ("last_seen_at", "last_seen_at"),
+            ("started_at", "started_at"),
+            ("name", "name"),
+            ("status", "status"),
+        ],
+        "last_seen_at",
+    );
+    let sql = format!(
         "SELECT id, name, country, city, version, status,
                 to_char(last_seen_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_seen_at,
                 to_char(started_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at,
                 (status = 'online' AND last_seen_at >= now() - interval '30 seconds') AS online
            FROM gateways
-          ORDER BY last_seen_at DESC NULLS LAST",
-    )
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(internal)?;
+          ORDER BY {order}
+          LIMIT $1 OFFSET $2"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(list_limit(page_size))
+        .bind(offset)
+        .fetch_all(state.database.pool())
+        .await
+        .map_err(internal)?;
 
     let items: Vec<Value> = rows
         .into_iter()
@@ -1327,21 +1457,45 @@ async fn gateways(State(state): State<AppState>) -> Result<Json<Value>, ApiError
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    Ok(Json(json!({ "items": items })))
+    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM gateways")
+        .fetch_one(state.database.pool())
+        .await
+        .map_err(internal)?;
+
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
 struct LogQuery {
     limit: Option<i64>,
+    page: Option<i64>,
+    sort: Option<String>,
+    order: Option<String>,
 }
 
 async fn logs(
     State(state): State<AppState>,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let limit = query.limit.unwrap_or(50).clamp(1, 500);
-
-    let rows = sqlx::query(
+    let page_size = query.limit.unwrap_or(50).clamp(1, 500);
+    let (page, _, offset) = page_window(query.page, Some(page_size));
+    let order = order_clause(
+        query.sort.as_deref(),
+        query.order.as_deref(),
+        &[
+            ("requested_at", "r.requested_at"),
+            ("status", "s.status"),
+            ("host", "r.host"),
+            ("remote_addr", "r.remote_addr"),
+        ],
+        "r.requested_at",
+    );
+    let sql = format!(
         "SELECT r.id, r.host, r.method, r.path, r.remote_addr, r.http_version,
                 r.website_id,
                 r.headers::text AS request_headers,
@@ -1352,13 +1506,15 @@ async fn logs(
                 s.body_length::text AS response_size
            FROM access_request_logs r
            LEFT JOIN access_response_logs s ON s.id = r.id
-          ORDER BY r.requested_at DESC
-          LIMIT $1",
-    )
-    .bind(limit)
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(internal)?;
+          ORDER BY {order}
+          LIMIT $1 OFFSET $2"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(state.database.pool())
+        .await
+        .map_err(internal)?;
 
     let items: Vec<Value> = rows
         .into_iter()
@@ -1389,7 +1545,17 @@ async fn logs(
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    Ok(Json(json!({ "items": items })))
+    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_request_logs")
+        .fetch_one(state.database.pool())
+        .await
+        .map_err(internal)?;
+
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1526,6 +1692,29 @@ fn error_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paginates_and_builds_safe_order_clauses() {
+        assert_eq!(page_window(None, None), (1, 0, 0));
+        assert_eq!(page_window(Some(0), Some(50)), (1, 50, 0));
+        assert_eq!(page_window(Some(3), Some(50)), (3, 50, 100));
+        assert_eq!(page_window(Some(2), Some(0)), (2, 0, 0));
+        assert_eq!(page_window(Some(2), Some(999)), (2, 500, 500));
+
+        let allowed = [("name", "w.name"), ("updated_at", "w.updated_at")];
+        assert_eq!(
+            order_clause(None, None, &allowed, "w.updated_at"),
+            "w.updated_at DESC"
+        );
+        assert_eq!(
+            order_clause(Some("name"), Some("asc"), &allowed, "w.updated_at"),
+            "w.name ASC"
+        );
+        assert_eq!(
+            order_clause(Some("name; drop table"), None, &allowed, "w.updated_at"),
+            "w.updated_at DESC"
+        );
+    }
 
     #[test]
     fn compares_tokens_in_constant_time() {

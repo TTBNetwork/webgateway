@@ -920,6 +920,14 @@ textarea:disabled,
   gap: 8px;
 }
 
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .search-box {
   display: flex;
   flex: 1;

@@ -186,6 +186,12 @@ interface Items<T> {
   items: T[]
 }
 
+interface Paged<T> extends Items<T> {
+  total: number
+  page: number
+  page_size: number
+}
+
 async function errorText(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: string }
@@ -313,4 +319,6 @@ export const api = {
   gateways: () => request<Items<Gateway>>('gateways').then((value) => value.items),
   logs: (limit: number) =>
     request<Items<AccessLog>>('logs?limit=' + String(limit)).then((value) => value.items),
+  logsPage: (limit: number, page: number) =>
+    request<Paged<AccessLog>>('logs?limit=' + String(limit) + '&page=' + String(page)),
 }

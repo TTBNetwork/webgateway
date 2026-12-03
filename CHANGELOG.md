@@ -898,3 +898,15 @@
   响应 body 与 `grpc-status: 0`/`grpc-message: ok` trailers；请求 trailer `x-request-trailer` 到达上游。
 - 限制：WebSocket over h3 未实现（h3 0.0.8 仅识别 webtransport/connect-udp，不支持 `:protocol=websocket`）；
   0-RTT/连接迁移未启用（需要重放保护设计）。
+
+### 面板分页/排序与 CI DB E2E（分支 `feat/dashboard-pagination-ci-db`）
+- `websites`/`certificates`/`gateways`/`logs` API 支持 `page`/`page_size`/`sort`/`order`，
+  返回 `total`/`page`/`page_size`；排序字段白名单，未知字段回退默认，防 SQL 注入。
+  `page_size=0` 保持旧的全量返回；`logs` 默认 50、最大 500。
+- Logs 页接入服务端分页（上一页/下一页 + total），前端 `api.logsPage`；API 类型新增 Paged<T>。
+- `.github/workflows/ci.yml` 新增 `rust-db-e2e`：构建带 uint128/btree_gin 的 PostgreSQL 镜像，
+  启动后设置 `DATABASE_URL` 跑 `cargo test -p shared --locked`，并加入 ci-success 依赖。
+- 验证：dashboard 29 单测 + clippy；前端 format/lint/build；beta 库 API 实测
+  `/api/websites?page=1&page_size=2&sort=name&order=asc` → total=3/A/B，page=2 → C；
+  `DATABASE_URL` 下 shared 集成测试 3/3 通过。
+- 限制：高级筛选未实现；CI 仍不跑 HTTP/3/WS/gRPC 协议 E2E。

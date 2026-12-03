@@ -292,7 +292,7 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 | P2 | HTTP/3 剩余项 | 请求/响应已流式、已参与停机 drain、已接入共享缓存；仍无 h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers 转发（B-04/P-01 剩余） |
 | P2 | 缓存剩余项 | `Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/single-flight/stale-while-revalidate/单文件持久化已支持；仍无多级缓存或跨实例共享（B-09/U-23 剩余） |
 | P2 | 登录限流单实例 | 进程内计数，多实例不共享（B-29） |
-| P2 | CI 无 DB E2E | shared 集成测试在 CI 中跳过；h3/WS/gRPC 仅本地验证（U-31/B-22） |
+| P2 | CI 协议 E2E | DB 集成测试已接入 CI；h3/WS/gRPC 仍仅本地验证（U-31/B-22 剩余） |
 | P2 | 版本与分页 | 面板版本/schema 硬编码、列表无服务端分页（B-17/B-18） |
 | P2 | 统计 sizes | 今日统计/时区、`total_ips`、原始保留期已修；请求/响应 sizes 仍依赖 Content-Length（chunked 为 0/NULL），需补流式路径的 chunked 实际字节统计（v1 有该能力，下一批次） |
 | P3 | 协议扩展 | h2 extended CONNECT / WebSocket over h2、gRPC-Web、h3 请求体流式（U-13/U-15） |
