@@ -361,7 +361,8 @@ max_tracked_ips = 100000
     "interval_secs": 10,
     "timeout_secs": 2,
     "unhealthy_threshold": 2,
-    "healthy_threshold": 2
+    "healthy_threshold": 2,
+    "breaker_cooldown_secs": 30
   }
 }
 ```
@@ -370,14 +371,19 @@ max_tracked_ips = 100000
   发 GET `<backend><path>`；状态码 < 500 视为健康，连接失败/超时/5xx 计失败。
 - 连续 `unhealthy_threshold` 次失败标记 unhealthy，连续 `healthy_threshold` 次成功恢复；
   尚未探测过的后端默认 healthy，避免启动即黑洞。`timeout_secs` 会被夹到 `interval_secs` 内。
+- 熔断冷却：标记 unhealthy 后 `breaker_cooldown_secs`（默认 30，0 关闭）内忽略恢复信号，
+  冷却结束后的成功探测仍需达到 `healthy_threshold` 才恢复；避免抖动。
 - 被动标记：请求路径上的连接失败/超时也计入失败（仅对开启健康检查的站点），
   恢复由主动探测完成。
+- 跨节点共享：每次主动探测 upsert `backend_health`（website/backend/gateway）；
+  每个节点每 5s 读取其他节点最近 30s 内标记 unhealthy 的 key，合并到选择逻辑。
+  节点崩溃后行会在新鲜度窗口后失效，不会永久压住后端。
 - 选择逻辑：先在健康后端中按原有 path/rules/weight/priority 规则选择；若全部 unhealthy，
   回退到完整候选集（避免全站 502）；`priority` 备用组在首选组不健康时自动生效。
-- 状态保存在进程内（site id + backend URL），配置同步/删除站点后会清理；探测任务随停机 abort。
+- 本地状态保存在进程内（site id + backend URL），配置同步/删除站点后会清理；探测任务随停机 abort。
 - 指标：`webgateway_health_check_success_total`、`webgateway_health_check_failure_total`、
-  `webgateway_backends_unhealthy`。
-- 限制：单节点状态，无跨节点共享/熔断/半开状态机；探测为 HTTP GET，可能在上游留下访问记录；
+  `webgateway_backends_unhealthy`、`webgateway_backends_unhealthy_remote`。
+- 限制：没有主动半开探测/请求级熔断计数；探测为 HTTP GET，可能在上游留下访问记录；
   4xx 视为健康（避免认证型 health endpoint 被误判）。
 
 ### 5.6 错误页
@@ -437,6 +443,8 @@ max_tracked_ips = 100000
 - 上游 TLS native roots（2026-12-03）：`SSL_CERT_FILE` 指向测试 CA、`native_roots=true` 时
   `https://localhost:19443` 返回 200 `native-root-ok`；同一 CA、`native_roots=false` 返回 502。
 - 权重/优先级：40 次请求按 3:1 分到 30/10，备用组 0 次。
+- 跨节点健康（2026-12-03）：两个健康后端 10 次请求 5/5 分流；插入 peer 的 backend2 unhealthy 行后，
+  7s 内 `webgateway_backends_unhealthy_remote=1`，后续 10 次请求全部命中 backend1。
 - HTTP/3 并发：同一 QUIC 连接 5 个请求全部 200，按权重 4/1 分流。
 - gRPC（Nezha Dashboard v2.6.2 + agent v2.4.0）：h2c 与 TLS/ALPN h2 两种入口均注册成功；
   `ReportSystemInfo2`、`ReportSystemState`、`ReportGeoIP` 返回 200，`RequestTask` 双向流保持打开，

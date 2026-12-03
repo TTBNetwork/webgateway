@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v6）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v7）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 
 ---
@@ -88,7 +88,7 @@
 | ID | Feature | 状态 | 说明 |
 |---|---|---|---|
 | F-39 | 网关单测 | ✅ | 36 个；fmt/clippy 全通过 |
-| F-40 | shared 测试 | ✅ | 14 单测 + 3 集成（临时库，含 stats 回填/分区回收、schema v6） |
+| F-40 | shared 测试 | ✅ | 14 单测 + 3 集成（临时库，含 stats 回填/分区回收、schema v7） |
 | F-41 | 本地 E2E | ✅ | NOTIFY、headers、PROXY、路由、日志、统计、缓存、TLS、WS、CONNECT、h3、权重、TOTP/JWT；Nezha gRPC 与 MCSManager WS 联调；证书上传与 Let's Encrypt 真实签发；优雅停机 drain + TOTP 重放/限速；body/header/connection 上限；CONNECT 200/403 日志 |
 
 ### 1.6 证书管理
@@ -123,7 +123,7 @@
 | P-08 | 上游 TLS | webpki + ca_file + 可选 native roots（`native_roots`/`GATEWAY_UPSTREAM_NATIVE_ROOTS`）；无 mTLS/SNI 覆盖 |
 | P-09 | 面板 | 站点/证书/用户已可写；网关只读列表+API 删除；JWT 已改为 HttpOnly Cookie；无 refresh token/每用户 API key；无服务端分页；无静态托管；无前端测试 |
 | P-13 | 证书 | 仅腾讯云 DNS-01；一张证书只能一个 DNS zone；ZeroSSL 必须配置 EAB；通配符未实测；ACME account key 可加密存储（需配置 `SECRET_ENCRYPTION_KEY`，否则明文） |
-| P-10 | 负载均衡 | priority 为静态备用组；站点级健康检查/失败摘除已实现（主动+被动）；无跨节点健康状态/熔断 |
+| P-10 | 负载均衡 | priority 为静态备用组；站点级健康检查/失败摘除（主动+被动）、熔断冷却、跨节点健康共享已实现；无请求级半开状态机 |
 | P-11 | 管理面 | 无 CRUD、ACME/DNS、审计；有登录但无用户管理/RBAC 细分 |
 | P-12 | 可观测性 | dashboard/gateway 已导出 Prometheus 指标；无 tracing 导出/Alertmanager；面板仅有基础统计 |
 
@@ -384,7 +384,7 @@
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
 - 测试：网关 53、dashboard 27、shared 19 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
-- 数据库：schema v6；2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
+- 数据库：schema v7（0007 增加 backend_health）；2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
 - 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；
   会话改为 HttpOnly Cookie + 安全响应头，服务令牌可多值轮换，内部错误统一脱敏；
@@ -411,12 +411,12 @@
 3. ~~B-03~~ ✅ / ~~B-05~~ ✅ / ~~B-06~~ ✅ / ~~B-11~~ ✅ / ~~B-07~~ ✅ / ~~B-12~~ ✅ /
    ~~B-04 h3 流式请求/响应 + drain + 缓存~~ ✅
 4. U-11/U-13：h3 流式/Alt-Svc、h2 extended CONNECT
-5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查~~ ✅（熔断未做）；
+5. ~~U-19 metrics~~ ✅；~~U-07 每 IP 限流~~ ✅（WAF/CC 未做）；~~U-17 站点级健康检查 + 熔断 + 跨节点~~ ✅；
    ~~U-23：缓存持久化/stale-while-revalidate~~ ✅（多级缓存未做）
 6. ~~B-08/B-14 统计准确性 + 时区~~ ✅（sizes 精度仍为 CL 估算）；
 7. ~~B-21：合并分支、清理 PR 栈~~ ✅（master / v1 重整完成，feature 分支已删除）
 8. 剩余增强：B-30 refresh token / 每用户 API Key / 服务令牌过期；多级缓存；
-   WAF/CC（按用户要求暂缓）、跨节点健康状态/熔断；CI DB E2E；
+   WAF/CC（按用户要求暂缓）；CI DB E2E；
    统计 sizes 精度（含 chunked 实际字节统计，v1 已实现——下一编码批次）
 ---
 
@@ -451,6 +451,9 @@
   （秒）让过期条目在窗口内立即返回并后台 single-flight 回源；`[server].cache_persist_path` /
   `GATEWAY_CACHE_PERSIST` 启用 JSON 快照（0600，周期/停机保存，启动首次同步后加载），
   超过 stale 窗口的条目丢弃。新增 `webgateway_cache_stale_hits_total`。
+- **跨节点健康 + 熔断（P-10/U-17）**：迁移 0007 新增 `backend_health`；网关主动探测 upsert，
+  每 5s 读取其他节点 30s 内的 unhealthy 行并合并到选择逻辑；`breaker_cooldown_secs`（默认 30）
+  在标记 unhealthy 后忽略恢复信号。新增 `webgateway_backends_unhealthy_remote`。
 - **上游 TLS native roots（B-10/P-08）**：`[upstream_tls].native_roots` / `GATEWAY_UPSTREAM_NATIVE_ROOTS`
   加载操作系统 root store（支持 `SSL_CERT_FILE`/`SSL_CERT_DIR`）；站点级 `upstream_tls.native_roots` 可覆盖。
 - **HTTP/3 请求体流式（B-04/P-01）**：split QUIC stream 后把 recv half 直接作为上游请求体；
@@ -467,6 +470,7 @@
   访问日志请求字节 524288；声明 2 MiB 返回 413、chunked 2 MiB 返回 502；
   HTTP/1.1/HTTP/2 HEAD 命中缓存；TTL=1s + stale=30s 时过期请求返回旧条目并后台回源；
   快照重启后 `restored=1` 且 GET HIT（Age=17）；`SSL_CERT_FILE` 测试 CA + native_roots=true
-  → 200，native_roots=false → 502；测试行已清理。
+  → 200，native_roots=false → 502；两后端 5/5 分流，插入 peer unhealthy 行后 7s 内
+  `backends_unhealthy_remote=1`、10/10 请求只命中健康后端；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。

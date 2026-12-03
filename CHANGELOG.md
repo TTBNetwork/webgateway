@@ -877,3 +877,14 @@
 - 验证：gateway 66 单测 + clippy；beta 库 + 本地 HTTPS 上游（测试 CA + `SSL_CERT_FILE`）：
   native_roots=true 时返回 200 `native-root-ok`，同一 CA、native_roots=false 返回 502。
 - 限制：无上游 mTLS / SNI 覆盖；native roots 依赖宿主机证书库。
+
+### 网关跨节点健康与熔断（分支 `feat/gateway-cross-node-health`）
+- 迁移 0007 新增 `backend_health`（website/backend/gateway + healthy/checked_at，FK cascade）；
+  网关每次主动探测 upsert 本地结果，每 5s 读取其他节点 30s 内的 unhealthy 行并合并到后端选择。
+- `health_check.breaker_cooldown_secs`（默认 30，0 关闭）：标记 unhealthy 后在该窗口内忽略恢复信号，
+  冷却结束后的成功探测仍需达到 `healthy_threshold` 才恢复；被动失败同样计入。
+- 新增指标 `webgateway_backends_unhealthy_remote`；本地 `webgateway_backends_unhealthy` 保留。
+- 验证：gateway 68 单测 + clippy；beta 库 + 两个本地后端：10 次请求 5/5 分流；
+  插入 peer 的 backend2 unhealthy 行后 7s 内 remote gauge=1，后续 10/10 请求只命中 backend1。
+  测试站点/backend_health/日志已清理。
+- 限制：没有请求级半开探测/熔断计数；跨节点状态依赖 DB 轮询，窗口 30s；探测仍会在上游留访问记录。

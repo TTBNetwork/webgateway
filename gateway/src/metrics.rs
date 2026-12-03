@@ -180,6 +180,7 @@ pub(crate) struct Snapshot {
     health_check_success: u64,
     health_check_failures: u64,
     backends_unhealthy: u64,
+    backends_unhealthy_remote: u64,
     route_hosts: u64,
     certificate_hosts: u64,
 }
@@ -339,6 +340,11 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
         "webgateway_backends_unhealthy",
         snapshot.backends_unhealthy,
     );
+    gauge(
+        &mut out,
+        "webgateway_backends_unhealthy_remote",
+        snapshot.backends_unhealthy_remote,
+    );
     gauge(&mut out, "webgateway_route_hosts", snapshot.route_hosts);
     gauge(
         &mut out,
@@ -382,6 +388,7 @@ fn snapshot(state: &AppState) -> Snapshot {
         health_check_success: HEALTH_CHECK_SUCCESS.load(Ordering::Relaxed),
         health_check_failures: HEALTH_CHECK_FAILURES.load(Ordering::Relaxed),
         backends_unhealthy: state.backend_health.unhealthy_count() as u64,
+        backends_unhealthy_remote: state.backend_health.remote_unhealthy_count() as u64,
         route_hosts: state
             .routing
             .read()
@@ -477,6 +484,7 @@ mod tests {
             health_check_success: 11,
             health_check_failures: 2,
             backends_unhealthy: 1,
+            backends_unhealthy_remote: 2,
             route_hosts: 6,
             certificate_hosts: 4,
         }
@@ -493,6 +501,7 @@ mod tests {
         assert!(text.contains("webgateway_rate_limit_tracked_ips 8\n"));
         assert!(text.contains("webgateway_health_check_success_total 11\n"));
         assert!(text.contains("webgateway_backends_unhealthy 1\n"));
+        assert!(text.contains("webgateway_backends_unhealthy_remote 2\n"));
         assert!(text.contains("webgateway_route_hosts 6\n"));
         assert!(text.contains(
             "webgateway_info{machine_id=\"abc-123\",node=\"CN-Shanghai\",version=\"0.1.0\"} 1"

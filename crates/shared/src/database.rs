@@ -495,6 +495,7 @@ mod tests {
     const MIGRATION_SQL_4: &str = include_str!("../migrations/0004_certificate_issuance.sql");
     const MIGRATION_SQL_5: &str = include_str!("../migrations/0005_user_token_version.sql");
     const MIGRATION_SQL_6: &str = include_str!("../migrations/0006_totp_replay.sql");
+    const MIGRATION_SQL_7: &str = include_str!("../migrations/0007_backend_health.sql");
 
     #[test]
     fn schema_version_is_positive() {
@@ -541,6 +542,17 @@ mod tests {
                 .trim_end()
                 .ends_with("SELECT wg_mark_schema_version(6);")
         );
+        assert!(
+            MIGRATION_SQL_7
+                .trim_end()
+                .ends_with("SELECT wg_mark_schema_version(7);")
+        );
+    }
+
+    #[test]
+    fn backend_health_migration_is_ready() {
+        assert!(MIGRATION_SQL_7.contains("CREATE TABLE backend_health"));
+        assert!(MIGRATION_SQL_7.contains("REFERENCES websites(id)"));
     }
 
     #[test]

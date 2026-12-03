@@ -162,6 +162,7 @@ loop:
 | `certificates` | 证书（手动上传 / ACME 申请） | 是 | `certificates_updater` |
 | `websites` | 站点路由与后端配置 | 是 | `websites_updater` |
 | `gateways` | 网关节点注册与在线/下线标记 | 是 | - |
+| `backend_health` | 各网关上报的后端健康快照（跨节点共享） | 是 | - |
 | `access_request_logs` | 请求主日志（周分区） | 否 | - |
 | `access_response_logs` | 响应主日志（周分区） | 否 | - |
 | `access_request_size_logs` | 请求体按秒累加（周分区） | 否 | - |
@@ -318,6 +319,24 @@ FROM users;
 - 视图 `gateways_online`：`status = 'online' AND last_seen_at >= now() - INTERVAL '30 seconds'`。
   网关崩溃时不会执行下线标记，因此在线判断必须叠加心跳新鲜度（心跳间隔计划 10s 左右）。
   网关已实现：启动注册 online、每 10s 心跳更新 `last_seen_at`、SIGTERM/Ctrl-C 优雅退出标记 offline。
+
+#### backend_health（迁移 0007）
+
+| 列 | 类型 | 约束/默认 | 说明 |
+|---|---|---|---|
+| `website_id` | `TEXT` | NOT NULL，FK `websites(id) ON DELETE CASCADE` | 站点 |
+| `backend_url` | `TEXT` | NOT NULL | 后端 URL（与站点 backends 一致，含结尾 `/`） |
+| `gateway_id` | `TEXT` | NOT NULL | 网关 `machine_id` |
+| `healthy` | `BOOLEAN` | NOT NULL | 该节点最后一次主动探测结果 |
+| `checked_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | 探测时间 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
+
+- 主键：`(website_id, backend_url, gateway_id)`；索引 `checked_at` 与
+  partial `(website_id, backend_url) WHERE NOT healthy`。
+- 每个网关每次主动探测 upsert 一行；其他节点每 5s 读取 `gateway_id <> 自己` 且
+  `checked_at > now() - 30s` 的 unhealthy 行，合并进后端选择。
+- 触发器 `backend_health_updated_at` 维护 `updated_at`；没有 NOTIFY（读取方轮询）。
+- 网关崩溃后行不会永久生效：新鲜度窗口过后自动忽略；站点删除时行级联删除。
 
 #### access_request_logs（按周分区）
 

@@ -135,7 +135,7 @@ async fn run() -> anyhow::Result<()> {
         .bind
         .parse()
         .with_context(|| format!("invalid [server].bind address: {}", config.server.bind))?;
-    let health_task = health::spawn(state.clone());
+    let health_task = health::spawn(state.clone(), database.clone());
     let metrics_task = match config.server.metrics_port {
         Some(port) => {
             let metrics_bind: IpAddr = config.server.metrics_bind.parse().with_context(|| {

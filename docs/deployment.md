@@ -287,7 +287,7 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 | P1 | 密钥依赖环境变量 | 未设置 `SECRET_ENCRYPTION_KEY` 时仍明文入库；密钥丢失不可恢复；无自动重加密（B-31/P-13） |
 | P2 | 告警在本地 | 指标由本地 Prometheus 抓取/告警（按用户决定，不内置 Alertmanager/集中告警）；配置见第 11 节 |
 | P2 | 认证增强 | 无 refresh token、每用户 API Key、服务令牌过期/自动轮换（B-30 剩余） |
-| P2 | 健康状态为单节点 | 站点级主动探测 + 被动失败标记已实现；无跨节点健康状态、无熔断/半开（P-10/U-17 部分修复） |
+| P2 | 健康状态 | 站点级主动探测 + 被动失败标记 + 熔断冷却 + 跨节点 unhealthy 共享已实现；无请求级半开状态机（P-10/U-17 大部分修复） |
 | P3 | WAF/CC 暂缓 | 已有每客户端 IP 令牌桶限流（429 + Retry-After）；WAF/CC/UA 规则按用户要求暂缓，全局配额未实现 |
 | P2 | HTTP/3 剩余项 | 请求/响应已流式、已参与停机 drain、已接入共享缓存；仍无 h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers 转发（B-04/P-01 剩余） |
 | P2 | 缓存剩余项 | `Vary`/HEAD/`If-None-Match`/`If-Modified-Since`/single-flight/stale-while-revalidate/单文件持久化已支持；仍无多级缓存或跨实例共享（B-09/U-23 剩余） |

@@ -19,6 +19,7 @@ use bytes::Bytes;
 use http::{Method, Request};
 use http_body_util::Full;
 use serde::Deserialize;
+use shared::database::Database;
 use tokio::task::JoinHandle;
 use tracing::{Level, event};
 
@@ -40,6 +41,9 @@ pub struct HealthCheckConfig {
     pub unhealthy_threshold: u32,
     /// Consecutive successes before it is marked healthy again.
     pub healthy_threshold: u32,
+    /// After the failure threshold opens the circuit, ignore recovery for this
+    /// many seconds (0 disables the cooldown).
+    pub breaker_cooldown_secs: u64,
 }
 
 impl Default for HealthCheckConfig {
@@ -51,6 +55,7 @@ impl Default for HealthCheckConfig {
             timeout_secs: 2,
             unhealthy_threshold: 2,
             healthy_threshold: 2,
+            breaker_cooldown_secs: 30,
         }
     }
 }
@@ -69,6 +74,7 @@ impl HealthCheckConfig {
         self.timeout_secs = self.timeout_secs.min(self.interval_secs);
         self.unhealthy_threshold = self.unhealthy_threshold.clamp(1, 100);
         self.healthy_threshold = self.healthy_threshold.clamp(1, 100);
+        self.breaker_cooldown_secs = self.breaker_cooldown_secs.min(3600);
         Ok(self)
     }
 }
@@ -83,6 +89,8 @@ struct BackendStatus {
     failures: AtomicU32,
     successes: AtomicU32,
     last_checked: Mutex<Option<Instant>>,
+    /// Circuit-breaker cooldown; recovery is ignored until this instant.
+    open_until: Mutex<Option<Instant>>,
 }
 
 impl Default for BackendStatus {
@@ -94,6 +102,7 @@ impl Default for BackendStatus {
             failures: AtomicU32::new(0),
             successes: AtomicU32::new(0),
             last_checked: Mutex::new(None),
+            open_until: Mutex::new(None),
         }
     }
 }
@@ -101,20 +110,55 @@ impl Default for BackendStatus {
 #[derive(Default)]
 pub struct BackendHealth {
     entries: RwLock<HashMap<String, Arc<BackendStatus>>>,
+    /// Backend keys reported unhealthy by other gateway nodes.
+    remote_unhealthy: RwLock<HashSet<String>>,
 }
 
 impl BackendHealth {
-    /// Healthy unless a probe marked the backend down. Unknown keys are up.
+    /// Healthy unless a local probe marked it down or another node reported it
+    /// unhealthy. Unknown keys are up.
     pub fn is_healthy(&self, key: &str) -> bool {
-        self.entries
+        let local_up = self
+            .entries
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(key)
-            .is_none_or(|status| status.healthy.load(Ordering::Relaxed))
+            .is_none_or(|status| status.healthy.load(Ordering::Relaxed));
+        local_up
+            && !self
+                .remote_unhealthy
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains(key)
+    }
+
+    /// Replace the set of backend keys currently reported unhealthy by peers.
+    pub fn set_remote_unhealthy(&self, keys: HashSet<String>) {
+        *self
+            .remote_unhealthy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = keys;
+    }
+
+    pub fn remote_unhealthy_count(&self) -> usize {
+        self.remote_unhealthy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     pub fn record_success(&self, key: &str, healthy_threshold: u32) {
         let status = self.entry(key);
+        let mut open_until = status
+            .open_until
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if open_until.is_some_and(|until| until > Instant::now()) {
+            // Circuit is still cooling down; do not let a single success
+            // close it before the cooldown elapses.
+            return;
+        }
+        *open_until = None;
         status.failures.store(0, Ordering::Relaxed);
         if !status.healthy.load(Ordering::Relaxed) {
             let successes = status.successes.fetch_add(1, Ordering::Relaxed) + 1;
@@ -125,7 +169,14 @@ impl BackendHealth {
         }
     }
 
+    #[cfg(test)]
     pub fn record_failure(&self, key: &str, unhealthy_threshold: u32) {
+        self.record_failure_for(key, unhealthy_threshold, 0);
+    }
+
+    /// Like record_failure but opens a circuit for cooldown_secs once the
+    /// threshold is reached. A zero cooldown keeps the previous behaviour.
+    pub fn record_failure_for(&self, key: &str, unhealthy_threshold: u32, cooldown_secs: u64) {
         let status = self.entry(key);
         status.successes.store(0, Ordering::Relaxed);
         if status.healthy.load(Ordering::Relaxed) {
@@ -133,6 +184,13 @@ impl BackendHealth {
             if failures >= unhealthy_threshold.max(1) {
                 status.healthy.store(false, Ordering::Relaxed);
                 status.failures.store(0, Ordering::Relaxed);
+                if cooldown_secs > 0 {
+                    *status
+                        .open_until
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(Instant::now() + Duration::from_secs(cooldown_secs));
+                }
             }
         }
     }
@@ -171,6 +229,10 @@ impl BackendHealth {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .retain(|key, _| live.contains(key));
+        self.remote_unhealthy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|key| live.contains(key));
     }
 
     fn entry(&self, key: &str) -> Arc<BackendStatus> {
@@ -203,27 +265,36 @@ pub fn record_passive(state: &AppState, site: &Site, backend: &Backend, success:
             .backend_health
             .record_success(&key, site.health_check.healthy_threshold);
     } else {
-        state
-            .backend_health
-            .record_failure(&key, site.health_check.unhealthy_threshold);
+        state.backend_health.record_failure_for(
+            &key,
+            site.health_check.unhealthy_threshold,
+            site.health_check.breaker_cooldown_secs,
+        );
     }
 }
 
 struct ProbeTarget {
     key: String,
+    site_id: String,
     url: String,
     config: HealthCheckConfig,
     site: Arc<Site>,
 }
 
-/// Run the probe scheduler until the task is aborted.
-pub fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
+/// Run the probe scheduler and the periodic cross-node health sync until the
+/// task is aborted.
+pub fn spawn(state: Arc<AppState>, database: Database) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ticker.tick().await;
+        let mut ticks = 0u64;
         loop {
             ticker.tick().await;
+            ticks = ticks.wrapping_add(1);
+            if ticks.is_multiple_of(5) {
+                sync_remote_health(&state, &database).await;
+            }
             let targets = collect_targets(&state);
             let live: HashSet<String> = targets.iter().map(|target| target.key.clone()).collect();
             state.backend_health.retain(&live);
@@ -235,10 +306,60 @@ pub fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
                     continue;
                 }
                 let state = state.clone();
-                tokio::spawn(async move { run_probe(state, target).await });
+                let database = database.clone();
+                tokio::spawn(async move { run_probe(state, database, target).await });
             }
         }
     })
+}
+
+async fn sync_remote_health(state: &AppState, database: &Database) {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT website_id, backend_url FROM backend_health \
+         WHERE gateway_id <> $1 AND NOT healthy \
+           AND checked_at > now() - interval '30 seconds'",
+    )
+    .bind(&state.node.machine_id)
+    .fetch_all(database.pool())
+    .await;
+    match rows {
+        Ok(rows) => {
+            let keys = rows
+                .into_iter()
+                .map(|(site_id, backend_url)| backend_key(&site_id, &backend_url))
+                .collect();
+            state.backend_health.set_remote_unhealthy(keys);
+        }
+        Err(error) => event!(Level::WARN, %error, "failed to read shared backend health"),
+    }
+}
+
+async fn persist_health(
+    database: &Database,
+    target: &ProbeTarget,
+    gateway_id: &str,
+    healthy: bool,
+) {
+    let result = sqlx::query(
+        "INSERT INTO backend_health (website_id, backend_url, gateway_id, healthy, checked_at, updated_at) \
+         VALUES ($1, $2, $3, $4, now(), now()) \
+         ON CONFLICT (website_id, backend_url, gateway_id) \
+         DO UPDATE SET healthy = EXCLUDED.healthy, checked_at = now(), updated_at = now()",
+    )
+    .bind(&target.site_id)
+    .bind(&target.url)
+    .bind(gateway_id)
+    .bind(healthy)
+    .execute(database.pool())
+    .await;
+    if let Err(error) = result {
+        event!(
+            Level::WARN,
+            backend = %target.url,
+            %error,
+            "failed to publish shared backend health"
+        );
+    }
 }
 
 fn collect_targets(state: &AppState) -> Vec<ProbeTarget> {
@@ -255,6 +376,7 @@ fn collect_targets(state: &AppState) -> Vec<ProbeTarget> {
         for backend in &site.backends {
             targets.push(ProbeTarget {
                 key: backend_key(&site.id, backend.url.as_str()),
+                site_id: site.id.clone(),
                 url: backend.url.to_string(),
                 config: site.health_check.clone(),
                 site: site.clone(),
@@ -264,7 +386,7 @@ fn collect_targets(state: &AppState) -> Vec<ProbeTarget> {
     targets
 }
 
-async fn run_probe(state: Arc<AppState>, target: ProbeTarget) {
+async fn run_probe(state: Arc<AppState>, database: Database, target: ProbeTarget) {
     let url = probe_url(&target.url, &target.config.path);
     let request = match Request::builder()
         .method(Method::GET)
@@ -274,9 +396,12 @@ async fn run_probe(state: Arc<AppState>, target: ProbeTarget) {
         Ok(request) => request,
         Err(error) => {
             metrics::record_health_check(false);
-            state
-                .backend_health
-                .record_failure(&target.key, target.config.unhealthy_threshold);
+            state.backend_health.record_failure_for(
+                &target.key,
+                target.config.unhealthy_threshold,
+                target.config.breaker_cooldown_secs,
+            );
+            persist_health(&database, &target, &state.node.machine_id, false).await;
             event!(
                 Level::WARN,
                 backend = %target.url,
@@ -303,9 +428,11 @@ async fn run_probe(state: Arc<AppState>, target: ProbeTarget) {
             Ok(Err(error)) => format!("{error:#}"),
             Err(_) => "timeout".to_string(),
         };
-        state
-            .backend_health
-            .record_failure(&target.key, target.config.unhealthy_threshold);
+        state.backend_health.record_failure_for(
+            &target.key,
+            target.config.unhealthy_threshold,
+            target.config.breaker_cooldown_secs,
+        );
         event!(
             Level::WARN,
             backend = %target.url,
@@ -313,6 +440,7 @@ async fn run_probe(state: Arc<AppState>, target: ProbeTarget) {
             "upstream health check failed"
         );
     }
+    persist_health(&database, &target, &state.node.machine_id, healthy).await;
 }
 
 fn probe_url(backend: &str, path: &str) -> String {
@@ -356,6 +484,28 @@ mod tests {
         assert!(health.is_healthy(&key));
     }
 
+    #[test]
+    fn remote_unhealthy_marks_backend_down() {
+        let health = BackendHealth::default();
+        let key = backend_key("site", "http://remote/");
+        assert!(health.is_healthy(&key));
+        health.set_remote_unhealthy(HashSet::from([key.clone()]));
+        assert!(!health.is_healthy(&key));
+        assert_eq!(health.remote_unhealthy_count(), 1);
+        health.set_remote_unhealthy(HashSet::new());
+        assert!(health.is_healthy(&key));
+    }
+
+    #[test]
+    fn breaker_cooldown_blocks_recovery() {
+        let health = BackendHealth::default();
+        let key = backend_key("site", "http://cooldown/");
+        health.record_failure_for(&key, 1, 60);
+        assert!(!health.is_healthy(&key));
+        // A success during the cooldown must not close the circuit.
+        health.record_success(&key, 1);
+        assert!(!health.is_healthy(&key));
+    }
     #[test]
     fn begin_check_respects_the_interval() {
         let health = BackendHealth::default();
