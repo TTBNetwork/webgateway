@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 interface EChartsInstance {
   setOption(option: Record<string, unknown>, notMerge?: boolean): void
+  on(event: string, handler: (params: unknown) => void): void
   resize(): void
   dispose(): void
 }
@@ -30,6 +31,7 @@ const props = withDefaults(
   }>(),
   { mapName: '', renderer: 'canvas' },
 )
+const emit = defineEmits<{ 'visual-range': [range: [number, number]] }>()
 
 const element = ref<HTMLDivElement | null>(null)
 let chart: EChartsInstance | null = null
@@ -103,6 +105,19 @@ async function ensureChart(): Promise<void> {
   if (!mounted || !element.value) return
   chart = echarts.init(element.value, null, { renderer: props.renderer })
   chart.setOption(props.option, true)
+  // Continuous visualMap drags emit datarangeselected with the selected
+  // [min, max] array; the parent uses it to keep lists/footers in sync.
+  chart.on('datarangeselected', (params: unknown) => {
+    const selected = (params as { selected?: unknown }).selected
+    if (
+      Array.isArray(selected) &&
+      selected.length === 2 &&
+      typeof selected[0] === 'number' &&
+      typeof selected[1] === 'number'
+    ) {
+      emit('visual-range', [selected[0], selected[1]])
+    }
+  })
   observer = new ResizeObserver(() => chart?.resize())
   observer.observe(element.value)
 }

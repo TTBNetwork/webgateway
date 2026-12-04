@@ -1496,50 +1496,39 @@ tbody tr:hover {
 }
 
 /* ---------- dashboard ---------- */
+/* Top overview: two metric columns, two separate traffic cards and the live
+   QPS card (one card wide, two card rows tall). The unique-IP chart sits to
+   the right of the map in the same column as QPS, so their widths match. */
 .v1-metrics {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: 12px;
   align-items: stretch;
 }
 
 .v1-metric-grid {
+  grid-column: 1 / 3;
+  grid-row: 1 / 3;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(104px, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-/* Right-hand column of the metrics row: byte counters on top, live QPS
-   below (A-01). Keeping it a fixed-ish track prevents the QPS header from
-   widening the whole page at 1600x900. */
-.v1-metrics-side {
+.v1-byte-stack {
+  grid-column: 3;
+  grid-row: 1 / 3;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: 12px;
   min-width: 0;
 }
 
-.v1-metric-card.v1-byte-card {
-  grid-template-columns: 1fr;
-  min-height: 0;
-  padding: 12px 14px;
-}
-
-/* Stack the byte counters in the narrow side column so "142.8 MB" is not
-   ellipsised at 1280px (A-01). */
-.v1-byte-card .v1-metric-cell {
-  padding: 0;
-}
-
-.v1-byte-card .v1-metric-cell + .v1-metric-cell {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-  border-left: 0;
-}
-
 .v1-qps-card {
-  min-height: 240px;
+  grid-column: 4;
+  grid-row: 1 / 3;
+  min-height: 0;
 }
 
 .v1-qps-card .qps-chart {
@@ -1553,6 +1542,22 @@ tbody tr:hover {
   flex: 1;
   height: auto;
   min-height: 130px;
+}
+
+/* Same column as QPS, immediately right of the map. */
+.dashboard-ip-card {
+  grid-column: 4;
+}
+
+.dashboard-ip-card .chart {
+  flex: 1;
+}
+
+.dashboard-ip-card .chart-echart,
+.dashboard-ip-card .chart-empty {
+  flex: 1;
+  height: auto;
+  min-height: 220px;
 }
 
 .v1-metric-card {
@@ -1630,13 +1635,17 @@ tbody tr:hover {
 
 .dashboard-map-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   align-items: stretch;
 }
 
 .dashboard-map-grid > * {
   min-width: 0;
+}
+
+.dashboard-map-grid > .geo-card {
+  grid-column: 1 / 4;
 }
 
 .qps-card {
@@ -1758,47 +1767,6 @@ tbody tr:hover {
 .geo-scope {
   color: var(--muted);
   font-size: 11px;
-}
-
-/* Numeric request-count filter (zoom-range). The map itself is not zoomed;
-   the two sliders narrow the aggregated regions drawn on it. */
-.geo-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 0 16px 10px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.geo-filter-label {
-  white-space: nowrap;
-}
-
-.geo-range {
-  display: grid;
-  flex: 1 1 180px;
-  gap: 2px;
-  max-width: 300px;
-  min-width: 140px;
-}
-
-.geo-range input[type='range'] {
-  width: 100%;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.geo-filter-value {
-  color: var(--text);
-  font-family: var(--mono);
-}
-
-.geo-filters .btn {
-  height: 24px;
 }
 
 .geo-body {
@@ -2917,17 +2885,11 @@ body.modal-open {
 }
 
 /* ---------- responsive ---------- */
-@media (max-width: 1440px) {
-  .v1-metrics {
-    grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
-  }
-}
-
 @media (max-width: 1320px) {
-  /* The map card and the IP/QPS column no longer fit side by side without
-     squeezing the 300px minimum track; stack them before they overflow. */
-  .dashboard-map-grid {
-    grid-template-columns: 1fr;
+  /* The four-column overview still fits at 1280, but the metric values need a
+     slightly smaller size to stay on one line. */
+  .v1-metric-value {
+    font-size: 23px;
   }
 }
 
@@ -2938,21 +2900,43 @@ body.modal-open {
 }
 
 @media (max-width: 1100px) {
-  .dashboard-map-grid {
-    grid-template-columns: 1fr;
+  /* Two columns: metrics; then traffic + QPS; then map + IP. QPS and IP keep
+     the same column so their widths stay aligned. */
+  .v1-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto auto;
   }
 
-  .v1-metrics {
-    grid-template-columns: 1fr;
+  .v1-metric-grid {
+    grid-column: 1 / 3;
+    grid-row: 1;
+  }
+
+  .v1-byte-stack {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .v1-qps-card {
+    grid-column: 2;
+    grid-row: 2;
+    min-height: 240px;
+  }
+
+  .dashboard-map-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-map-grid > .geo-card {
+    grid-column: 1;
+  }
+
+  .dashboard-ip-card {
+    grid-column: 2;
   }
 
   .log-filter-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .v1-metrics-side {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: none;
   }
 
   .geo-body {
@@ -3063,12 +3047,37 @@ body.modal-open {
     max-width: none;
   }
 
+  .v1-metrics {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+  }
+
   .v1-metric-grid {
+    grid-column: 1;
+    grid-row: 1;
     grid-template-columns: 1fr;
   }
 
-  .v1-metrics-side {
+  .v1-byte-stack {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .v1-qps-card {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .dashboard-map-grid {
     grid-template-columns: 1fr;
+  }
+
+  .dashboard-map-grid > .geo-card {
+    grid-column: 1;
+  }
+
+  .dashboard-ip-card {
+    grid-column: 1;
   }
 
   .log-filter-grid {

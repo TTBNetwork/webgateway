@@ -214,16 +214,16 @@ onMounted(() => {
           </article>
         </div>
 
-        <div class="v1-metrics-side">
-          <article class="v1-metric-card v1-byte-card">
-            <div v-for="metric in byteCards" :key="metric.label" class="v1-metric-cell">
+        <div class="v1-byte-stack">
+          <article v-for="metric in byteCards" :key="metric.label" class="v1-metric-card single">
+            <div class="v1-metric-cell">
               <span class="stat-label">{{ metric.label }}</span>
               <strong class="v1-metric-value">{{ metric.value }}</strong>
             </div>
           </article>
-
-          <QpsPanel class="v1-qps-card" :website-id="websiteId" :only-sites="onlySites" />
         </div>
+
+        <QpsPanel class="v1-qps-card" :website-id="websiteId" :only-sites="onlySites" />
       </section>
 
       <section class="dashboard-map-grid">
@@ -235,7 +235,7 @@ onMounted(() => {
           :unknown="geo?.unknown ?? 0"
         />
 
-        <section class="card traffic-card">
+        <section class="card traffic-card dashboard-ip-card">
           <div class="card-header">
             <h3>{{ t('dashboard.ipTrend') }}</h3>
           </div>

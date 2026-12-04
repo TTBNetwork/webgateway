@@ -1051,7 +1051,7 @@ async fn qps(
 
     let rows = sqlx::query(
         "WITH points AS (
-            SELECT date_bin('10 seconds', requested_at, TIMESTAMPTZ 'epoch') AS bucket,
+            SELECT date_bin('5 seconds', requested_at, TIMESTAMPTZ 'epoch') AS bucket,
                    count(*)::float8 AS requests
               FROM access_request_logs
              WHERE requested_at >= now() - interval '5 minutes'
@@ -1060,7 +1060,7 @@ async fn qps(
              GROUP BY 1
          )
          SELECT to_char(bucket, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS bucket,
-                round((requests / 10.0)::numeric, 3)::float8 AS qps
+                round((requests / 5.0)::numeric, 3)::float8 AS qps
            FROM points
           ORDER BY bucket",
     )

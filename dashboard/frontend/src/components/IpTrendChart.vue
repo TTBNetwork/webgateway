@@ -73,7 +73,7 @@ const option = computed<Record<string, unknown>>(() => {
         smooth: 0.28,
         showSymbol: false,
         data: props.points.map((point) => point.ips),
-        lineStyle: { color: theme.palette[1], width: 2.2 },
+        lineStyle: { color: theme.palette[0], width: 2.2 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -82,8 +82,8 @@ const option = computed<Record<string, unknown>>(() => {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: theme.palette[1] + '55' },
-              { offset: 1, color: theme.palette[1] + '00' },
+              { offset: 0, color: theme.palette[0] + '55' },
+              { offset: 1, color: theme.palette[0] + '00' },
             ],
           },
         },

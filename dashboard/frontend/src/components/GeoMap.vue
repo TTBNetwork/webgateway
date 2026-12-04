@@ -109,32 +109,39 @@ const rangeMin = computed(() => Math.min(range.value?.[0] ?? 0, scopeMax.value))
 const rangeMax = computed(() =>
   Math.max(rangeMin.value, Math.min(range.value?.[1] ?? scopeMax.value, scopeMax.value)),
 )
-const rangeActive = computed(
-  () => range.value !== null && (rangeMin.value > 0 || rangeMax.value < scopeMax.value),
+// The range UI is ECharts' continuous visualMap. Its handles are the source of
+// truth; we keep a separate `range` only to keep the ranking/footer in sync.
+const visualMapRange = ref<[number, number]>([0, 1])
+
+watch(
+  scopeMax,
+  (max) => {
+    range.value = null
+    visualMapRange.value = [0, max]
+  },
+  { immediate: true },
 )
 
 function inRange(count: number): boolean {
   return count >= rangeMin.value && count <= rangeMax.value
 }
 
-function setRangeMin(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!Number.isFinite(value)) return
-  range.value = [Math.min(Math.max(0, Math.round(value)), rangeMax.value), rangeMax.value]
-}
-
-function setRangeMax(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!Number.isFinite(value)) return
-  range.value = [rangeMin.value, Math.max(rangeMin.value, Math.round(value))]
-}
-
-function resetRange(): void {
-  range.value = null
+function onVisualRange(selected: [number, number]): void {
+  const min = Math.max(0, Math.round(selected[0]))
+  const max = Math.min(scopeMax.value, Math.round(selected[1]))
+  range.value = min <= 0 && max >= scopeMax.value ? null : [min, max]
 }
 
 watch(scope, () => {
   range.value = null
+  visualMapRange.value = [0, scopeMax.value]
+})
+
+// The chart is re-created on theme/locale changes; reset the handles and the
+// list filter together so they never disagree.
+watch([() => prefs.theme, () => prefs.locale], () => {
+  range.value = null
+  visualMapRange.value = [0, scopeMax.value]
 })
 
 const normalized = computed(() => rawCountries.value.filter((item) => inRange(item.count)))
@@ -172,47 +179,13 @@ const ranking = computed(() => {
   }))
 })
 
+// The visualMap filters/colours the map itself, so the map series keeps the
+// full aggregate; ranking/footer use the selected `range` for consistency.
 const mapData = computed(() =>
   isChina.value
-    ? provinceItems.value.map((item) => ({ name: item.name, value: item.count }))
-    : normalized.value.map((item) => ({ name: worldMapName(item.feature), value: item.count })),
+    ? rawProvinces.value.map((item) => ({ name: item.name, value: item.count }))
+    : rawCountries.value.map((item) => ({ name: worldMapName(item.feature), value: item.count })),
 )
-
-const sourceMarkers = computed(() =>
-  isChina.value
-    ? []
-    : normalized.value.flatMap((item) =>
-        usableCoord(item.feature.coord)
-          ? [
-              {
-                name: countryName(item.feature),
-                value: [item.feature.coord[0], item.feature.coord[1], item.count],
-              },
-            ]
-          : [],
-      ),
-)
-
-const nodeMarkers = computed(() => {
-  if (isChina.value) return []
-  const seen = new Map<string, number>()
-  return props.nodes.flatMap((node) => {
-    const code = (node.country ?? '').toUpperCase()
-    const feature = world.countries.find(
-      (country) => country.iso === code && usableCoord(country.coord),
-    )
-    if (!feature?.coord) return []
-    const index = seen.get(code) ?? 0
-    seen.set(code, index + 1)
-    return [
-      {
-        name: node.name ?? node.city ?? code,
-        value: [feature.coord[0] + index * 0.6, feature.coord[1] - index * 0.4, 1],
-        online: node.online,
-      },
-    ]
-  })
-})
 
 const onlineNodes = computed(() => props.nodes.filter((node) => node.online).length)
 
@@ -227,33 +200,41 @@ const option = computed<Record<string, unknown>>(() => {
       backgroundColor: theme.panel,
       borderColor: theme.border,
       textStyle: { color: theme.text, fontSize: 11 },
-      formatter: (params: { name: string; value: number | number[]; seriesType?: string }) => {
-        if (params.seriesType === 'effectScatter') {
-          const count = Array.isArray(params.value) ? params.value[2] : 0
-          return params.name + '<br/>' + formatNumber(count) + ' ' + t('dashboard.requests')
-        }
-        return (
-          params.name +
-          '<br/>' +
-          formatNumber(Number(params.value) || 0) +
-          ' ' +
-          t('dashboard.requests')
-        )
-      },
+      formatter: (params: { name: string; value: number }) =>
+        params.name +
+        '<br/>' +
+        formatNumber(Number(params.value) || 0) +
+        ' ' +
+        t('dashboard.requests'),
     },
     visualMap: {
-      show: false,
+      type: 'continuous',
+      show: true,
+      calculable: true,
       min: 0,
       max: scopeMax.value,
+      range: visualMapRange.value,
       seriesIndex: 0,
+      orient: 'vertical',
+      left: 12,
+      bottom: 14,
+      itemWidth: 12,
+      itemHeight: 96,
+      text: [prefs.locale === 'zh' ? '高' : 'High', prefs.locale === 'zh' ? '低' : 'Low'],
+      textStyle: { color: theme.muted, fontSize: 10 },
+      // One accent hue in both themes (cream in dark, teal in light) instead
+      // of unrelated blue/amber regions.
       inRange: {
-        color: [theme.mapLand, theme.palette[0], theme.palette[1], theme.palette[2]],
+        color: [theme.mapLand, theme.accent],
       },
+      hoverLink: false,
+      formatter: (value: number) => formatNumber(value),
     },
     geo: {
       map: mapName.value,
       roam: false,
-      zoom: 1.05,
+      // No ECharts zoom: the range control filters the aggregated data.
+      zoom: 1,
       left: 0,
       right: 0,
       top: 4,
@@ -275,34 +256,6 @@ const option = computed<Record<string, unknown>>(() => {
         selectedMode: false,
         emphasis: { disabled: true },
         itemStyle: { borderColor: theme.mapStroke, borderWidth: 0.65 },
-      },
-      {
-        type: 'effectScatter',
-        coordinateSystem: 'geo',
-        geoIndex: 0,
-        data: sourceMarkers.value,
-        symbolSize: (value: number[]) => 4 + Math.sqrt((value[2] ?? 1) / maxSource.value) * 10,
-        rippleEffect: { brushType: 'stroke', scale: 2.6, period: 3.4 },
-        itemStyle: {
-          color: theme.palette[1],
-          shadowBlur: 8,
-          shadowColor: theme.palette[1],
-        },
-        zlevel: 2,
-      },
-      {
-        type: 'effectScatter',
-        coordinateSystem: 'geo',
-        geoIndex: 0,
-        data: nodeMarkers.value,
-        symbolSize: 7,
-        rippleEffect: { brushType: 'stroke', scale: 2.2, period: 3 },
-        itemStyle: {
-          color: theme.palette[2],
-          shadowBlur: 8,
-          shadowColor: theme.palette[2],
-        },
-        zlevel: 2,
       },
     ],
   }
@@ -331,52 +284,20 @@ const option = computed<Record<string, unknown>>(() => {
       </div>
     </div>
 
-    <div class="geo-filters">
-      <span class="geo-filter-label">{{ t('dashboard.geoRange') }}</span>
-      <div class="geo-range">
-        <input
-          type="range"
-          min="0"
-          :max="scopeMax"
-          step="1"
-          :value="rangeMin"
-          :aria-label="t('dashboard.geoRange') + ' min'"
-          @input="setRangeMin"
-        />
-        <input
-          type="range"
-          min="0"
-          :max="scopeMax"
-          step="1"
-          :value="rangeMax"
-          :aria-label="t('dashboard.geoRange') + ' max'"
-          @input="setRangeMax"
-        />
-      </div>
-      <span class="geo-filter-value">
-        {{
-          rangeActive
-            ? t('dashboard.geoRangeBound', {
-                min: formatNumber(rangeMin),
-                max: formatNumber(rangeMax),
-              })
-            : t('dashboard.geoRangeAll')
-        }}
-      </span>
-      <button v-if="rangeActive" class="btn text small" type="button" @click="resetRange">
-        {{ t('dashboard.geoRangeReset') }}
-      </button>
-    </div>
-
     <div class="geo-body">
       <div class="geo-canvas">
-        <EChart :option="option" :map-name="mapName" class="geo-echart" />
+        <EChart
+          :option="option"
+          :map-name="mapName"
+          class="geo-echart"
+          @visual-range="onVisualRange"
+        />
 
         <div v-if="!configured" class="geo-notice">
           <strong>{{ t('dashboard.geoUnconfigured') }}</strong>
           <span>{{ t('dashboard.geoUnconfiguredHint') }}</span>
         </div>
-        <div v-else-if="rangeActive && !totalSources" class="geo-notice">
+        <div v-else-if="range !== null && !totalSources" class="geo-notice">
           <strong>{{ t('dashboard.geoRangeEmpty') }}</strong>
           <span>{{ t('dashboard.geoRangeReset') }}</span>
         </div>

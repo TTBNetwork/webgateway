@@ -29,7 +29,9 @@ const option = computed<Record<string, unknown>>(() => {
     grid: { top: 10, bottom: 10, right: 0, left: 0, containLabel: false },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'shadow', shadowStyle: { color: theme.border } },
+      // A line pointer instead of a shadow band: the opaque shadow rect was
+      // drawn over the hovered bar and made it look black.
+      axisPointer: { type: 'line', lineStyle: { color: theme.border, type: 'dashed' } },
       backgroundColor: theme.panel,
       borderColor: theme.border,
       textStyle: { color: theme.text, fontSize: 11 },
@@ -68,6 +70,15 @@ const option = computed<Record<string, unknown>>(() => {
         itemStyle: {
           color: theme.palette[0],
           borderRadius: [2, 2, 0, 0],
+        },
+        // Keep the hovered bar in the theme accent; the stock emphasis style
+        // was darkening it to near-black in the dark theme.
+        emphasis: {
+          focus: 'none',
+          itemStyle: { color: theme.accent },
+        },
+        blur: {
+          itemStyle: { color: theme.accent },
         },
       },
     ],

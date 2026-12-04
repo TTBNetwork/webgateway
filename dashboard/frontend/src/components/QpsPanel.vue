@@ -15,9 +15,9 @@ const props = withDefaults(
   { websiteId: undefined, onlySites: false },
 )
 
-const INTERVAL_MS = 10_000
-const OFFSET_MS = 5_000
-const SLOT_COUNT = 30
+const INTERVAL_MS = 5_000
+const OFFSET_MS = 2_500
+const SLOT_COUNT = 60
 
 const points = ref<QpsPoint[]>([])
 const latest = ref(0)
@@ -57,9 +57,9 @@ async function refresh(): Promise<void> {
   }
 }
 
-// Poll on 10s wall-clock boundaries (:05, :15, :25, ...) and render the last
-// completed 10s buckets. Wider buckets keep the card readable and avoid a
-// 60-bar comb. The rest of the dashboard is deliberately not refreshed.
+// Poll on 5s wall-clock boundaries (:02.5, :07.5, ...) and render the last
+// completed 5s buckets (60 slots = the 5 minute window). The rest of the
+// dashboard is deliberately not refreshed.
 function nextBoundaryDelay(): number {
   const now = Date.now()
   const nextBoundary = Math.ceil((now - OFFSET_MS) / INTERVAL_MS) * INTERVAL_MS + OFFSET_MS
