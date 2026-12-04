@@ -77,8 +77,15 @@
 - 验证：workspace clippy/tests（dashboard 32、gateway 74、shared 22 + 3 集成）、前端 type-check/lint/build；
   测试环境 schema 9、审计页 1600×900 无横向滚动。
 
+## E-01 站点级自定义错误页 / 站点资源
+- 迁移 0010 website_assets：每站点 16 MiB 配额，资源 API（列表/下载/PUT/DELETE），写接口进审计。
+- 网关 sync 加载资源与 config.error_pages（400–599 → 路径），TCP/H3 响应后覆盖错误页，
+  保留状态码、content-type/etag，HEAD 只发头；未配置/资源缺失保持原响应。
+- 面板站点编辑弹窗新增错误页映射与资源上传/列表/删除/占用进度。
+- 测试环境 schema 10，临时站点自定义 404 + HEAD + 面板显示验证通过。
+
 ## 状态 / 下一步
 - 代码已提交本地分支 feat/panel-issues（未 push）；测试环境已部署同一构建并验证。
 - 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008/0009。
-- 仍待办：E-01（站点级自定义错误页，依赖 features P0 静态资源通道）、U-23/U-26 等
-  docs/issue-tracker.md 技术债；U-20 仅剩 machine_id/env 文件需重启。
+- 仍待办：完整 P0 静态托管（S-1～S-3）、U-23/U-26 等 docs/issue-tracker.md 技术债；
+  U-20 仅剩 machine_id/env 文件需重启。

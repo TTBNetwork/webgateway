@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v9）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v10）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 > 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
@@ -377,6 +377,21 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-36 站点级自定义错误页 / 站点资源通道（E-01，已实现 2026-12-04）
+- 迁移 0010 新增 `website_assets`（website_id + path 主键、BYTEA、content_type、etag、size），
+  单资源上限 16 MiB；API 以站点行锁 + 事务校验每站点 16 MiB 总量，写入后 bump
+  `websites.updated_at`，复用 websites_updater / 水位同步。
+- API：`GET /api/websites/{id}/assets`、`GET|PUT|DELETE .../assets/{*path}`；写接口要求
+  admin/user，PUT 使用原始 body，DELETE/PUT 自动进审计日志。
+- 网关：sync 加载每个站点资源与 `config.error_pages`（400–599 → 资源路径），
+  TCP/HTTP 与 HTTP/3 在响应后按状态码替换为站点资源，保留状态码并补 content-type/etag，
+  HEAD 只发头；未配置/资源缺失时保持原响应/内置页。
+- 面板：站点编辑弹窗新增「自定义错误页」映射和「站点资源」上传/列表/删除/占用进度（16 MiB）。
+- 验证：测试环境 schema 10；临时站点自定义 404（CUSTOM-404-OK）、HEAD content-length/空 body、
+  删除资源后回退、面板显示错误页映射与 80 B 资源；审计记录写入。
+- 位置：crates/shared/migrations/0010_website_assets.sql、dashboard/backend/src/assets.rs、
+  gateway/src/{state,sync,proxy,listeners,http3}.rs、dashboard/frontend/src/views/WebsitesView.vue。
+
 #### B-33 错误页缺少项目出处（已实现，2026-12-04）
 - 网关 HTML 错误页 footer 增加 `Powered by WebGateway` + GitHub 链接（`rel="noopener noreferrer"`）；
   节点信息与署名分列，节点为空时只显示署名。
@@ -440,8 +455,8 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 74、dashboard 32、shared 22 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
-- 数据库：schema v9（0008 面板跟进、0009 审计日志）；2026-12-04 测试环境使用生产数据副本验证；
+- 测试：网关 74、dashboard 35、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 数据库：schema v10（0008 面板跟进、0009 审计日志、0010 站点资源）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
 - 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；

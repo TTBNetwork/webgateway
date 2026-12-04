@@ -1041,3 +1041,16 @@
   `rustls-pemfile` 迁移到 `rustls-pki-types`；`cargo audit` 退出 0 且无警告，`pnpm audit` 无已知漏洞。
 - 验证：workspace clippy/tests（dashboard 32、gateway 74、shared 22 + 3 集成）、前端
   type-check/lint/build 通过；测试环境 schema 9、审计页无横向滚动。
+
+### 站点级自定义错误页与站点资源（E-01，2026-12-04）
+- 迁移 0010 新增 `website_assets`：站点资源（BYTEA + content_type + etag + size），
+  主键 `(website_id, path)`，单资源 16 MiB；API 事务内按站点锁校验 16 MiB 总量。
+- API：资源列表、下载、PUT 原始 body 上传、DELETE；写接口要求 admin/user，自动进审计日志；
+  写入后 bump `websites.updated_at`，网关复用现有 NOTIFY/水位同步。
+- 网关：配置同步加载站点资源与 `config.error_pages`（400–599 → 资源路径）；
+  TCP/HTTP 与 HTTP/3 响应后按状态码替换为站点资源（保留状态码，补 content-type/etag，
+  清理 content-encoding/range，HEAD 只发头）；未配置或资源缺失时保持原响应。
+- 面板：站点编辑弹窗新增「自定义错误页」映射与「站点资源」上传/列表/删除/占用进度。
+- 验证：测试环境 schema 10；临时站点自定义 404 返回 CUSTOM-404-OK，HEAD content-length=80、
+  body 为空；删除资源后回退；面板显示 404→/.wg/404.html 与 80 B 资源。
+- 测试：dashboard 35、gateway 74、shared 23 + 3 集成；前端 type-check/lint/build 通过。

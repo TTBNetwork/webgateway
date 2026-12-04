@@ -159,6 +159,7 @@ loop:
 | `users_info`（视图） | 用户信息 + 绑定统计 | - | - |
 | `web_log` | 历史系统/认证操作日志占位（当前写审计用 audit_logs） | 否 | - |
 | `audit_logs` | 控制面写操作/登录审计（U-05） | 否 | - |
+| `website_assets` | 站点静态资源 / 自定义错误页内容（E-01） | 是 | 通过 websites 行更新触发 |
 | `dns_providers` | DNS 服务商凭据与域名 | 是 | `dns_providers_updater` |
 | `certificates` | 证书（手动上传 / ACME 申请） | 是 | `certificates_updater` |
 | `websites` | 站点路由与后端配置 | 是 | `websites_updater` |
@@ -266,6 +267,23 @@ FROM users;
   `(lower(username), created_at DESC)`。
 - 写入：受保护路由的 POST/PUT/PATCH/DELETE 响应后异步记录；登录成功/失败/限流单独记录。
 - 面板：`GET /api/audit-logs`（仅管理员）+ 「系统设置 → 审计日志」页。
+
+#### website_assets
+
+| 列 | 类型 | 约束/默认 | 说明 |
+|---|---|---|---|
+| `website_id` | `TEXT` | NOT NULL，`REFERENCES websites(id) ON DELETE CASCADE` | 所属站点 |
+| `path` | `TEXT` | NOT NULL，以 `/` 开头 | 规范化资源路径，如 `/.wg/404.html` |
+| `content` | `BYTEA` | NOT NULL | 文件内容 |
+| `content_type` | `TEXT` | NOT NULL | 上传时指定或按扩展名推断 |
+| `etag` | `TEXT` | NOT NULL | SHA-256 十六进制 |
+| `size` | `BIGINT` | 0–16 MiB | 单资源大小；站点总量由 API 事务限制 16 MiB |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
+
+- 主键：`(website_id, path)`；索引：`website_assets_website_idx`。
+- 写入：仅 dashboard API；写入后更新 `websites.updated_at`，网关通过现有 NOTIFY/水位重载。
+- 网关：配置同步时按站点加载到内存；`websites.config.error_pages` 把状态码映射到资源路径。
+- 面板：站点编辑弹窗中的「自定义错误页」和「站点资源」。
 
 #### dns_providers
 
