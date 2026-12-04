@@ -106,15 +106,14 @@ async fn run() -> anyhow::Result<()> {
         },
     )?);
 
-    let cache_persist_task = state.cache_persist_path.as_ref().map(|path| {
+    let cache_persist_task = {
         let state = state.clone();
-        let path = path.clone();
-        let interval_secs = state.cache_persist_interval_secs;
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
-            interval.tick().await;
             loop {
-                interval.tick().await;
+                tokio::time::sleep(Duration::from_secs(state.cache_persist_interval_secs())).await;
+                let Some(path) = state.cache_persist_path() else {
+                    continue;
+                };
                 match state.cache.save_to_path(&path) {
                     Ok(entries) => event!(
                         Level::DEBUG,
@@ -131,7 +130,7 @@ async fn run() -> anyhow::Result<()> {
                 }
             }
         })
-    });
+    };
 
     let mut bind: IpAddr = config
         .server
@@ -307,9 +306,7 @@ async fn run() -> anyhow::Result<()> {
     }
     log_writer.shutdown().await;
     heartbeat.abort();
-    if let Some(task) = cache_persist_task {
-        task.abort();
-    }
+    cache_persist_task.abort();
     match state.save_cache() {
         Ok(entries) => event!(
             Level::INFO,
@@ -546,14 +543,12 @@ async fn reload_config(
         }
     }
 
-    let persistence_changed = next.server.cache_persist_path != config.server.cache_persist_path
-        || next.server.cache_persist_interval_secs != config.server.cache_persist_interval_secs;
-    if persistence_changed {
-        event!(
-            Level::WARN,
-            "cache_persist_path/cache_persist_interval_secs changed; restart the gateway to apply them"
-        );
-    }
+    state.set_cache_persistence(
+        next.server.cache_persist_path.as_ref().map(PathBuf::from),
+        next.server.cache_persist_interval_secs,
+    );
+    config.server.cache_persist_path = next.server.cache_persist_path.clone();
+    config.server.cache_persist_interval_secs = next.server.cache_persist_interval_secs;
 
     event!(
         Level::INFO,

@@ -216,8 +216,8 @@ pub struct AppState {
     upstream_clients: RwLock<HashMap<UpstreamTlsProfile, Arc<UpstreamClients>>>,
     pub cache: Cache,
     /// Optional path for a persistent cache snapshot.
-    pub cache_persist_path: Option<PathBuf>,
-    pub cache_persist_interval_secs: u64,
+    cache_persist_path: RwLock<Option<PathBuf>>,
+    cache_persist_interval_secs: AtomicU64,
     /// In-flight cache fills, keyed by cache key, for request coalescing.
     cache_flights: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub logs: mpsc::Sender<AccessEvent>,
@@ -283,8 +283,8 @@ impl AppState {
             default_upstream_clients: RwLock::new(default_upstream_clients),
             upstream_clients: RwLock::new(clients),
             cache,
-            cache_persist_path,
-            cache_persist_interval_secs,
+            cache_persist_path: RwLock::new(cache_persist_path),
+            cache_persist_interval_secs: AtomicU64::new(cache_persist_interval_secs),
             cache_flights: Mutex::new(HashMap::new()),
             rate_limiter: RateLimiter::new(rate_limit),
             backend_health: Arc::new(BackendHealth::default()),
@@ -305,6 +305,28 @@ impl AppState {
 
     pub fn set_error_page_attribution(&self, value: bool) {
         self.error_page_attribution.store(value, Ordering::Relaxed);
+    }
+
+    pub fn cache_persist_path(&self) -> Option<PathBuf> {
+        self.cache_persist_path
+            .read()
+            .expect("cache persistence lock poisoned")
+            .clone()
+    }
+
+    pub fn cache_persist_interval_secs(&self) -> u64 {
+        self.cache_persist_interval_secs
+            .load(Ordering::Relaxed)
+            .max(5)
+    }
+
+    pub fn set_cache_persistence(&self, path: Option<PathBuf>, interval_secs: u64) {
+        *self
+            .cache_persist_path
+            .write()
+            .expect("cache persistence lock poisoned") = path;
+        self.cache_persist_interval_secs
+            .store(interval_secs.max(5), Ordering::Relaxed);
     }
 
     pub fn max_request_body_bytes(&self) -> u64 {
@@ -420,16 +442,16 @@ impl AppState {
     /// Load the cache snapshot after the initial configuration sync, which
     /// clears the in-memory cache.
     pub fn load_cache(&self) -> anyhow::Result<usize> {
-        match self.cache_persist_path.as_deref() {
-            Some(path) => self.cache.load_from_path(path),
+        match self.cache_persist_path() {
+            Some(path) => self.cache.load_from_path(&path),
             None => Ok(0),
         }
     }
 
     /// Persist the cache when a snapshot path is configured.
     pub fn save_cache(&self) -> anyhow::Result<usize> {
-        match self.cache_persist_path.as_deref() {
-            Some(path) => self.cache.save_to_path(path),
+        match self.cache_persist_path() {
+            Some(path) => self.cache.save_to_path(&path),
             None => Ok(0),
         }
     }
