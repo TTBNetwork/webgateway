@@ -1012,3 +1012,11 @@
   修复悬停柱子被阴影矩形压成黑色的问题。
 - 测试环境 192.168.2.8 已重新部署并验证：QPS API 60 点 / 5s 间隔；visualMap 拖拽后来源国家 35→2、
   请求 5,736→4,632；1600/1280 下 QPS 与 IP 同宽（321/241px），无横向滚动。
+
+### 错误页项目出处（E-02，2026-12-04）
+- 网关 HTML 错误页 footer 增加 `Powered by WebGateway` + GitHub 链接（`rel="noopener noreferrer"`）；
+  节点信息与署名分列显示，节点为空时仅显示署名。
+- 新增 `[server].error_page_attribution` / `GATEWAY_ERROR_PAGE_ATTRIBUTION`（默认 true），
+  自托管部署可关闭外链；`config.example.toml`、`docker.env.example`、`docs/gateway.md` 已同步。
+- 测试：gateway 70 个单测通过；测试环境 192.168.2.8 重启 gateway 后，`Accept: text/html` 的未知 Host
+  返回带署名的 HTML，`Accept: */*` 仍返回纯文本 `Not Found`。

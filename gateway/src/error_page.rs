@@ -97,7 +97,13 @@ fn escape_html(value: &str) -> String {
 
 /// Render a self-contained page. It has no external assets and can be served
 /// from the read-only gateway binary with a strict CSP.
-pub fn render(status: StatusCode, message: &str, node: &str, presentation: Presentation) -> String {
+pub fn render(
+    status: StatusCode,
+    message: &str,
+    node: &str,
+    presentation: Presentation,
+    attribution: bool,
+) -> String {
     let (title, description) = copy(status.as_u16(), presentation.chinese);
     let code = status.as_u16();
     let reason = escape_html(status.canonical_reason().unwrap_or(message));
@@ -109,10 +115,20 @@ pub fn render(status: StatusCode, message: &str, node: &str, presentation: Prese
     let language = if chinese { "zh-CN" } else { "en" };
     let home = if chinese { "返回首页" } else { "Go home" };
     let node_label = if chinese { "节点" } else { "Node" };
-    let footer = if node.is_empty() {
-        String::new()
+    let powered_by = if attribution {
+        r#"<span class="powered">Powered by <a href="https://github.com/TTBNetwork/webgateway" rel="noopener noreferrer">WebGateway</a></span>"#
     } else {
-        format!(r#"<footer><span>{node_label}</span><code>{node}</code></footer>"#)
+        ""
+    };
+    let footer = match (node.is_empty(), attribution) {
+        (true, true) => format!(r#"<footer class="attribution-only">{powered_by}</footer>"#),
+        (true, false) => String::new(),
+        (false, true) => {
+            format!(r#"<footer><span>{node_label}</span><code>{node}</code>{powered_by}</footer>"#)
+        }
+        (false, false) => {
+            format!(r#"<footer><span>{node_label}</span><code>{node}</code></footer>"#)
+        }
     };
 
     format!(
@@ -246,6 +262,19 @@ footer code {{
   color: var(--text);
   font: inherit;
 }}
+footer .powered {{
+  margin-left: auto;
+}}
+footer .powered a {{
+  color: var(--accent);
+  text-decoration: none;
+}}
+footer .powered a:hover {{
+  text-decoration: underline;
+}}
+footer.attribution-only {{
+  justify-content: flex-end;
+}}
 @media (max-width: 30rem) {{
   footer {{ flex-direction: column; gap: .25rem; }}
 }}
@@ -314,11 +343,51 @@ mod tests {
                 html: true,
                 chinese: false,
             },
+            true,
         );
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("node&amp;1"));
         assert!(html.contains("502"));
+    }
+
+    #[test]
+    fn attribution_can_be_disabled() {
+        let page = |attribution| {
+            render(
+                StatusCode::NOT_FOUND,
+                "Not Found",
+                "node-1",
+                Presentation {
+                    html: true,
+                    chinese: false,
+                },
+                attribution,
+            )
+        };
+        let with = page(true);
+        assert!(with.contains("Powered by"));
+        assert!(with.contains("github.com/TTBNetwork/webgateway"));
+        assert!(with.contains("node-1"));
+        assert!(!page(false).contains("Powered by"));
+        assert!(page(false).contains("node-1"));
+    }
+
+    #[test]
+    fn attribution_is_shown_without_a_node() {
+        let html = render(
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            "",
+            Presentation {
+                html: true,
+                chinese: false,
+            },
+            true,
+        );
+        assert!(html.contains("attribution-only"));
+        assert!(html.contains("Powered by"));
+        assert!(!html.contains(">Node<"));
     }
 
     #[test]
@@ -331,6 +400,7 @@ mod tests {
                 html: true,
                 chinese: true,
             },
+            true,
         );
         assert!(html.contains("页面不存在"));
         assert!(html.contains("lang=\"zh-CN\""));

@@ -57,6 +57,13 @@
 - 测试：`/api/qps` 60 点、间隔 5s；visualMap 拖拽后国家 35→2、请求 5,736→4,632；
   1600/1280 无横向滚动；QPS hover SVG 仅 60 个 `#f4d1b4` 柱，无深色遮罩 rect。
 
+## E-02 错误页项目出处
+- `gateway/src/error_page.rs` footer 增加 Powered by WebGateway + GitHub 链接，节点为空时只显示署名。
+- 配置 `[server].error_page_attribution` / `GATEWAY_ERROR_PAGE_ATTRIBUTION`（默认 true），
+  config.example.toml、docker.env.example、docs/gateway.md 已同步。
+- 测试：gateway 70 单测；测试环境重启 gateway 后 HTML 未知 Host 返回署名页，`Accept: */*` 仍为纯文本。
+- E-01（站点级自定义错误页）仍待办，依赖 features P0 `website_assets`。
+
 ## 状态 / 下一步
 - 代码已提交本地分支 `feat/panel-issues`（未 push）；测试环境已部署同一构建并验证。
 - 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008。

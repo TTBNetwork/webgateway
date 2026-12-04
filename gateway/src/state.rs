@@ -205,6 +205,7 @@ pub struct StateLimits {
     pub connect_ports: Vec<u16>,
     pub h3_port: Option<u16>,
     pub rate_limit: RateLimitConfig,
+    pub error_page_attribution: bool,
 }
 
 pub struct AppState {
@@ -233,6 +234,8 @@ pub struct AppState {
     pub rate_limiter: RateLimiter,
     /// Upstream health state shared with the probe task.
     pub backend_health: Arc<BackendHealth>,
+    /// Whether HTML error pages link back to the WebGateway project.
+    pub error_page_attribution: bool,
 }
 
 impl AppState {
@@ -255,6 +258,7 @@ impl AppState {
             connect_ports,
             h3_port,
             rate_limit,
+            error_page_attribution,
         } = limits;
         let tls_acceptor = crate::tls::acceptor(certs.clone())?;
         let default_upstream_tls = UpstreamTlsProfile {
@@ -291,6 +295,7 @@ impl AppState {
             max_header_bytes,
             connect_ports: connect_ports.into(),
             alt_svc: h3_port.map(alt_svc_value),
+            error_page_attribution,
         })
     }
 

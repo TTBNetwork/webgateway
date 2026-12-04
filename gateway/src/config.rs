@@ -68,6 +68,8 @@ pub struct ServerConfig {
     pub metrics_bind: String,
     /// Per-client-IP token bucket; disabled unless configured.
     pub rate_limit: RateLimitConfig,
+    /// Show the "Powered by WebGateway" GitHub link on HTML error pages.
+    pub error_page_attribution: bool,
 }
 
 impl Default for ServerConfig {
@@ -88,6 +90,7 @@ impl Default for ServerConfig {
             metrics_port: None,
             metrics_bind: "127.0.0.1".to_string(),
             rate_limit: RateLimitConfig::default(),
+            error_page_attribution: true,
         }
     }
 }
@@ -120,6 +123,12 @@ impl Config {
         }
         if let Ok(bind) = std::env::var("GATEWAY_METRICS_BIND") {
             config.server.metrics_bind = bind;
+        }
+        if let Ok(raw) = std::env::var("GATEWAY_ERROR_PAGE_ATTRIBUTION") {
+            config.server.error_page_attribution = !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            );
         }
         if let Ok(raw) = std::env::var("GATEWAY_METRICS_PORT") {
             let port: u16 = raw

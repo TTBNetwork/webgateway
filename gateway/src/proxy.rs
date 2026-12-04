@@ -982,6 +982,7 @@ fn h3_text_response(
                 message,
                 &node,
                 presentation,
+                state.error_page_attribution,
             )),
         )
     } else {
@@ -1707,6 +1708,7 @@ pub(crate) fn text_response(
                 message,
                 &node,
                 presentation,
+                state.error_page_attribution,
             )),
         )
     } else {

@@ -377,6 +377,14 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-33 错误页缺少项目出处（已实现，2026-12-04）
+- 网关 HTML 错误页 footer 增加 `Powered by WebGateway` + GitHub 链接（`rel="noopener noreferrer"`）；
+  节点信息与署名分列，节点为空时只显示署名。
+- 开关 `[server].error_page_attribution` / `GATEWAY_ERROR_PAGE_ATTRIBUTION`（默认 true），
+  自托管可关闭外链；config 示例、docker env、gateway.md 已同步。
+- 验证：gateway 70 个单测；测试环境 192.168.2.8 重启 gateway 后，`Accept: text/html` 的未知 Host
+  返回带署名 HTML，`Accept: */*` 仍为纯文本 `Not Found`。
+
 #### B-18 面板硬编码版本信息
 - schema v5 / panel 0.1.0 / API 基址写死。
 - 建议：从 /health 或构建注入。

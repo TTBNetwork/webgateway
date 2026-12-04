@@ -100,6 +100,7 @@ async fn run() -> anyhow::Result<()> {
             connect_ports: config.server.connect_ports.clone(),
             h3_port: config.server.http3_ports.first().copied(),
             rate_limit: config.server.rate_limit.clone(),
+            error_page_attribution: config.server.error_page_attribution,
         },
     )?);
 

@@ -90,6 +90,7 @@ max_tracked_ips = 100000
 | `GATEWAY_CONNECT_PORTS` | 逗号分隔的 CONNECT 目标端口白名单 |
 | `GATEWAY_METRICS_PORT` | Prometheus 指标监听端口（默认关闭） |
 | `GATEWAY_METRICS_BIND` | 指标监听地址（默认 `127.0.0.1`） |
+| `GATEWAY_ERROR_PAGE_ATTRIBUTION` | HTML 错误页是否显示 Powered by WebGateway / GitHub 链接（默认 true） |
 | `GATEWAY_RATE_LIMIT_RPS` | 每客户端 IP 每秒请求数；>0 时自动启用限流 |
 | `GATEWAY_RATE_LIMIT_BURST` | 令牌桶容量（默认 `ceil(rps)`） |
 | `GATEWAY_RATE_LIMIT_MAX_TRACKED` | 跟踪的客户端 IP 上限（默认 100000） |

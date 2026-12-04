@@ -45,6 +45,9 @@ ports = [80, 443]
 # default so it is never exposed on the public listener ports.
 # metrics_port = 9102
 # metrics_bind = "127.0.0.1"
+# Show the "Powered by WebGateway" GitHub link on HTML error pages
+# (default true; set false for an unbranded self-hosted page).
+# error_page_attribution = true
 
 # Per-client-IP token bucket. Disabled by default; setting
 # GATEWAY_RATE_LIMIT_RPS enables it without a config file.
