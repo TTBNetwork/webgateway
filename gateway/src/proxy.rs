@@ -141,12 +141,12 @@ pub async fn handle(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
-        && length > state.max_request_body_bytes
+        && length > state.max_request_body_bytes()
     {
         event!(
             Level::WARN,
             length,
-            limit = state.max_request_body_bytes,
+            limit = state.max_request_body_bytes(),
             "request body exceeds the configured limit"
         );
         log_event(
@@ -296,7 +296,7 @@ pub async fn handle(
         .apply(&mut headers, &raw_host, scheme, client_ip);
 
     let method = request.method().clone();
-    let body_limit = usize::try_from(state.max_request_body_bytes).unwrap_or(usize::MAX);
+    let body_limit = usize::try_from(state.max_request_body_bytes()).unwrap_or(usize::MAX);
     // Count bytes as the upstream consumes them; the access-log row keeps the
     // larger of the declared Content-Length and the actual count.
     let request_bytes = Arc::new(AtomicU64::new(0));
@@ -430,7 +430,10 @@ pub async fn handle(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let response_limit = site.cache.max_entry_size.min(state.max_response_body_bytes);
+    let response_limit = site
+        .cache
+        .max_entry_size
+        .min(state.max_response_body_bytes());
     let cacheable = request_cacheable
         && status == StatusCode::OK
         && response_cacheable(&response_headers, &site.cache)
@@ -601,12 +604,12 @@ pub async fn handle_h3(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
-        && length > state.max_request_body_bytes
+        && length > state.max_request_body_bytes()
     {
         event!(
             Level::WARN,
             length,
-            limit = state.max_request_body_bytes,
+            limit = state.max_request_body_bytes(),
             "request body exceeds the configured limit"
         );
         return h3_error(
@@ -843,7 +846,10 @@ pub async fn handle_h3(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let response_limit = site.cache.max_entry_size.min(state.max_response_body_bytes);
+    let response_limit = site
+        .cache
+        .max_entry_size
+        .min(state.max_response_body_bytes());
     let cacheable = request_cacheable
         && status == StatusCode::OK
         && response_cacheable(&response_headers, &site.cache)
@@ -1179,7 +1185,10 @@ async fn refresh_cache_entry(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let response_limit = site.cache.max_entry_size.min(state.max_response_body_bytes);
+    let response_limit = site
+        .cache
+        .max_entry_size
+        .min(state.max_response_body_bytes());
     if status != StatusCode::OK
         || !response_cacheable(&response_headers, &site.cache)
         || !declared_length.is_some_and(|length| length <= response_limit)

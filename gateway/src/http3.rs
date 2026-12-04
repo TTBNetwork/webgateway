@@ -15,11 +15,11 @@ use bytes::{Buf, Bytes};
 use http::StatusCode;
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
-use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio::task::JoinHandle;
 use tracing::{Level, event};
 
 use crate::{
-    listeners::Inflight,
+    listeners::{ConnectionLimiter, Inflight},
     proxy::{self, H3Request},
     state::{AppState, BoxError},
     tls,
@@ -60,12 +60,11 @@ pub fn spawn(
     ports: &[u16],
     state: Arc<AppState>,
     inflight: Inflight,
-    max_connections: usize,
+    connection_limit: Arc<ConnectionLimiter>,
     max_concurrent_streams: u32,
 ) -> anyhow::Result<Http3> {
     let mut tasks = Vec::new();
     let mut endpoints = Vec::new();
-    let connection_limit = Arc::new(Semaphore::new(max_connections.max(1)));
 
     for &port in ports {
         let mut config = tls::quic_server_config(state.certs.clone())?;
@@ -79,7 +78,6 @@ pub fn spawn(
         event!(
             Level::INFO,
             port,
-            max_connections,
             max_concurrent_streams,
             "HTTP/3 listener started"
         );
@@ -101,12 +99,12 @@ async fn accept_loop(
     endpoint: quinn::Endpoint,
     state: Arc<AppState>,
     inflight: Inflight,
-    connection_limit: Arc<Semaphore>,
+    connection_limit: Arc<ConnectionLimiter>,
 ) {
     while let Some(incoming) = endpoint.accept().await {
-        let permit = match connection_limit.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
+        let permit = match connection_limit.try_acquire() {
+            Some(permit) => permit,
+            None => {
                 event!(
                     Level::WARN,
                     "HTTP/3 connection limit reached; dropping new connection"
@@ -335,11 +333,11 @@ async fn handle_request(
         .iter()
         .map(|(name, value)| name.as_str().len() + value.as_bytes().len() + 32)
         .sum();
-    if header_bytes > state.max_header_bytes {
+    if header_bytes > state.max_header_bytes() {
         event!(
             Level::WARN,
             header_bytes,
-            limit = state.max_header_bytes,
+            limit = state.max_header_bytes(),
             "rejecting oversized HTTP/3 request headers"
         );
         const MESSAGE: &str = "Request Header Fields Too Large";
@@ -365,7 +363,7 @@ async fn handle_request(
     // Split the stream before reading the body: the receive half feeds the
     // upstream request body while the send half writes the response.
     let (mut send_stream, recv_stream) = stream.split();
-    let body = H3RequestBody::new(recv_stream, state.max_request_body_bytes).boxed();
+    let body = H3RequestBody::new(recv_stream, state.max_request_body_bytes()).boxed();
     let h3_request = H3Request {
         method: parts.method,
         uri: parts.uri,

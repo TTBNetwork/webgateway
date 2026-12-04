@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -211,8 +211,8 @@ pub struct AppState {
     pub routing: RwLock<Arc<Routing>>,
     pub certs: Arc<RwLock<Arc<CertStore>>>,
     pub tls_acceptor: TlsAcceptor,
-    pub default_upstream_tls: UpstreamTlsProfile,
-    default_upstream_clients: Arc<UpstreamClients>,
+    default_upstream_tls: RwLock<UpstreamTlsProfile>,
+    default_upstream_clients: RwLock<Arc<UpstreamClients>>,
     upstream_clients: RwLock<HashMap<UpstreamTlsProfile, Arc<UpstreamClients>>>,
     pub cache: Cache,
     /// Optional path for a persistent cache snapshot.
@@ -222,13 +222,13 @@ pub struct AppState {
     cache_flights: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub logs: mpsc::Sender<AccessEvent>,
     pub node: NodeInfo,
-    pub max_request_body_bytes: u64,
-    pub max_response_body_bytes: u64,
-    pub max_header_bytes: usize,
+    max_request_body_bytes: AtomicU64,
+    max_response_body_bytes: AtomicU64,
+    max_header_bytes: AtomicUsize,
     /// Ports allowed as HTTP CONNECT tunnel targets.
-    pub connect_ports: Arc<[u16]>,
+    connect_ports: RwLock<Arc<[u16]>>,
     /// Alt-Svc header advertised on TLS responses when HTTP/3 is enabled.
-    pub alt_svc: Option<HeaderValue>,
+    alt_svc: RwLock<Option<HeaderValue>>,
     /// Per-client-IP rate limiter (disabled by default).
     pub rate_limiter: RateLimiter,
     /// Upstream health state shared with the probe task.
@@ -279,8 +279,8 @@ impl AppState {
             routing: RwLock::new(Arc::new(Routing::default())),
             certs,
             tls_acceptor,
-            default_upstream_tls,
-            default_upstream_clients,
+            default_upstream_tls: RwLock::new(default_upstream_tls),
+            default_upstream_clients: RwLock::new(default_upstream_clients),
             upstream_clients: RwLock::new(clients),
             cache,
             cache_persist_path,
@@ -290,11 +290,11 @@ impl AppState {
             backend_health: Arc::new(BackendHealth::default()),
             logs,
             node,
-            max_request_body_bytes,
-            max_response_body_bytes,
-            max_header_bytes,
-            connect_ports: connect_ports.into(),
-            alt_svc: h3_port.map(alt_svc_value),
+            max_request_body_bytes: AtomicU64::new(max_request_body_bytes),
+            max_response_body_bytes: AtomicU64::new(max_response_body_bytes),
+            max_header_bytes: AtomicUsize::new(max_header_bytes),
+            connect_ports: RwLock::new(connect_ports.into()),
+            alt_svc: RwLock::new(h3_port.map(alt_svc_value)),
             error_page_attribution: AtomicBool::new(error_page_attribution),
         })
     }
@@ -305,6 +305,84 @@ impl AppState {
 
     pub fn set_error_page_attribution(&self, value: bool) {
         self.error_page_attribution.store(value, Ordering::Relaxed);
+    }
+
+    pub fn max_request_body_bytes(&self) -> u64 {
+        self.max_request_body_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn max_response_body_bytes(&self) -> u64 {
+        self.max_response_body_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn max_header_bytes(&self) -> usize {
+        self.max_header_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn connect_port_allowed(&self, port: u16) -> bool {
+        self.connect_ports
+            .read()
+            .expect("connect ports lock poisoned")
+            .contains(&port)
+    }
+
+    pub fn alt_svc(&self) -> Option<HeaderValue> {
+        self.alt_svc.read().expect("alt-svc lock poisoned").clone()
+    }
+
+    pub fn set_alt_svc(&self, h3_port: Option<u16>) {
+        *self.alt_svc.write().expect("alt-svc lock poisoned") = h3_port.map(alt_svc_value);
+    }
+
+    /// Apply the reloadable request/body/header limits and CONNECT allow-list.
+    pub fn set_runtime_limits(
+        &self,
+        max_header_bytes: usize,
+        max_request_body_bytes: u64,
+        max_response_body_bytes: u64,
+        connect_ports: Vec<u16>,
+    ) {
+        self.max_header_bytes
+            .store(max_header_bytes, Ordering::Relaxed);
+        self.max_request_body_bytes
+            .store(max_request_body_bytes, Ordering::Relaxed);
+        self.max_response_body_bytes
+            .store(max_response_body_bytes, Ordering::Relaxed);
+        *self
+            .connect_ports
+            .write()
+            .expect("connect ports lock poisoned") = connect_ports.into();
+    }
+
+    pub fn upstream_tls(&self) -> UpstreamTlsProfile {
+        self.default_upstream_tls
+            .read()
+            .expect("upstream TLS lock poisoned")
+            .clone()
+    }
+
+    /// Rebuild the default upstream TLS client and drop per-site clients so
+    /// the next request picks up the new CA/profile.
+    pub fn apply_upstream_tls(&self, profile: UpstreamTlsProfile) -> anyhow::Result<()> {
+        let clients = Arc::new(build_upstream_clients(&profile)?);
+        {
+            let mut default = self
+                .default_upstream_tls
+                .write()
+                .expect("upstream TLS lock poisoned");
+            *default = profile.clone();
+            *self
+                .default_upstream_clients
+                .write()
+                .expect("upstream client lock poisoned") = clients.clone();
+        }
+        let mut clients_by_profile = self
+            .upstream_clients
+            .write()
+            .expect("upstream client lock poisoned");
+        clients_by_profile.clear();
+        clients_by_profile.insert(profile, clients);
+        Ok(())
     }
 
     pub fn current_default_cert(&self) -> Arc<CertifiedKey> {
@@ -321,8 +399,16 @@ impl AppState {
 
         // CA files may have changed on disk; keep the default client and
         // rebuild per-site clients lazily on the next request.
-        let default_profile = self.default_upstream_tls.clone();
-        let default_clients = self.default_upstream_clients.clone();
+        let default_profile = self
+            .default_upstream_tls
+            .read()
+            .expect("upstream TLS lock poisoned")
+            .clone();
+        let default_clients = self
+            .default_upstream_clients
+            .read()
+            .expect("upstream client lock poisoned")
+            .clone();
         let mut clients = self
             .upstream_clients
             .write()
@@ -384,11 +470,19 @@ impl AppState {
         &self,
         profile: Option<&UpstreamTlsProfile>,
     ) -> Arc<UpstreamClients> {
-        let profile = profile
-            .cloned()
-            .unwrap_or_else(|| self.default_upstream_tls.clone());
-        if profile == self.default_upstream_tls {
-            return self.default_upstream_clients.clone();
+        let default_profile = self
+            .default_upstream_tls
+            .read()
+            .expect("upstream TLS lock poisoned")
+            .clone();
+        let default_clients = self
+            .default_upstream_clients
+            .read()
+            .expect("upstream client lock poisoned")
+            .clone();
+        let profile = profile.cloned().unwrap_or_else(|| default_profile.clone());
+        if profile == default_profile {
+            return default_clients;
         }
         if let Some(clients) = self
             .upstream_clients
@@ -416,7 +510,7 @@ impl AppState {
                     %error,
                     "failed to build per-site upstream TLS clients; using default"
                 );
-                self.default_upstream_clients.clone()
+                default_clients
             }
         }
     }

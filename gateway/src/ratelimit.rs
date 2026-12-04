@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{
-        Mutex,
+        Mutex, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -77,30 +77,38 @@ struct Bucket {
     last: Instant,
 }
 
+fn burst_for(config: &RateLimitConfig) -> f64 {
+    if config.burst == 0 {
+        config.requests_per_second.ceil().max(1.0)
+    } else {
+        f64::from(config.burst)
+    }
+}
+
 pub struct RateLimiter {
-    config: RateLimitConfig,
-    burst: f64,
+    config: RwLock<RateLimitConfig>,
     shards: Vec<Mutex<HashMap<IpAddr, Bucket>>>,
     tracked: AtomicUsize,
 }
 
 impl RateLimiter {
     pub fn new(config: RateLimitConfig) -> Self {
-        let burst = if config.burst == 0 {
-            config.requests_per_second.ceil().max(1.0)
-        } else {
-            f64::from(config.burst)
-        };
         Self {
-            config,
-            burst,
+            config: RwLock::new(config),
             shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             tracked: AtomicUsize::new(0),
         }
     }
 
+    /// Apply a new token-bucket configuration without dropping tracked clients.
+    pub fn update(&self, config: RateLimitConfig) {
+        *self.config.write().expect("rate limit lock poisoned") = config;
+    }
+
+    #[cfg(test)]
     pub fn enabled(&self) -> bool {
-        self.config.enabled && self.config.requests_per_second > 0.0
+        let config = self.config.read().expect("rate limit lock poisoned");
+        config.enabled && config.requests_per_second > 0.0
     }
 
     /// Allow or reject one request from `ip`. Returns `None` when disabled.
@@ -109,7 +117,16 @@ impl RateLimiter {
     }
 
     pub(crate) fn check_at(&self, ip: IpAddr, now: Instant) -> Option<Decision> {
-        if !self.enabled() {
+        let (enabled, requests_per_second, max_tracked_ips, burst) = {
+            let config = self.config.read().expect("rate limit lock poisoned");
+            (
+                config.enabled && config.requests_per_second > 0.0,
+                config.requests_per_second,
+                config.max_tracked_ips,
+                burst_for(&config),
+            )
+        };
+        if !enabled {
             return None;
         }
         let shard_index = self.shard_index(ip);
@@ -117,14 +134,14 @@ impl RateLimiter {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let at_capacity = self.tracked.load(Ordering::Relaxed) >= self.config.max_tracked_ips;
+        let at_capacity = self.tracked.load(Ordering::Relaxed) >= max_tracked_ips;
         if at_capacity && !buckets.contains_key(&ip) {
             drop(buckets);
             self.prune_stale(now);
             buckets = self.shards[shard_index]
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.tracked.load(Ordering::Relaxed) >= self.config.max_tracked_ips {
+            if self.tracked.load(Ordering::Relaxed) >= max_tracked_ips {
                 // A full table of active clients must not block unrelated
                 // traffic; fail open and let the next scrape/admin notice.
                 return Some(Decision {
@@ -136,14 +153,14 @@ impl RateLimiter {
 
         let is_new = !buckets.contains_key(&ip);
         let bucket = buckets.entry(ip).or_insert(Bucket {
-            tokens: self.burst,
+            tokens: burst,
             last: now,
         });
         if is_new {
             self.tracked.fetch_add(1, Ordering::Relaxed);
         }
         let elapsed = now.saturating_duration_since(bucket.last).as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed * self.config.requests_per_second).min(self.burst);
+        bucket.tokens = (bucket.tokens + elapsed * requests_per_second).min(burst);
         bucket.last = now;
 
         if bucket.tokens >= 1.0 {
@@ -153,8 +170,7 @@ impl RateLimiter {
                 retry_after_secs: 0,
             })
         } else {
-            let retry_after_secs =
-                ((1.0 - bucket.tokens) / self.config.requests_per_second).ceil() as u64;
+            let retry_after_secs = ((1.0 - bucket.tokens) / requests_per_second).ceil() as u64;
             Some(Decision {
                 allowed: false,
                 retry_after_secs: retry_after_secs.max(1),
@@ -231,6 +247,20 @@ mod tests {
         assert_eq!(denied.retry_after_secs, 1);
         let refilled = limiter.check_at(ip("192.0.2.1"), start + Duration::from_secs(1));
         assert!(refilled.unwrap().allowed);
+    }
+
+    #[test]
+    fn update_applies_new_configuration() {
+        let limiter = limiter(1.0, 1);
+        let start = Instant::now();
+        assert!(limiter.check_at(ip("192.0.2.1"), start).unwrap().allowed);
+        assert!(!limiter.check_at(ip("192.0.2.1"), start).unwrap().allowed);
+
+        limiter.update(RateLimitConfig {
+            enabled: false,
+            ..RateLimitConfig::default()
+        });
+        assert!(limiter.check_at(ip("192.0.2.1"), start).is_none());
     }
 
     #[test]

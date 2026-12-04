@@ -22,6 +22,7 @@ mod tls;
 mod upgrade;
 
 use std::{
+    collections::BTreeSet,
     net::IpAddr,
     path::PathBuf,
     sync::{Arc, RwLock},
@@ -35,10 +36,11 @@ use tracing::{Level, event};
 
 use crate::{
     config::Config,
+    http3::Http3,
     listeners::Listeners,
     node::NodeInfo,
     notify::ConfigEvent,
-    state::{AppState, CertStore, StateLimits},
+    state::{AppState, CertStore, StateLimits, UpstreamTlsProfile},
     tls::default_certified_key,
 };
 
@@ -131,13 +133,13 @@ async fn run() -> anyhow::Result<()> {
         })
     });
 
-    let bind: IpAddr = config
+    let mut bind: IpAddr = config
         .server
         .bind
         .parse()
         .with_context(|| format!("invalid [server].bind address: {}", config.server.bind))?;
     let health_task = health::spawn(state.clone(), database.clone());
-    let metrics_task = match config.server.metrics_port {
+    let mut metrics_task = match config.server.metrics_port {
         Some(port) => {
             let metrics_bind: IpAddr = config.server.metrics_bind.parse().with_context(|| {
                 format!(
@@ -149,11 +151,7 @@ async fn run() -> anyhow::Result<()> {
         }
         None => None,
     };
-    let mut listeners = Listeners::new(
-        bind,
-        config.server.max_connections,
-        config.server.max_header_bytes,
-    );
+    let mut listeners = Listeners::new(bind, config.server.max_connections);
 
     let initial_sync = sync::sync_once(&database, &state, &config.server.ports).await;
     metrics::record_sync_result(initial_sync.is_ok());
@@ -183,7 +181,7 @@ async fn run() -> anyhow::Result<()> {
             &config.server.http3_ports,
             state.clone(),
             listeners.inflight(),
-            config.server.max_connections,
+            listeners.connection_limiter(),
             config.server.http3_max_concurrent_streams,
         )?)
     };
@@ -218,36 +216,18 @@ async fn run() -> anyhow::Result<()> {
                 break;
             }
             _ = wait_hangup(&mut hangup) => {
-                match Config::load() {
-                    Ok(next) => {
-                        let next_ports: std::collections::BTreeSet<u16> =
-                            next.server.ports.iter().copied().collect();
-                        state.set_error_page_attribution(next.server.error_page_attribution);
-                        state.cache.set_max_size(next.server.cache_max_size_bytes);
-                        match listeners.reconcile(&next_ports, state.clone()) {
-                            Ok(()) => {
-                                config.server.ports = next.server.ports.clone();
-                                event!(
-                                    Level::INFO,
-                                    ports = ?config.server.ports,
-                                    error_page_attribution = next.server.error_page_attribution,
-                                    cache_max_size_bytes = next.server.cache_max_size_bytes,
-                                    "gateway configuration reloaded (SIGHUP); bind/node/limits/upstream TLS/HTTP3/metrics changes still require a restart"
-                                );
-                            }
-                            Err(error) => event!(
-                                Level::WARN,
-                                %error,
-                                "listener reconciliation failed during SIGHUP reload; keeping the existing listeners"
-                            ),
-                        }
-                    }
-                    Err(error) => event!(
-                        Level::WARN,
-                        %error,
-                        "failed to reload config.toml; keeping the current configuration"
-                    ),
-                }
+                reload_config(
+                    &state,
+                    &mut config,
+                    &mut bind,
+                    &mut listeners,
+                    &mut http3,
+                    &mut metrics_task,
+                    &mut ports,
+                    &node,
+                    &database,
+                )
+                .await;
             }
             Some(event) = event_rx.recv() => {
                 // Coalesce notifications that arrived while the last sync ran.
@@ -383,6 +363,213 @@ async fn wait_hangup(signal: &mut HangupSignal) {
         let _ = signal;
         std::future::pending::<()>().await;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reload_config(
+    state: &Arc<AppState>,
+    config: &mut Config,
+    bind: &mut IpAddr,
+    listeners: &mut Listeners,
+    http3: &mut Option<Http3>,
+    metrics_task: &mut Option<JoinHandle<()>>,
+    ports: &mut BTreeSet<u16>,
+    node: &NodeInfo,
+    database: &shared::database::Database,
+) {
+    let next = match Config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            event!(
+                Level::WARN,
+                %error,
+                "failed to reload config.toml; keeping the current configuration"
+            );
+            return;
+        }
+    };
+    let next_bind = match next.server.bind.parse::<IpAddr>() {
+        Ok(bind) => bind,
+        Err(error) => {
+            event!(
+                Level::WARN,
+                %error,
+                bind = %next.server.bind,
+                "invalid [server].bind in the reloaded configuration; keeping the current bind"
+            );
+            return;
+        }
+    };
+    // Keep ports contributed by websites while replacing the configured set.
+    let old_config_ports: BTreeSet<u16> = config.server.ports.iter().copied().collect();
+    let website_ports: BTreeSet<u16> = ports.difference(&old_config_ports).copied().collect();
+    let next_ports: BTreeSet<u16> = next
+        .server
+        .ports
+        .iter()
+        .copied()
+        .chain(website_ports)
+        .collect();
+
+    // Display identity is used by the SNI/header/error pages and the gateways
+    // row; machine_id stays fixed.
+    if node.update_identity(&next.node)
+        && let Err(error) = node.sync_identity(database).await
+    {
+        event!(Level::WARN, %error, "failed to persist the updated gateway identity");
+    }
+
+    state.set_error_page_attribution(next.server.error_page_attribution);
+    state.cache.set_max_size(next.server.cache_max_size_bytes);
+    state.set_runtime_limits(
+        next.server.max_header_bytes,
+        next.server.max_request_body_bytes,
+        next.server.max_response_body_bytes,
+        next.server.connect_ports.clone(),
+    );
+    state.rate_limiter.update(next.server.rate_limit.clone());
+    listeners.set_max_connections(next.server.max_connections);
+
+    let profile = UpstreamTlsProfile {
+        ca_file: next.upstream_tls.ca_file.as_deref().map(PathBuf::from),
+        insecure: next.upstream_tls.insecure,
+        native_roots: next.upstream_tls.native_roots,
+    };
+    if let Err(error) = state.apply_upstream_tls(profile) {
+        event!(
+            Level::WARN,
+            %error,
+            "failed to rebuild upstream TLS clients; keeping the previous default profile"
+        );
+    }
+
+    let bind_changed = next_bind != *bind;
+    let listener_result = if bind_changed {
+        listeners
+            .rebind(next_bind, &next_ports, state.clone())
+            .await
+    } else {
+        listeners.reconcile(&next_ports, state.clone())
+    };
+    let listeners_ok = match listener_result {
+        Ok(()) => {
+            *bind = next_bind;
+            *ports = next_ports;
+            config.server.bind = next.server.bind.clone();
+            config.server.ports = next.server.ports.clone();
+            true
+        }
+        Err(error) => {
+            event!(
+                Level::WARN,
+                %error,
+                "listener reload failed; keeping the existing TCP bind/ports"
+            );
+            false
+        }
+    };
+
+    let h3_changed = next.server.http3_ports != config.server.http3_ports
+        || next.server.http3_max_concurrent_streams != config.server.http3_max_concurrent_streams
+        || (bind_changed && listeners_ok);
+    if h3_changed {
+        if let Some(mut old) = http3.take() {
+            old.stop_accepting();
+            old.close();
+            old.abort();
+        }
+        if next.server.http3_ports.is_empty() {
+            state.set_alt_svc(None);
+            config.server.http3_ports.clear();
+        } else {
+            match http3::spawn(
+                *bind,
+                &next.server.http3_ports,
+                state.clone(),
+                listeners.inflight(),
+                listeners.connection_limiter(),
+                next.server.http3_max_concurrent_streams,
+            ) {
+                Ok(server) => {
+                    state.set_alt_svc(next.server.http3_ports.first().copied());
+                    *http3 = Some(server);
+                    config.server.http3_ports = next.server.http3_ports.clone();
+                    config.server.http3_max_concurrent_streams =
+                        next.server.http3_max_concurrent_streams;
+                }
+                Err(error) => {
+                    state.set_alt_svc(None);
+                    config.server.http3_ports.clear();
+                    event!(
+                        Level::WARN,
+                        %error,
+                        "failed to restart the HTTP/3 listener; HTTP/3 is disabled until the next successful reload"
+                    );
+                }
+            }
+        }
+    }
+
+    let metrics_changed = next.server.metrics_port != config.server.metrics_port
+        || next.server.metrics_bind != config.server.metrics_bind;
+    if metrics_changed {
+        if let Some(port) = next.server.metrics_port {
+            match next.server.metrics_bind.parse::<IpAddr>() {
+                Ok(metrics_bind) => {
+                    if let Some(task) = metrics_task.take() {
+                        task.abort();
+                    }
+                    match metrics::spawn(metrics_bind, port, state.clone()).await {
+                        Ok(task) => {
+                            *metrics_task = Some(task);
+                            config.server.metrics_port = Some(port);
+                            config.server.metrics_bind = next.server.metrics_bind.clone();
+                        }
+                        Err(error) => {
+                            event!(Level::WARN, %error, "failed to restart the metrics listener");
+                        }
+                    }
+                }
+                Err(error) => event!(
+                    Level::WARN,
+                    %error,
+                    bind = %next.server.metrics_bind,
+                    "invalid [server].metrics_bind; keeping the current metrics listener"
+                ),
+            }
+        } else {
+            if let Some(task) = metrics_task.take() {
+                task.abort();
+            }
+            config.server.metrics_port = None;
+            config.server.metrics_bind = next.server.metrics_bind.clone();
+        }
+    }
+
+    let persistence_changed = next.server.cache_persist_path != config.server.cache_persist_path
+        || next.server.cache_persist_interval_secs != config.server.cache_persist_interval_secs;
+    if persistence_changed {
+        event!(
+            Level::WARN,
+            "cache_persist_path/cache_persist_interval_secs changed; restart the gateway to apply them"
+        );
+    }
+
+    event!(
+        Level::INFO,
+        bind = %*bind,
+        ports = ?config.server.ports,
+        max_connections = next.server.max_connections,
+        max_header_bytes = next.server.max_header_bytes,
+        max_request_body_bytes = next.server.max_request_body_bytes,
+        max_response_body_bytes = next.server.max_response_body_bytes,
+        rate_limit_enabled = next.server.rate_limit.enabled,
+        http3_ports = ?config.server.http3_ports,
+        metrics_port = ?config.server.metrics_port,
+        error_page_attribution = next.server.error_page_attribution,
+        cache_max_size_bytes = next.server.cache_max_size_bytes,
+        "gateway configuration reloaded (SIGHUP); env-file changes still require a restart"
+    );
 }
 
 async fn shutdown_signal() {

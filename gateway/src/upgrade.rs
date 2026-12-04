@@ -414,7 +414,7 @@ pub async fn handle_connect(
         );
     };
 
-    if !state.connect_ports.contains(&port) {
+    if !state.connect_port_allowed(port) {
         event!(
             Level::WARN,
             authority = %authority,

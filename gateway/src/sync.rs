@@ -177,7 +177,7 @@ pub async fn sync_once(
             insecure: value.insecure.unwrap_or(false),
             native_roots: value
                 .native_roots
-                .unwrap_or(state.default_upstream_tls.native_roots),
+                .unwrap_or(state.upstream_tls().native_roots),
         });
 
         let mut backends = Vec::new();

@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -13,13 +13,31 @@ use tracing::{Level, event};
 
 use crate::config::NodeConfig;
 
+/// Mutable display identity. The machine id stays fixed for the lifetime of
+/// the process; SIGHUP can change the name/location (U-20).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct NodeIdentity {
+    name: Option<String>,
+    country: Option<String>,
+    city: Option<String>,
+    address: Option<String>,
+}
+
+impl NodeIdentity {
+    fn from_config(config: &NodeConfig) -> Self {
+        Self {
+            name: config.name.clone(),
+            country: config.country.clone(),
+            city: config.city.clone(),
+            address: config.address.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeInfo {
     pub machine_id: String,
-    pub name: Option<String>,
-    pub country: Option<String>,
-    pub city: Option<String>,
-    pub address: Option<String>,
+    identity: Arc<RwLock<NodeIdentity>>,
     pub version: &'static str,
     /// The database `started_at` value written by this process. A hot-update
     /// successor overwrites it, so the old process must not mark the new
@@ -64,23 +82,38 @@ impl NodeInfo {
                     .as_deref(),
                 || MachineId::get().to_string(),
             ),
-            name: config.name.clone(),
-            country: config.country.clone(),
-            city: config.city.clone(),
-            address: config.address.clone(),
+            identity: Arc::new(RwLock::new(NodeIdentity::from_config(config))),
             version: env!("CARGO_PKG_VERSION"),
             started_at: Arc::new(Mutex::new(None)),
         }
     }
 
+    /// Replace the display identity. Returns true when something changed.
+    pub fn update_identity(&self, config: &NodeConfig) -> bool {
+        let next = NodeIdentity::from_config(config);
+        let mut identity = self.identity.write().expect("node identity lock poisoned");
+        if *identity == next {
+            return false;
+        }
+        *identity = next;
+        true
+    }
+
+    fn identity(&self) -> NodeIdentity {
+        self.identity
+            .read()
+            .expect("node identity lock poisoned")
+            .clone()
+    }
+
     pub fn label(&self) -> String {
-        match (&self.country, &self.city) {
+        let identity = self.identity();
+        match (&identity.country, &identity.city) {
             (Some(country), Some(city)) if !country.is_empty() && !city.is_empty() => {
                 format!("{country}-{city}")
             }
-            _ => self
+            _ => identity
                 .name
-                .clone()
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| self.machine_id.clone()),
         }
@@ -95,13 +128,13 @@ impl NodeInfo {
     }
 
     fn location_label(&self) -> String {
-        let raw = match (&self.country, &self.city) {
+        let identity = self.identity();
+        let raw = match (&identity.country, &identity.city) {
             (Some(country), Some(city)) if !country.is_empty() && !city.is_empty() => {
                 format!("{country}-{city}")
             }
-            _ => self
+            _ => identity
                 .name
-                .clone()
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "node".to_string()),
         };
@@ -120,6 +153,7 @@ impl NodeInfo {
     }
 
     pub async fn register_online(&self, database: &Database) -> anyhow::Result<()> {
+        let identity = self.identity();
         let started_at: String = sqlx::query_scalar(
             "INSERT INTO gateways (id, machine_id, name, country, city, address, version, status, last_seen_at, started_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'online', now(), now())
@@ -137,10 +171,10 @@ impl NodeInfo {
         )
         .bind(generate_id())
         .bind(&self.machine_id)
-        .bind(self.name.as_deref())
-        .bind(self.country.as_deref())
-        .bind(self.city.as_deref())
-        .bind(self.address.as_deref())
+        .bind(identity.name.as_deref())
+        .bind(identity.country.as_deref())
+        .bind(identity.city.as_deref())
+        .bind(identity.address.as_deref())
         .bind(self.version)
         .fetch_one(database.pool())
         .await
@@ -157,6 +191,26 @@ impl NodeInfo {
             version = self.version,
             "gateway marked online"
         );
+        Ok(())
+    }
+
+    /// Refresh the display identity in the gateways row after SIGHUP without
+    /// touching started_at/status.
+    pub async fn sync_identity(&self, database: &Database) -> anyhow::Result<()> {
+        let identity = self.identity();
+        sqlx::query(
+            "UPDATE gateways
+                SET name = $2, country = $3, city = $4, address = $5
+              WHERE machine_id = $1",
+        )
+        .bind(&self.machine_id)
+        .bind(identity.name.as_deref())
+        .bind(identity.country.as_deref())
+        .bind(identity.city.as_deref())
+        .bind(identity.address.as_deref())
+        .execute(database.pool())
+        .await
+        .context("failed to sync the gateway identity")?;
         Ok(())
     }
 
@@ -241,10 +295,12 @@ mod tests {
     fn node() -> NodeInfo {
         NodeInfo {
             machine_id: "machine-1".to_string(),
-            name: Some("edge".to_string()),
-            country: Some("CN".to_string()),
-            city: Some("Shanghai".to_string()),
-            address: None,
+            identity: Arc::new(RwLock::new(NodeIdentity {
+                name: Some("edge".to_string()),
+                country: Some("CN".to_string()),
+                city: Some("Shanghai".to_string()),
+                address: None,
+            })),
             version: "0.1.0",
             started_at: Arc::new(Mutex::new(None)),
         }
@@ -274,9 +330,31 @@ mod tests {
 
     #[test]
     fn header_label_falls_back_to_node_for_non_ascii_location() {
-        let mut node = node();
-        node.city = Some("上海".to_string());
+        let node = node();
+        node.update_identity(&NodeConfig {
+            country: Some("CN".to_string()),
+            city: Some("上海".to_string()),
+            ..NodeConfig::default()
+        });
         assert!(node.header_label().starts_with("cn-"));
+    }
+
+    #[test]
+    fn identity_can_be_updated_at_runtime() {
+        let node = node();
+        assert_eq!(node.label(), "CN-Shanghai");
+        assert!(node.update_identity(&NodeConfig {
+            country: Some("US".to_string()),
+            city: Some("New York".to_string()),
+            ..NodeConfig::default()
+        }));
+        assert_eq!(node.label(), "US-New York");
+        assert!(node.header_label().starts_with("us-newyork-"));
+        assert!(!node.update_identity(&NodeConfig {
+            country: Some("US".to_string()),
+            city: Some("New York".to_string()),
+            ..NodeConfig::default()
+        }));
     }
 
     #[test]
