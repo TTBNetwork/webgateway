@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -235,7 +235,8 @@ pub struct AppState {
     /// Upstream health state shared with the probe task.
     pub backend_health: Arc<BackendHealth>,
     /// Whether HTML error pages link back to the WebGateway project.
-    pub error_page_attribution: bool,
+    /// Reloadable at runtime (SIGHUP, U-20).
+    error_page_attribution: AtomicBool,
 }
 
 impl AppState {
@@ -295,8 +296,16 @@ impl AppState {
             max_header_bytes,
             connect_ports: connect_ports.into(),
             alt_svc: h3_port.map(alt_svc_value),
-            error_page_attribution,
+            error_page_attribution: AtomicBool::new(error_page_attribution),
         })
+    }
+
+    pub fn error_page_attribution(&self) -> bool {
+        self.error_page_attribution.load(Ordering::Relaxed)
+    }
+
+    pub fn set_error_page_attribution(&self, value: bool) {
+        self.error_page_attribution.store(value, Ordering::Relaxed);
     }
 
     pub fn current_default_cert(&self) -> Arc<CertifiedKey> {

@@ -55,7 +55,7 @@ async fn main() {
 async fn run() -> anyhow::Result<()> {
     // Certificate private keys may be encrypted at rest by the dashboard.
     shared::crypto::init_from_env()?;
-    let config = Config::load()?;
+    let mut config = Config::load()?;
 
     // The gateway never migrates: it waits until the master publishes the schema version.
     let database = wait_for_master_schema(&config.database).await?;
@@ -207,12 +207,47 @@ async fn run() -> anyhow::Result<()> {
     let heartbeat = spawn_heartbeat(database.clone(), node.clone());
     let (event_tx, mut event_rx) = mpsc::channel(8);
     let notification_task = tokio::spawn(notify::listen(database.clone(), event_tx));
+    // SIGHUP re-reads config.toml and applies the subset that can change at
+    // runtime; environment-file changes still need a service restart (U-20).
+    let mut hangup = hangup_signal()?;
 
     loop {
         tokio::select! {
             _ = shutdown_signal() => {
                 event!(Level::INFO, "shutdown signal received");
                 break;
+            }
+            _ = wait_hangup(&mut hangup) => {
+                match Config::load() {
+                    Ok(next) => {
+                        let next_ports: std::collections::BTreeSet<u16> =
+                            next.server.ports.iter().copied().collect();
+                        state.set_error_page_attribution(next.server.error_page_attribution);
+                        state.cache.set_max_size(next.server.cache_max_size_bytes);
+                        match listeners.reconcile(&next_ports, state.clone()) {
+                            Ok(()) => {
+                                config.server.ports = next.server.ports.clone();
+                                event!(
+                                    Level::INFO,
+                                    ports = ?config.server.ports,
+                                    error_page_attribution = next.server.error_page_attribution,
+                                    cache_max_size_bytes = next.server.cache_max_size_bytes,
+                                    "gateway configuration reloaded (SIGHUP); bind/node/limits/upstream TLS/HTTP3/metrics changes still require a restart"
+                                );
+                            }
+                            Err(error) => event!(
+                                Level::WARN,
+                                %error,
+                                "listener reconciliation failed during SIGHUP reload; keeping the existing listeners"
+                            ),
+                        }
+                    }
+                    Err(error) => event!(
+                        Level::WARN,
+                        %error,
+                        "failed to reload config.toml; keeping the current configuration"
+                    ),
+                }
             }
             Some(event) = event_rx.recv() => {
                 // Coalesce notifications that arrived while the last sync ran.
@@ -320,6 +355,34 @@ fn spawn_heartbeat(database: shared::database::Database, node: NodeInfo) -> Join
             }
         }
     })
+}
+
+#[cfg(unix)]
+type HangupSignal = tokio::signal::unix::Signal;
+#[cfg(not(unix))]
+type HangupSignal = ();
+
+#[cfg(unix)]
+fn hangup_signal() -> anyhow::Result<HangupSignal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .context("failed to install the SIGHUP handler")
+}
+
+#[cfg(not(unix))]
+fn hangup_signal() -> anyhow::Result<HangupSignal> {
+    Ok(())
+}
+
+async fn wait_hangup(signal: &mut HangupSignal) {
+    #[cfg(unix)]
+    {
+        signal.recv().await;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = signal;
+        std::future::pending::<()>().await;
+    }
 }
 
 async fn shutdown_signal() {

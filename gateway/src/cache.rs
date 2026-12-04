@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, VecDeque},
     fs,
     path::Path,
-    sync::RwLock,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -182,7 +185,8 @@ struct Inner {
 
 pub struct Cache {
     inner: RwLock<Inner>,
-    max_size: u64,
+    /// Reloadable at runtime via SIGHUP (U-20).
+    max_size: AtomicU64,
 }
 
 impl Cache {
@@ -194,7 +198,31 @@ impl Cache {
                 size: 0,
                 next_token: 0,
             }),
-            max_size,
+            max_size: AtomicU64::new(max_size),
+        }
+    }
+
+    /// Replace the capacity at runtime and evict LRU entries immediately.
+    pub fn set_max_size(&self, max_size: u64) {
+        self.max_size.store(max_size, Ordering::Relaxed);
+        let mut guard = self.inner.write().expect("cache lock poisoned");
+        let inner = &mut *guard;
+        while inner.size > max_size {
+            let Some((old_key, token)) = inner.order.pop_front() else {
+                break;
+            };
+            let mut remove_key = false;
+            if let Some(variants) = inner.entries.get_mut(&old_key) {
+                if let Some(position) = variants.iter().position(|entry| entry.token == token) {
+                    let removed = variants.remove(position);
+                    inner.size = inner.size.saturating_sub(removed.size);
+                    metrics::cache_eviction();
+                }
+                remove_key = variants.is_empty();
+            }
+            if remove_key {
+                inner.entries.remove(&old_key);
+            }
         }
     }
 
@@ -294,7 +322,7 @@ impl Cache {
         request_headers: &HeaderMap,
     ) {
         let size = response.body.len() as u64;
-        if ttl.is_zero() || size > self.max_size {
+        if ttl.is_zero() || size > self.max_size.load(Ordering::Relaxed) {
             metrics::cache_rejected();
             return;
         }
@@ -327,7 +355,7 @@ impl Cache {
             inner.entries.remove(&key);
         }
 
-        while inner.size.saturating_add(size) > self.max_size {
+        while inner.size.saturating_add(size) > self.max_size.load(Ordering::Relaxed) {
             let Some((old_key, token)) = inner.order.pop_front() else {
                 break;
             };
@@ -376,7 +404,7 @@ impl Cache {
         CacheStats {
             entries: inner.entries.values().map(Vec::len).sum(),
             bytes: inner.size,
-            max_bytes: self.max_size,
+            max_bytes: self.max_size.load(Ordering::Relaxed),
         }
     }
 
@@ -500,12 +528,12 @@ impl Cache {
                 continue;
             };
             let size = response.body.len() as u64;
-            if size > self.max_size {
+            if size > self.max_size.load(Ordering::Relaxed) {
                 metrics::cache_rejected();
                 continue;
             }
 
-            while inner.size.saturating_add(size) > self.max_size {
+            while inner.size.saturating_add(size) > self.max_size.load(Ordering::Relaxed) {
                 let Some((old_key, token)) = inner.order.pop_front() else {
                     break;
                 };
@@ -659,6 +687,29 @@ mod tests {
         );
         assert!(cache.get("b", &request).is_none());
         assert!(cache.get("a", &request).is_some());
+        assert!(cache.get("c", &request).is_some());
+    }
+
+    #[test]
+    fn shrinks_to_a_new_max_size() {
+        let cache = Cache::new(20);
+        let request = HeaderMap::new();
+        for key in ["a", "b", "c"] {
+            cache.insert(
+                key.to_string(),
+                response(b"12345"),
+                Duration::from_secs(10),
+                Duration::ZERO,
+                &request,
+            );
+        }
+        assert_eq!(cache.stats().bytes, 15);
+
+        cache.set_max_size(10);
+        let stats = cache.stats();
+        assert_eq!(stats.max_bytes, 10);
+        assert!(stats.bytes <= 10);
+        assert!(cache.get("a", &request).is_none());
         assert!(cache.get("c", &request).is_some());
     }
 
