@@ -368,6 +368,12 @@
 - 导航/外壳：访问日志拆为独立「访问情况」；header 分隔线与侧栏边框对齐；新增桌面折叠 + `wg.sidebar` 记忆。
 - 图表：`chartTheme()` 统一 `palette`（`--chart-1..6`/`--chart-grid`），移除 QpsChart 内联颜色。
 - 验证：cargo fmt/clippy/test、前端 type-check/lint/build 通过；迁移在下一次 dashboard 启动时自动升级到 schema v8。
+- 测试环境（192.168.2.8）：从生产 10.240.0.1 只读导出恢复到测试库后升级到 schema v8（6 站点 / 2 证书 /
+  6 节点 / 4.7 万日志）；Playwright 在 1600×900 与 1280×800 验证无横向滚动、地图 16:9、QPS 右列、
+  节点历史 6→7、日志 status 过滤、TOTP 绑定/解绑、证书 7 步进度条。
+- 性能：日志 status 过滤改为先按 response status 索引取 id 再查请求，47k 行下 478ms → 3.9ms；
+  host 过滤走 `lower(host)` 索引，未匹配站点走部分索引。修复日志/节点轮询与筛选的响应竞态；
+  `invalid_host` 接受 1/0/true/false。验证用临时数据已删除。
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 

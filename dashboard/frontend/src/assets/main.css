@@ -1520,9 +1520,22 @@ tbody tr:hover {
   min-width: 0;
 }
 
-.v1-byte-card {
+.v1-metric-card.v1-byte-card {
+  grid-template-columns: 1fr;
   min-height: 0;
   padding: 12px 14px;
+}
+
+/* Stack the byte counters in the narrow side column so "142.8 MB" is not
+   ellipsised at 1280px (A-01). */
+.v1-byte-card .v1-metric-cell {
+  padding: 0;
+}
+
+.v1-byte-card .v1-metric-cell + .v1-metric-cell {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  border-left: 0;
 }
 
 .v1-qps-card {
@@ -1705,7 +1718,9 @@ tbody tr:hover {
   flex-wrap: wrap;
   gap: 8px 12px;
   margin-bottom: 0;
-  padding: 14px 16px 10px;
+  /* Match the card padding of the IP card so both headers sit on one line
+     (A-02/A-13). */
+  padding: 20px 16px 10px;
 }
 
 .geo-modes {

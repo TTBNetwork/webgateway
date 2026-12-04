@@ -18,6 +18,7 @@ const showAll = ref(false)
 // another API request; the node list itself still polls every 20s (A-09).
 const now = ref(Date.now())
 let clock: number | undefined
+let loadSequence = 0
 
 function location(gateway: Gateway): string {
   return [gateway.city, gateway.country].filter(Boolean).join(', ') || '—'
@@ -37,15 +38,19 @@ async function copyId(id: string): Promise<void> {
 }
 
 async function load(): Promise<void> {
+  // A poll can overlap with the history toggle; ignore stale responses.
+  const sequence = ++loadSequence
   loading.value = true
   error.value = ''
   try {
     // The API defaults to 7 days; showAll switches to the full history.
-    items.value = await api.gateways(showAll.value ? 0 : 7)
+    const result = await api.gateways(showAll.value ? 0 : 7)
+    if (sequence !== loadSequence) return
+    items.value = result
   } catch (reason) {
-    error.value = errorMessage(reason)
+    if (sequence === loadSequence) error.value = errorMessage(reason)
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 

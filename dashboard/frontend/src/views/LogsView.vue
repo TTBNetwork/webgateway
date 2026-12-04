@@ -35,6 +35,10 @@ const applied = ref<LogFilters>({})
 const appliedCount = computed(
   () => Object.values(applied.value).filter((value) => value !== undefined && value !== '').length,
 )
+// Polling, filter changes and pagination can overlap; only the newest request
+// is allowed to update the table so a slow initial load cannot clobber a
+// filtered result.
+let loadSequence = 0
 
 const limitOptions = [
   { value: 50, label: '50' },
@@ -76,19 +80,21 @@ function buildFilters(): LogFilters {
 }
 
 async function load(): Promise<void> {
+  const sequence = ++loadSequence
   loading.value = true
   error.value = ''
   try {
     const result = await api.logsPage(limit.value, page.value, applied.value)
+    if (sequence !== loadSequence) return
     items.value = result.items
     total.value = result.total
     if (items.value.length === 0 && page.value > 1) {
       page.value = 1
     }
   } catch (reason) {
-    error.value = errorMessage(reason)
+    if (sequence === loadSequence) error.value = errorMessage(reason)
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 

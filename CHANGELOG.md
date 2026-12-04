@@ -983,3 +983,20 @@
   更新 P-09 / U-26 / schema v8。
 - 验证：`cargo fmt --all`、`cargo clippy --workspace --all-targets`、`cargo test -p dashboard -p shared`、
   `vue-tsc --build`、oxlint/eslint、prettier、`vite build` 全部通过。
+
+### 面板问题测试环境验证（192.168.2.8，2026-12-04）
+- 数据：从生产 10.240.0.1 只读导出（`pg_dump -Fc`）并恢复测试库 `webgateway_local`；仅读取生产库，
+  未在生产执行任何写操作。测试库由 schema 6 升级到 8（迁移 0007/0008），保留 6 站点 / 2 证书 / 6 节点 /
+  约 4.7 万条访问日志。恢复前已备份原测试库到 `/opt/webgateway/backup/`。
+- 部署：systemd 替换 `/opt/webgateway/bin/{dashboard,gateway,webgateway-mnt}` 与 `panel/`，
+  旧二进制/面板/环境文件均备份；测试环境沿用生产 `SECRET_ENCRYPTION_KEY` 以解密导入的 TOTP/证书/DNS 凭据。
+- Playwright 验收（1600×900、1280×800）：无横向滚动；地图 16:9 且无 SafeLine 字样；QPS 位于指标区右列；
+  字节卡在 1280 宽下改为单列、数值不截断；节点「显示历史节点」6 → 7；日志 `status=502` 过滤后 1 条 /
+  总数 1；TOTP 绑定 → 已绑定 → 解绑 → 未绑定四态通过；待签发证书显示 7 步进度条。
+- EXPLAIN：`status=502` 改为先取匹配 response id 再按 id 查请求，47k 日志下 478ms → **3.9ms**，
+  使用 `access_response_logs_*_status_responsed_at_idx`；`lower(host)` 走新表达式索引
+  `access_request_logs_*_lower_requested_at_idx`；`website_id IS NULL` 走未匹配站点部分索引。
+- 修复验证中发现的问题：日志/节点轮询与筛选请求竞态（旧响应覆盖新结果）、`invalid_host=1` 参数解析
+  （现同时接受 1/0/true/false）、窄屏字节卡截断。
+- 清理：删除验证用的临时 pending 证书与历史节点；删除本地/测试机上的原始 dump 与临时脚本；生产数据副本
+  仅保留在测试库。

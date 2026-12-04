@@ -29,8 +29,25 @@
   `cargo test -p dashboard -p shared`（dashboard 32、shared 21 + 集成 3）通过。
 - 前端 `vue-tsc --build`、oxlint、eslint、prettier、`vite build` 通过。
 
+## 测试环境部署与验证（192.168.2.8）
+- 数据来源：生产 10.240.0.1 只读 `pg_dump -Fc` → 测试库 `webgateway_local`（schema 6 → 8）。
+  恢复前备份原测试库：`/opt/webgateway/backup/webgateway_local-pre-prod-*.dump`；
+  旧 bin/panel/env：`/opt/webgateway/backup/20261204T123905Z/`。生产库未做任何写操作。
+- 部署：新 release dashboard/gateway/webgateway-mnt + panel 到 `/opt/webgateway`；
+  测试 `dashboard.env`/`gateway.env` 的 `SECRET_ENCRYPTION_KEY` 改为生产值（解密导入数据）。
+- 数据规模：6 站点 / 2 证书 / 6 节点 / 47,669 条请求日志 / 47,682 条响应日志。
+- Playwright（1600×900、1280×800）通过：无横向滚动；地图 ratio 1.778；QPS 在 metrics 右列；
+  1280 下字节卡单列不截断；无 SafeLine 文案；节点历史 6 → 7（`active_days=0`）；
+  日志 `status=502` → 1 行 / total 1；TOTP bind → bound → unbind → unbound 四态；
+  临时 pending 证书显示 7 步进度条（已删除）。
+- EXPLAIN：status 过滤改为 `r.id = ANY(ARRAY(SELECT id FROM access_response_logs WHERE status = ...))`，
+  4.7 万行下 478ms → 3.9ms；host 用 `lower(host)` 索引；`website_id IS NULL` 用部分索引。
+- 修复测试发现：日志/节点轮询与筛选竞态（序列号丢弃旧响应）、`invalid_host=1` 参数解析、
+  窄屏字节卡截断、geo/IP 卡片标题基线。
+- 清理：临时证书/节点已删除；本地与测试机原始 dump/临时脚本已删除；测试库保留生产数据副本。
+
 ## 状态 / 下一步
-- 本轮改动未提交/未推送（工作区：面板代码、迁移 0008、vendor acmex、docs/CHANGELOG）。
-- 待维护者确认后：新建分支提交、推送触发 CI；在 beta 库观察 schema v8 迁移。
+- 代码已提交本地分支 `feat/panel-issues`（未 push）；测试环境已部署同一构建并验证。
+- 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008。
 - 仍待办：E-01（站点级自定义错误页，依赖 features P0 静态资源通道）、E-02（错误页署名），
   以及 docs/issue-tracker.md 中原有技术债。

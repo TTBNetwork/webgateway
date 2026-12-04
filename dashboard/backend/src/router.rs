@@ -851,6 +851,28 @@ fn normalize_days(days: Option<i64>) -> i32 {
     days.unwrap_or(1).clamp(1, 30) as i32
 }
 
+/// Accept 1/0/true/false (and common on/off spellings) for optional boolean
+/// query flags; serde_urlencoded only understands "true"/"false" by default.
+fn deserialize_optional_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("") => Ok(None),
+        Some("1" | "true" | "yes" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "no" | "off") => Ok(Some(false)),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "invalid boolean value: {other}"
+        ))),
+    }
+}
+
 /// Trim optional query values and treat blank strings as absent.
 fn trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -1577,7 +1599,8 @@ struct LogQuery {
     /// Case-insensitive substring match on the request path.
     path: Option<String>,
     website_id: Option<String>,
-    /// true: requests whose Host matched no site (website_id IS NULL).
+    /// true/1: requests whose Host matched no site (website_id IS NULL).
+    #[serde(default, deserialize_with = "deserialize_optional_bool")]
     invalid_host: Option<bool>,
     /// Request header name; keeps rows where the JSONB object has that key.
     header: Option<String>,
@@ -1624,7 +1647,13 @@ async fn logs(
     );
 
     if let Some(status) = query.status {
-        sql.push(" AND s.status::int = ").push_bind(status);
+        // Drive the filter from the response (status, responsed_at) index and
+        // then look requests up by id. A plain "s.status = $n" join makes the
+        // planner scan every request partition and probe responses instead,
+        // which is orders of magnitude slower on a large log table.
+        sql.push(" AND r.id = ANY (ARRAY(SELECT id FROM access_response_logs WHERE status = (")
+            .push_bind(status)
+            .push("::int)::uint2))");
     }
     if let Some(host) = trimmed(query.host.as_deref()) {
         sql.push(" AND lower(r.host) = lower(")
