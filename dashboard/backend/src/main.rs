@@ -4,6 +4,7 @@
 //! PostgreSQL schema. Gateways wait until this process has published the
 //! schema version in schema_state.
 
+mod audit;
 mod auth;
 mod certificate;
 mod config;

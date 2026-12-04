@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Extension, Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
@@ -22,6 +22,7 @@ use shared::database::{Database, schema_version};
 use sqlx::{Postgres, QueryBuilder, Row};
 use tracing::{Level, event};
 
+use crate::audit;
 use crate::auth::{self, User};
 use crate::certificate;
 use crate::websites;
@@ -104,11 +105,18 @@ pub fn router(
             "/api/settings/acme-proxy",
             get(get_acme_proxy).put(put_acme_proxy),
         )
+        .route("/api/audit-logs", get(list_audit_logs))
         .route_layer(middleware::from_fn(require_admin));
 
     let protected = read
         .merge(certificate_write)
         .merge(admin)
+        // Audit runs inside auth so the request extensions already contain the
+        // authenticated user; the last route_layer is the outermost one.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            audit_mutations,
+        ))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
@@ -430,6 +438,51 @@ struct LoginRequest {
     code: String,
 }
 
+/// Best-effort client IP from a reverse proxy. The dashboard trusts these
+/// headers only when it is deployed behind a trusted proxy (documented).
+fn forwarded_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or(value).trim().to_string())
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        })
+}
+
+fn spawn_audit_login(
+    database: Database,
+    username: String,
+    user: Option<User>,
+    status: i32,
+    address: Option<String>,
+    action: &'static str,
+) {
+    tokio::spawn(async move {
+        let actor = match user.as_ref() {
+            Some(user) => audit::Actor::from_user(user),
+            None => audit::Actor::anonymous(&username),
+        };
+        if let Err(error) = audit::record(
+            &database,
+            actor,
+            action,
+            Some("POST"),
+            Some("/api/auth/login"),
+            Some(status),
+            address.as_deref(),
+            json!({}),
+        )
+        .await
+        {
+            event!(Level::WARN, %error, "failed to record the login audit log");
+        }
+    });
+}
+
 async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -442,28 +495,27 @@ async fn login(
         ));
     }
 
-    let last_ip = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(',').next().unwrap_or(value).trim().to_string())
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        });
+    let last_ip = forwarded_ip(&headers);
 
     match auth::login(
         &state.database,
         payload.username.trim(),
         payload.code.trim(),
-        last_ip,
+        last_ip.clone(),
         state.session_ttl_secs,
     )
     .await
     .map_err(internal)?
     {
         auth::LoginOutcome::Success(success) => {
+            spawn_audit_login(
+                state.database.clone(),
+                success.user.username.clone(),
+                Some(success.user.clone()),
+                200,
+                last_ip,
+                "auth.login",
+            );
             // The JWT never reaches JavaScript: it is delivered as an HttpOnly,
             // SameSite=Strict cookie (SameSite blocks cross-site CSRF) and the
             // JSON body only reports the authenticated user.
@@ -479,6 +531,14 @@ async fn login(
             Ok(response)
         }
         auth::LoginOutcome::Invalid => {
+            spawn_audit_login(
+                state.database.clone(),
+                payload.username.trim().to_string(),
+                None,
+                401,
+                last_ip,
+                "auth.login_failed",
+            );
             crate::metrics::record_auth_failure();
             tokio::time::sleep(Duration::from_millis(500)).await;
             Err((
@@ -487,6 +547,14 @@ async fn login(
             ))
         }
         auth::LoginOutcome::Throttled { retry_after_secs } => {
+            spawn_audit_login(
+                state.database.clone(),
+                payload.username.trim().to_string(),
+                None,
+                429,
+                last_ip,
+                "auth.login_throttled",
+            );
             crate::metrics::record_auth_throttled();
             Err((
                 StatusCode::TOO_MANY_REQUESTS,
@@ -497,6 +565,81 @@ async fn login(
             ))
         }
     }
+}
+
+/// Record every mutating request after it completes. The middleware sits
+/// inside require_auth, so the user extension is already available.
+async fn audit_mutations(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let address = forwarded_ip(request.headers());
+    let user = request.extensions().get::<User>().cloned();
+    let response = next.run(request).await;
+
+    if matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        let status = response.status().as_u16() as i32;
+        let database = state.database.clone();
+        tokio::spawn(async move {
+            let actor = match user.as_ref() {
+                Some(user) => audit::Actor::from_user(user),
+                None => audit::Actor::anonymous("unknown"),
+            };
+            if let Err(error) = audit::record(
+                &database,
+                actor,
+                "http.write",
+                Some(method.as_str()),
+                Some(&path),
+                Some(status),
+                address.as_deref(),
+                json!({}),
+            )
+            .await
+            {
+                event!(Level::WARN, %error, "failed to record the audit log");
+            }
+        });
+    }
+    response
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+    q: Option<String>,
+    action: Option<String>,
+    user: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn list_audit_logs(
+    State(state): State<AppState>,
+    Query(query): Query<AuditQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, page_size, _) = page_window(query.page, Some(query.page_size.unwrap_or(50)));
+    let from = parse_time_filter(query.from.as_deref(), "from")?;
+    let to = parse_time_filter(query.to.as_deref(), "to")?;
+    let filter = audit::AuditFilter {
+        q: trimmed(query.q.as_deref()),
+        action: trimmed(query.action.as_deref()),
+        user: trimmed(query.user.as_deref()),
+        from: from.as_deref(),
+        to: to.as_deref(),
+    };
+    let (items, total) = audit::list(&state.database, filter, page, page_size)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
 }
 
 async fn me(Extension(user): Extension<User>) -> Json<Value> {

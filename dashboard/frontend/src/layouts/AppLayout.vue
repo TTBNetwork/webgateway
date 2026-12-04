@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
+import AuditLogsView from '../views/AuditLogsView.vue'
 import NavIcon from '../components/NavIcon.vue'
 import CertificatesView from '../views/CertificatesView.vue'
 import DashboardView from '../views/DashboardView.vue'
@@ -60,6 +61,7 @@ const menuGroups: NavGroup[] = [
     icon: 'settings',
     items: [
       { path: '/users', key: 'nav.users' },
+      { path: '/audit', key: 'nav.audit' },
       { path: '/settings', key: 'nav.settings' },
     ],
   },
@@ -72,6 +74,7 @@ const views = {
   '/dns': DnsProvidersView,
   '/gateways': GatewaysView,
   '/logs': LogsView,
+  '/audit': AuditLogsView,
   '/users': UsersView,
   '/settings': SettingsView,
 }
@@ -82,7 +85,9 @@ const groups = computed<NavGroup[]>(() =>
   menuGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => item.path !== '/users' || isAdmin.value),
+      items: group.items.filter(
+        (item) => !['/users', '/audit'].includes(item.path) || isAdmin.value,
+      ),
     }))
     .filter((group) => group.items.length > 0),
 )

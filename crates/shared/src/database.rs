@@ -56,6 +56,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "access_stats_minute",
     "access_stats_daily",
     "stats_state",
+    "audit_logs",
 ];
 
 const REQUIRED_COLUMNS: &[(&str, &str)] = &[
@@ -498,6 +499,7 @@ mod tests {
     const MIGRATION_SQL_6: &str = include_str!("../migrations/0006_totp_replay.sql");
     const MIGRATION_SQL_7: &str = include_str!("../migrations/0007_backend_health.sql");
     const MIGRATION_SQL_8: &str = include_str!("../migrations/0008_panel_followups.sql");
+    const MIGRATION_SQL_9: &str = include_str!("../migrations/0009_audit_logs.sql");
 
     #[test]
     fn schema_version_is_positive() {
@@ -554,6 +556,18 @@ mod tests {
                 .trim_end()
                 .ends_with("SELECT wg_mark_schema_version(8);")
         );
+        assert!(
+            MIGRATION_SQL_9
+                .trim_end()
+                .ends_with("SELECT wg_mark_schema_version(9);")
+        );
+    }
+
+    #[test]
+    fn audit_logs_migration_is_ready() {
+        assert!(MIGRATION_SQL_9.contains("CREATE TABLE audit_logs"));
+        assert!(MIGRATION_SQL_9.contains("user_id    TEXT"));
+        assert!(MIGRATION_SQL_9.contains("audit_logs_action_time_idx"));
     }
 
     #[test]

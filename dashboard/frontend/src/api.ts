@@ -192,6 +192,28 @@ export interface TotpBindResult {
   otpauth_url: string
 }
 
+export interface AuditLog {
+  id: string
+  user_id: string | null
+  username: string
+  role: string | null
+  action: string
+  method: string | null
+  path: string | null
+  status: number | null
+  address: string | null
+  details: unknown
+  created_at: string
+}
+
+export interface AuditFilters {
+  q?: string
+  action?: string
+  user?: string
+  from?: string
+  to?: string
+}
+
 export interface LogFilters {
   status?: number
   host?: string
@@ -368,6 +390,23 @@ export const api = {
       if (value !== undefined && value !== '') params.set(key, String(value))
     }
     return request<Paged<AccessLog>>('logs?' + params.toString())
+  },
+  auditLogs: (page: number, pageSize: number, filters: AuditFilters = {}) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    })
+    const optional: Array<[string, string | undefined]> = [
+      ['q', filters.q],
+      ['action', filters.action],
+      ['user', filters.user],
+      ['from', filters.from],
+      ['to', filters.to],
+    ]
+    for (const [key, value] of optional) {
+      if (value) params.set(key, value)
+    }
+    return request<Paged<AuditLog>>('audit-logs?' + params.toString())
   },
   totpStatus: () => request<TotpStatus>('auth/totp/status'),
   bindTotp: () => send<TotpBindResult>('auth/totp/bind', 'POST'),
