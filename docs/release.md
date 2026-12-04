@@ -42,7 +42,7 @@ webgateway-linux-amd64.tar.gz
 镜像标签规则：
 
 - 稳定版 `v0.1.0`：`0.1.0`、`0.1`、`0`、`latest`、`sha-<short>`。
-- 预发布版 `v0.1.0-preview.4`：`0.1.0-preview.4`、`preview`、`sha-<short>`；
+- 预发布版 `v0.1.0-preview.5`：`0.1.0-preview.5`、`preview`、`sha-<short>`；
   不移动 `latest`、`0.1`、`0`。
 - 镜像在 tag 发布时由 `release.yml` 推送；普通分支和 PR 只构建/冒烟，不推送。
 
@@ -114,9 +114,9 @@ cd ../..
 git tag -a v0.1.0 -m "WebGateway v0.1.0"
 git push origin v0.1.0
 
-# 预发布版
-git tag -a v0.1.0-preview.5 -m "WebGateway v0.1.0-preview.5"
-git push origin v0.1.0-preview.5
+# 预发布版（示例：下一个 preview）
+git tag -a v0.1.0-preview.6 -m "WebGateway v0.1.0-preview.6"
+git push origin v0.1.0-preview.6
 ```
 
 `release.yml` 依次执行：
@@ -194,7 +194,7 @@ GitHub Release 创建后可以在网页上二次编辑正文；但重跑 workflo
 ```bash
 gh workflow run release.yml \
   --ref <branch> \
-  -f tag=v0.1.0-preview.4
+  -f tag=v0.1.0-preview.5
 ```
 
 也可以在 Actions 页面选择 `Release` → `Run workflow`，填入已有 tag。
@@ -205,7 +205,7 @@ workflow 会 checkout 该 tag 并按 tag 内容打包；重命名 `package-relea
 如果 workflow 不可用，手工补发：
 
 ```bash
-TAG=v0.1.0-preview.4
+TAG=v0.1.0-preview.5
 npx --yes changelogithub-chinese@1.0.9 \
   --github TTBNetwork/webgateway --to "$TAG" --output /tmp/release-note.md
 
@@ -248,6 +248,7 @@ gh release upload "$TAG" \
 | `v0.1.0-preview.2` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.2) | 2026-12-02 补发；runner 构建 + 运行时 Dockerfile |
 | `v0.1.0-preview.3` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.3) | 2026-12-02 补发；UV、geo 范围、QPS |
 | `v0.1.0-preview.4` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.4) | 2026-12-02 补发；Debian 13 运行时 + 归档/sha256 |
+| `v0.1.0-preview.5` | 预览 | [Release](https://github.com/TTBNetwork/webgateway/releases/tag/v0.1.0-preview.5) | 2026-12-04；面板 A-01～A-14、E-02、U-05/U-20/U-32 |
 
 `v0.1.0-preview.4` 起 GitHub Release 附带
 `webgateway-linux-amd64.tar.gz` 与 `.sha256`；更早的 preview release 只在

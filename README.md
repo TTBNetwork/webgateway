@@ -54,7 +54,7 @@ cd ../..
 - 发布流程、tag 规则和 release note 格式见 [docs/release.md](docs/release.md)。
 
 ```bash
-VERSION=v0.1.0-preview.4
+VERSION=v0.1.0-preview.5
 gh release download "$VERSION" --pattern 'webgateway-linux-amd64.tar.gz*'
 sha256sum -c webgateway-linux-amd64.tar.gz.sha256
 tar -xzf webgateway-linux-amd64.tar.gz
