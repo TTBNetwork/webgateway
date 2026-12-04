@@ -1,9 +1,10 @@
 # WebGateway v2 — Features & Issue Tracker
 
-> 生成时间：2026-11-19；更新：2026-11-20、2026-12-03
+> 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v7）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v8）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
+> 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
 ---
 
@@ -121,7 +122,7 @@
 | P-06 | 访问日志 | chunked 请求/响应按实际字节记录；WS/CONNECT 关闭行记录字节/时长；headers 重复键仍会被覆盖；已修复 writer 退出 flush |
 | P-07 | 统计 | 分钟/日 `total_ips` 已从原始日志去重；原始保留期可配（7..90 天）；sizes 仍依赖日志 Content-Length；边界分区仍逐行 DELETE |
 | P-08 | 上游 TLS | webpki + ca_file + 可选 native roots（`native_roots`/`GATEWAY_UPSTREAM_NATIVE_ROOTS`）；无 mTLS/SNI 覆盖 |
-| P-09 | 面板 | 站点/证书/用户已可写；网关只读列表+API 删除；JWT 已改为 HttpOnly Cookie；无 refresh token/每用户 API key；无服务端分页；无静态托管；无前端测试 |
+| P-09 | 面板 | 站点/证书/用户已可写；网关列表支持 7 天过滤；JWT 已改为 HttpOnly Cookie；访问日志支持服务端筛选/分页；证书签发显示阶段；设置页支持自助 TOTP；无 refresh token/每用户 API key；无静态托管；无前端测试 |
 | P-13 | 证书 | 仅腾讯云 DNS-01；一张证书只能一个 DNS zone；ZeroSSL 必须配置 EAB；通配符未实测；ACME account key 可加密存储（需配置 `SECRET_ENCRYPTION_KEY`，否则明文） |
 | P-10 | 负载均衡 | priority 为静态备用组；站点级健康检查/失败摘除（主动+被动）、熔断冷却、跨节点健康共享已实现；无请求级半开状态机 |
 | P-11 | 管理面 | 无 CRUD、ACME/DNS、审计；有登录但无用户管理/RBAC 细分 |
@@ -161,7 +162,7 @@
 
 ### 3.4 前端
 
-- U-26 高级筛选（服务端分页/排序已实现）
+- U-26 高级筛选（服务端分页/排序与 status/host/IP/path/header/时间/invalid_host 筛选已实现，2026-12-04）
 - U-28 图表时间范围选择、导出
 - U-29 前端单测 / 组件测试 / 浏览器 E2E
 - U-30 面板深链部署（history fallback）文档/配置
@@ -350,6 +351,25 @@
   返回 `total`/`page`/`page_size`；排序字段白名单，未知字段回退默认。
 - `page_size=0` 保留旧的全量行为；`logs` 默认 50，最大 500，前端 Logs 页增加上一页/下一页。
 - 位置：dashboard/backend/src/router.rs、dashboard/frontend/src/api.ts、LogsView.vue。
+
+#### B-32 面板问题批次 A-01～A-14（已修复，2026-12-04）
+- 布局：概览指标区右侧改为「字节卡 + 实时 QPS」固定列；地图与独立 IP 卡片补 `min-width: 0` 与 1320px 断点；
+  统一 `.card-header` 高度，避免 1600×900/1280×800 横向溢出。
+- 地理分布：新增请求量 min/max 区间过滤（不改地图缩放），过滤空坐标与 (0,0)；容器改 `aspect-ratio: 16/9`
+  （窄屏 4/3），footer 移除第三方品牌，仅保留 Apache ECharts。
+- 证书：迁移 0008 增加 `issuance_stage`/`issuance_stage_at`；vendor acmex 增加可选进度回调；
+  面板展示 account → order → challenge → dns → validation → issue → download 步骤条。
+- 访问日志：`/api/logs` 支持 status/host/remote_addr/path/website_id/invalid_host/header/from/to 服务端筛选，
+  用 `count(*) OVER ()` 保持单次查询 + 服务端分页；前端改为筛选表单。
+- 节点：`/api/gateways?active_days=` 默认 7 天、`0` 返回全量；卡片显示可复制节点 ID；
+  最后心跳显示本地绝对时间 + 每秒刷新的相对时间（不额外请求）。
+- 设置：左锚点 + 右行式分区；新增 `GET /api/auth/totp/status` 与 `POST/DELETE /api/auth/totp/bind`，
+  自助绑定独立 `users_client_secrets` 记录（可解绑，不复用创建账号时的 TOTP；管理员重置 TOTP 会清空自助绑定）。
+- 导航/外壳：访问日志拆为独立「访问情况」；header 分隔线与侧栏边框对齐；新增桌面折叠 + `wg.sidebar` 记忆。
+- 图表：`chartTheme()` 统一 `palette`（`--chart-1..6`/`--chart-grid`），移除 QpsChart 内联颜色。
+- 验证：cargo fmt/clippy/test、前端 type-check/lint/build 通过；迁移在下一次 dashboard 启动时自动升级到 schema v8。
+- 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
+  dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
 #### B-18 面板硬编码版本信息
 - schema v5 / panel 0.1.0 / API 基址写死。

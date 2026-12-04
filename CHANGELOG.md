@@ -910,3 +910,76 @@
   `/api/websites?page=1&page_size=2&sort=name&order=asc` → total=3/A/B，page=2 → C；
   `DATABASE_URL` 下 shared 集成测试 3/3 通过。
 - 限制：高级筛选未实现；CI 仍不跑 HTTP/3/WS/gRPC 协议 E2E。
+
+## 2026-12-04
+
+### 新增 Features 规划（docs/features.md）
+- 新增 `docs/features.md`：把维护者新增的三个想法（静态托管/Worker、WAF/CC/CVE、媒流体转发）
+  拆成 NF-01a/01b/02/03，与 `issue-tracker.md` 的未实现项、已知缺口合并排序。
+- 现状结论：v2 是纯反向代理，三个 feature 分别缺「存储/计算」「规则引擎/挑战页」「Range/大对象缓存/流协议栈」；
+  列出 14 项缺口与代码位置，给出 P0–P5 路线图与估时。
+- 重新排期：U-06/U-07（IP/UA 拦截、WAF/CC）解除暂缓；U-05 审计、U-20 热加载、U-23 多级缓存提前为前置条件。
+- 文档索引 `docs/README.md` 增加 features.md 条目；根目录 `features.md` 增加指向正式规划的链接。
+
+### Features 规划按维护者决策修订（docs/features.md）
+- 决策落档：Worker 兼容 Cloudflare Workers API + 部分 Node.js（D-1）；静态内容存数据库、启动/同步下发到节点磁盘（D-2）；
+  每站点静态内容 ≤16 MiB（D-3）；媒体改为**音频推流**并按站点配置转发（D-4）；
+  Worker/静态托管挂在网站配置上按 path 匹配，不新增独立静态站点（D-5）；流量计费/配额暂不做（D-6）。
+- 文档重写：NF-01 站点级静态托管（`website_assets` 表 + 16 MiB 约束 + 原子切换 + GC）、
+  NF-02 站点级 Worker（`deno_core`，CF API + Node 子集）、NF-03 WAF/CC/CVE、NF-04 音频推流（RTMP publish 透传）。
+- 缺口由 14 项收敛为 12 项：Range/206、大对象缓存、B-19 字节统计降级为可选增强（16 MiB + 音频推流后不再阻塞）。
+- 路线图：P0 地基 2–3 周 → P1 静态 2.5–4 周 → P2 Worker 9–12 周 → P3 WAF 8–10 周 → P4 音频推流 3.5–5 周。
+
+### 问题汇总（issue.md）
+- 新增根目录 `issue.md`：汇总维护者本轮提出的 13 条面板问题（A-01～A-13）与 2 条错误页问题（E-01～E-02），
+  每条含代码位置核实、建议做法、优先级与估时；并合并 issue-tracker 的 8 组既有未解决项与 7 条规划待确认项。
+- 结论：无 P0 线上故障；11 条为纯前端或小改 API，A-10（TOTP 绑定状态）与 E-01（自定义错误页）需后端改动；
+  A-04/A-07/A-10 需要先澄清；E-01 建议复用 features P0 的静态资源通道（`website_assets`）。
+- 给出 4 个处理批次（1–2 天 / 1 周 / 1–1.5 周 / 2–3 天）与验收口径；`docs/issue-tracker.md` 顶部增加指向 `issue.md` 的链接。
+
+### 问题汇总迁移与决策落档（docs/issue-summary.md）
+- 新增 `docs/issue-summary.md`（从根目录 `issue.md` 迁移并补全）：15 条 UI 问题、8 组既有未解决项、2 条待确认。
+- 落档 5 项决策：访问情况为独立页面（D-A1）、TOTP 建议绑定可跳过（D-A2）、地理分布增加 zoom-range（D-A3）、
+  节点默认隐藏 7 天且提供过滤按钮（D-A4）、错误页未配置回退全局内置、配置则站点级（D-A5）。
+- 根目录 `issue.md` 恢复为维护者原始记录 + 指向 `issue-summary.md` 的链接；`docs/README.md` 增加索引；
+  `docs/issue-tracker.md` 顶部指针改为 issue-summary.md。
+- `docs/features.md`：WAF 增加 BlazeHTTP 回归测试（33,669 条黑白样本，检出率/误报率/准确率/耗时），
+  新增 W-9（1–1.5 周）与 CI 阈值门禁；P3 估时 8–10 周 → 10–12 周、总量 6–8 → 7–9 个月；U-31 备注可先接 CI。
+
+### 问题汇总修订：zoom-range 与心跳刷新
+- A-03 澄清：zoom-range 是**数值区间过滤**（按请求量 min/max 过滤显示的区域/节点），不是地图缩放；
+  地图保持不缩放，同时过滤 (0,0) 与空坐标。D-A3 与验收口径同步更新。
+- A-09 调整为相对时间每 1s 本地刷新（不额外请求），节点列表 20s 轮询保持不变。
+
+### 决策收尾：音频推流暂缓、16 MiB 口径确认、新增 A-14
+- docs/features.md：NF-04 音频推流标记**暂缓**（D-4），P4 从路线图移除；总量 7–9 → **6–7 个月**；
+  §8 的音频协议问题标记搁置。D-3 确认为「每站点静态资源**总量** 16 MiB」。
+- docs/issue-summary.md：Q-1/Q-2 关闭（§4 改为已确认），新增 **A-14**：地理图宽高比难受 +
+  `GeoMap.vue:301` 的「SafeLine 2D」品牌字样需去掉；UI 问题 15 → 16 条，批次 1 与验收口径同步。
+- 根目录 issue.md 原始记录追加第 14 条。
+
+### 面板问题 A-01～A-14 实现（2026-12-04）
+- 概览布局（A-01/A-02）：指标区右侧改为「请求/响应字节卡 + 实时 QPS」固定列；字节卡两列紧凑排布；
+  `.dashboard-map-grid` 子项补 `min-width: 0` 并在 1320px 断点堆叠；统一 `.card-header` 高度。
+- 地理分布（A-03/A-14）：新增请求量 min/max 区间过滤（两段 slider，不改地图缩放，重置恢复全量），
+  过滤空坐标与 (0,0) 光点；容器固定 `aspect-ratio: 16/9`（窄屏 4/3），footer 仅保留 `Apache ECharts`，
+  注释中的第三方品牌一并移除。
+- 证书签发阶段（A-05）：迁移 0008 增加 `certificates.issuance_stage`/`issuance_stage_at`；
+  vendor acmex 增加可选 `with_progress` 回调（account/order/challenge/dns/validation/issue/download/done），
+  阶段写入单调递增；证书页展示步骤条与阶段更新时间。
+- 访问日志筛选（A-06）：`/api/logs` 新增 `status`、`host`、`remote_addr`、`path`、`website_id`、
+  `invalid_host`、`header`、`from`、`to`，保留服务端分页（`count(*) OVER ()` 单次查询）；
+  前端改为服务端筛选表单并移除客户端过滤；迁移 0008 增加 host、未匹配站点与 headers GIN 索引。
+- 节点（A-07/A-08/A-09）：`/api/gateways` 默认 `active_days=7`、`0` 返回全量，前端「显示历史节点」开关；
+  卡片名称为标题、节点 ID 为可复制副行；最后心跳显示本地绝对时间 + 每秒本地刷新的相对时间。
+- 设置与 TOTP（A-10/A-11）：设置页改为左侧分组锚点 + 右侧行式表单；新增
+  `GET /api/auth/totp/status`、`POST/DELETE /api/auth/totp/bind`，自助绑定独立
+  `users_client_secrets`（可解绑；创建账号时的 TOTP 不计为“已绑定”；管理员重置 TOTP 会同时清除自助绑定）。
+- 导航与外壳（A-04/A-13）：访问日志从「网站管理」拆出为独立「访问情况」菜单；
+  header 分隔线与侧栏边框对齐；新增桌面侧栏折叠按钮并以 `wg.sidebar` 记忆。
+- 图表主题（A-12）：`chartTheme()` 增加 `--chart-1..6`/`--chart-grid` 两套 palette，所有图表使用统一调色板，
+  QpsChart tooltip 改为纯文本，移除内联颜色字符串。
+- 文档：`docs/issue-summary.md` 将 A-01～A-14 标记完成并更新批次；`docs/issue-tracker.md` 新增 B-32，
+  更新 P-09 / U-26 / schema v8。
+- 验证：`cargo fmt --all`、`cargo clippy --workspace --all-targets`、`cargo test -p dashboard -p shared`、
+  `vue-tsc --build`、oxlint/eslint、prettier、`vite build` 全部通过。

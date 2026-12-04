@@ -8,6 +8,8 @@
 | [gateway.md](gateway.md) | 网关生命周期、路由、协议、缓存、限流、指标 |
 | [certificates.md](certificates.md) | 证书上传、ACME 签发、DNS provider 与 acmex 补丁 |
 | [e2e-realtime.md](e2e-realtime.md) | Nezha gRPC / MCSManager WebSocket 联调记录 |
+| [features.md](features.md) | 新增 Features 规划：静态托管/Worker、WAF/CC/CVE、媒体转发与现状对照 |
+| [issue-summary.md](issue-summary.md) | 当前问题汇总：面板/错误页 15 条、既有技术债、优先级与批次 |
 | [issue-tracker.md](issue-tracker.md) | 功能清单、已知限制、Bug 与风险（维护者 backlog） |
 | [reference/v1-implementation.md](reference/v1-implementation.md) | v1 实现总结，重写时的参考 |
 | [archive/](archive/) | 历史快照，仅作归档，不代表当前状态 |

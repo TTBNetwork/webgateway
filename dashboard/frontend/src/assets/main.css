@@ -1,4 +1,4 @@
-/* WebGateway console — v1 layout with the SafeLine surface language. */
+/* WebGateway console — v1 layout and WebGateway surface language. */
 :root {
   color-scheme: dark;
   --sidebar-width: 224px;
@@ -33,6 +33,13 @@
   --map-land: #2b2b2b;
   --map-stroke: #383838;
   --map-grid: rgba(255, 255, 255, 0.05);
+  --chart-1: #f4d1b4;
+  --chart-2: #38d6c7;
+  --chart-3: #6aa9ff;
+  --chart-4: #d8a23a;
+  --chart-5: #f06a6a;
+  --chart-6: #8e8e93;
+  --chart-grid: rgba(255, 255, 255, 0.06);
 }
 
 [data-theme='light'] {
@@ -61,6 +68,13 @@
   --map-land: #e6e9ed;
   --map-stroke: #d5dae0;
   --map-grid: rgba(0, 0, 0, 0.06);
+  --chart-1: #0fc6c2;
+  --chart-2: #2f6feb;
+  --chart-3: #b7791f;
+  --chart-4: #17a565;
+  --chart-5: #d4483b;
+  --chart-6: #6e6e73;
+  --chart-grid: rgba(0, 0, 0, 0.07);
 }
 
 * {
@@ -201,7 +215,8 @@ ul {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: 188px;
+  /* The header divider then lands exactly on the sidebar border (A-13). */
+  width: calc(var(--sidebar-width) - 18px);
   padding: 0;
   border: 0;
   background: none;
@@ -313,6 +328,87 @@ ul {
 }
 
 .menu-btn {
+  display: none;
+}
+
+/* ---------- collapsed sidebar rail (A-13) ---------- */
+.app-shell.is-collapsed {
+  --sidebar-width: 68px;
+}
+
+.is-collapsed .app-header {
+  padding-left: 0;
+}
+
+.is-collapsed .brand {
+  width: var(--sidebar-width);
+  justify-content: center;
+}
+
+.is-collapsed .brand-name {
+  display: none;
+}
+
+.is-collapsed .header-divider {
+  margin-right: 10px;
+}
+
+.is-collapsed .sidebar {
+  padding: 14px 10px 12px;
+  /* The submenu flyout must be able to leave the rail. */
+  overflow: visible;
+}
+
+.is-collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+
+.is-collapsed .nav-item > span,
+.is-collapsed .nav-caret {
+  display: none;
+}
+
+.is-collapsed .nav-block {
+  position: relative;
+}
+
+.is-collapsed .nav-sub-wrap {
+  display: none;
+}
+
+.is-collapsed .nav-sub-wrap.open {
+  position: absolute;
+  top: -2px;
+  left: calc(100% + 14px);
+  z-index: 80;
+  display: block;
+  width: 184px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
+  opacity: 1;
+  visibility: visible;
+}
+
+.is-collapsed .nav-sub-clip {
+  overflow: visible;
+}
+
+.is-collapsed .nav-sub {
+  margin: 0;
+  padding: 0;
+  border-left: 0;
+}
+
+.is-collapsed .sidebar-footer {
+  justify-content: center;
+  padding: 14px 0 2px;
+}
+
+.is-collapsed .user-copy {
   display: none;
 }
 
@@ -609,9 +705,10 @@ ul {
 
 .card-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 30px;
   margin-bottom: 12px;
 }
 
@@ -913,6 +1010,45 @@ textarea:disabled,
 }
 
 /* ---------- toolbar, search and selects ---------- */
+.log-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.log-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.log-filter-head h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.log-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.log-filter-toggle {
+  justify-content: flex-end;
+}
+
+.log-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.log-filter-actions .muted {
+  margin-right: auto;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -1216,6 +1352,45 @@ tbody tr:hover {
   background: var(--panel-soft);
 }
 
+/* Certificate issuance stage dots (A-05). */
+.issuance-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  margin-top: 6px;
+  max-width: 320px;
+}
+
+.issuance-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.issuance-step i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.issuance-step.done i {
+  background: var(--success);
+}
+
+.issuance-step.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.issuance-step.active i {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 .qps-live {
   gap: 5px;
   padding-left: 6px;
@@ -1323,20 +1498,48 @@ tbody tr:hover {
 /* ---------- dashboard ---------- */
 .v1-metrics {
   display: grid;
-  grid-template-columns: minmax(0, 2.1fr) minmax(220px, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
   gap: 12px;
+  align-items: stretch;
 }
 
 .v1-metric-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(104px, 1fr);
   gap: 12px;
 }
 
-.v1-byte-stack {
+/* Right-hand column of the metrics row: byte counters on top, live QPS
+   below (A-01). Keeping it a fixed-ish track prevents the QPS header from
+   widening the whole page at 1600x900. */
+.v1-metrics-side {
   display: grid;
-  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
+}
+
+.v1-byte-card {
+  min-height: 0;
+  padding: 12px 14px;
+}
+
+.v1-qps-card {
+  min-height: 240px;
+}
+
+.v1-qps-card .qps-chart {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 130px;
+}
+
+.v1-qps-card .qps-echart {
+  flex: 1;
+  height: auto;
+  min-height: 130px;
 }
 
 .v1-metric-card {
@@ -1414,15 +1617,13 @@ tbody tr:hover {
 
 .dashboard-map-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
   gap: 12px;
   align-items: stretch;
 }
 
-.dashboard-stack {
-  display: grid;
-  gap: 12px;
-  align-content: start;
+.dashboard-map-grid > * {
+  min-width: 0;
 }
 
 .qps-card {
@@ -1473,8 +1674,20 @@ tbody tr:hover {
   font-size: 10px;
 }
 
+.traffic-card {
+  display: flex;
+  flex-direction: column;
+}
+
 .traffic-card .card-header {
   margin-bottom: 4px;
+}
+
+.traffic-card .chart {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .qps-error {
@@ -1532,6 +1745,47 @@ tbody tr:hover {
   font-size: 11px;
 }
 
+/* Numeric request-count filter (zoom-range). The map itself is not zoomed;
+   the two sliders narrow the aggregated regions drawn on it. */
+.geo-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 0 16px 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.geo-filter-label {
+  white-space: nowrap;
+}
+
+.geo-range {
+  display: grid;
+  flex: 1 1 180px;
+  gap: 2px;
+  max-width: 300px;
+  min-width: 140px;
+}
+
+.geo-range input[type='range'] {
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.geo-filter-value {
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+.geo-filters .btn {
+  height: 24px;
+}
+
 .geo-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 200px;
@@ -1543,7 +1797,8 @@ tbody tr:hover {
 
 .geo-canvas {
   position: relative;
-  min-height: 350px;
+  aspect-ratio: 16 / 9;
+  min-height: 0;
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--map-water);
@@ -1553,11 +1808,16 @@ tbody tr:hover {
   display: block;
   width: 100%;
   height: 100%;
-  min-height: 350px;
 }
 
+/* The ECharts container fills the aspect-ratio box, so the map keeps its
+   proportions at every card width instead of being squeezed by a 350px
+   min-height (A-14). */
 .geo-echart {
-  min-height: 350px;
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
 }
 
 .geo-ranking {
@@ -1889,6 +2149,39 @@ tbody tr:hover {
   gap: 14px;
 }
 
+.gateway-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gateway-id {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  background: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.gateway-id:hover {
+  color: var(--accent);
+}
+
+.gateway-heartbeat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  white-space: normal;
+}
+
 .gateway-head {
   display: flex;
   align-items: flex-start;
@@ -1900,6 +2193,184 @@ tbody tr:hover {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* ---------- settings sections (A-11) ---------- */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.settings-nav {
+  position: sticky;
+  top: calc(var(--header-height) + 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px;
+}
+
+.settings-nav button {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: none;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav button:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+
+.settings-nav button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.settings-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.settings-panel {
+  padding: 16px 18px;
+}
+
+.settings-panel-head {
+  margin-bottom: 4px;
+}
+
+.settings-panel-head h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-panel-head p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 42%);
+  align-items: center;
+  gap: 12px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.settings-form > .settings-field:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.settings-field-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-field-label {
+  font-size: 13px;
+}
+
+.settings-field-desc {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.settings-field-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-field-control .input {
+  flex: 1 1 200px;
+}
+
+.settings-meta {
+  margin-top: 4px;
+}
+
+.settings-prompt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
+.settings-prompt strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.settings-prompt p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.settings-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.settings-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.settings-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-secret-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.settings-secret-url {
+  max-height: 76px;
+  overflow: auto;
 }
 
 .setting-row {
@@ -2431,6 +2902,20 @@ body.modal-open {
 }
 
 /* ---------- responsive ---------- */
+@media (max-width: 1440px) {
+  .v1-metrics {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
+  }
+}
+
+@media (max-width: 1320px) {
+  /* The map card and the IP/QPS column no longer fit side by side without
+     squeezing the 300px minimum track; stack them before they overflow. */
+  .dashboard-map-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 1180px) {
   .site-grid {
     grid-template-columns: 1fr;
@@ -2442,15 +2927,15 @@ body.modal-open {
     grid-template-columns: 1fr;
   }
 
-  .dashboard-stack {
-    grid-template-columns: 1fr;
-  }
-
   .v1-metrics {
     grid-template-columns: 1fr;
   }
 
-  .v1-byte-stack {
+  .log-filter-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .v1-metrics-side {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: none;
   }
@@ -2464,10 +2949,8 @@ body.modal-open {
     border-left: 0;
   }
 
-  .geo-canvas,
-  .geo-canvas svg,
-  .geo-echart {
-    min-height: 320px;
+  .geo-canvas {
+    aspect-ratio: 16 / 9;
   }
 
   .qps-echart {
@@ -2488,6 +2971,10 @@ body.modal-open {
     display: inline-grid;
     order: -1;
     margin-right: 4px;
+  }
+
+  .collapse-btn {
+    display: none;
   }
 
   .brand {
@@ -2565,8 +3052,12 @@ body.modal-open {
     grid-template-columns: 1fr;
   }
 
-  .v1-byte-stack {
+  .v1-metrics-side {
     grid-template-columns: 1fr;
+  }
+
+  .log-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .v1-metric-card {
@@ -2585,6 +3076,24 @@ body.modal-open {
   .gateway-grid,
   .settings-grid {
     grid-template-columns: 1fr;
+  }
+
+  .settings-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .settings-field {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-field-control {
+    justify-content: flex-start;
   }
 
   .form-grid,
@@ -2609,10 +3118,8 @@ body.modal-open {
     grid-template-columns: 1fr;
   }
 
-  .geo-canvas,
-  .geo-canvas svg,
-  .geo-echart {
-    min-height: 230px;
+  .geo-canvas {
+    aspect-ratio: 4 / 3;
   }
 
   .geo-footer {
@@ -2635,6 +3142,14 @@ body.modal-open {
 }
 
 @media (max-width: 640px) {
+  .log-filter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .log-filter-actions {
+    flex-wrap: wrap;
+  }
+
   .site-card {
     grid-template-columns: 1fr;
   }

@@ -14,6 +14,7 @@ const paths: Record<string, string> = {
   settings: 'M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z',
   logout: 'M10 17l5-5-5-5v3H3v4h7v3zM14 3h7v18h-7v-2h5V5h-5V3z',
   menu: 'M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z',
+  panel: 'M3 4h18v16H3V4zm2 2v12h5V6H5zm7 0v12h7V6h-7z',
   sun: 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM11 1h2v3h-2V1zm0 19h2v3h-2v-3zM1 11h3v2H1v-2zm19 0h3v2h-3v-2zM4.2 5.6 5.6 4.2l2.1 2.1-1.4 1.4-2.1-2.1zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1zm2.1-13.5 1.4 1.4-2.1 2.1-1.4-1.4 2.1-2.1zM4.2 18.4l2.1-2.1 1.4 1.4-2.1 2.1-1.4-1.4z',
   moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   refresh: 'M12 4a8 8 0 0 1 7.4 5H22l-4 4-4-4h2.6A6 6 0 1 0 18 16h2a8 8 0 1 1-8-12z',

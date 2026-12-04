@@ -14,6 +14,7 @@ axum.workspace = true
 data-encoding = "2.11.1"
 geoip2 = "0.1.8"
 getrandom = "0.4.3"
+jiff = "0.2"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 serde.workspace = true
 serde_json.workspace = true

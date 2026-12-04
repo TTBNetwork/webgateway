@@ -32,11 +32,26 @@ export function formatDate(value: string | null | undefined): string {
   }).format(date)
 }
 
-export function formatRelative(value: string | null | undefined): string {
+export function formatDateTime(value: string | null | undefined): string {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
-  const seconds = Math.round((date.getTime() - Date.now()) / 1000)
+  return new Intl.DateTimeFormat(locale(), {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  }).format(date)
+}
+
+// Relative time against `nowMs` so callers can re-render it once per second
+// without issuing another request (A-09).
+export function formatRelative(
+  value: string | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const seconds = Math.round((date.getTime() - nowMs) / 1000)
   const formatter = new Intl.RelativeTimeFormat(locale(), { numeric: 'auto' })
   const ranges: Array<[Intl.RelativeTimeFormatUnit, number]> = [
     ['second', 60],

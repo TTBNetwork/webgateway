@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import EChart from './EChart.vue'
 import worldData from '../assets/world-map.json'
 import type { GeoNode } from '../api'
@@ -21,8 +21,8 @@ interface WorldMap {
 
 const world = worldData as unknown as WorldMap
 
-// The map asset is SafeLine's Apache ECharts world map. Its Natural Earth
-// short names differ from our ISO lookup for these eight countries.
+// The bundled Apache ECharts Natural Earth world map uses short names that
+// differ from our ISO lookup for these eight countries.
 const ECHARTS_ALIASES: Record<string, string> = {
   US: 'United States',
   SZ: 'Swaziland',
@@ -43,6 +43,16 @@ function worldMapName(country: WorldCountry): string {
   return alias ?? country.name
 }
 
+/** Reject missing and (0, 0) coordinates so nothing is plotted off Africa. */
+function usableCoord(coord: [number, number] | null | undefined): coord is [number, number] {
+  return (
+    Array.isArray(coord) &&
+    Number.isFinite(coord[0]) &&
+    Number.isFinite(coord[1]) &&
+    !(coord[0] === 0 && coord[1] === 0)
+  )
+}
+
 const props = withDefaults(
   defineProps<{
     countries: Record<string, number>
@@ -60,26 +70,76 @@ const scopeOptions = computed(() => [
 ])
 
 const mapName = computed(() => (scope.value === 'china' ? 'china' : 'world'))
+const isChina = computed(() => scope.value === 'china')
 
-const normalized = computed(() => {
+// Raw (unfiltered) aggregates for the active scope.
+const rawCountries = computed(() => {
   const result: { code: string; count: number; feature: WorldCountry }[] = []
   for (const [rawCode, count] of Object.entries(props.countries)) {
     const code = rawCode.toUpperCase()
     if (!(count > 0)) continue
-    const feature = world.countries.find((country) => country.iso === code && country.coord)
+    const feature = world.countries.find(
+      (country) => country.iso === code && usableCoord(country.coord),
+    )
     if (feature) result.push({ code, count, feature })
   }
   return result.sort((a, b) => b.count - a.count)
 })
 
-const provinceItems = computed(() =>
+const rawProvinces = computed(() =>
   Object.entries(props.provinces)
     .filter(([, count]) => count > 0)
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count),
 )
 
-const isChina = computed(() => scope.value === 'china')
+// Numeric request-count range filter (not map zoom): only regions whose
+// request count falls inside [min, max] are drawn. The data is already
+// aggregated client-side, so filtering does not add a request (A-03/D-A3).
+const range = ref<[number, number] | null>(null)
+const scopeMax = computed(() =>
+  Math.max(
+    1,
+    ...(isChina.value
+      ? rawProvinces.value.map((item) => item.count)
+      : rawCountries.value.map((item) => item.count)),
+  ),
+)
+const rangeMin = computed(() => Math.min(range.value?.[0] ?? 0, scopeMax.value))
+const rangeMax = computed(() =>
+  Math.max(rangeMin.value, Math.min(range.value?.[1] ?? scopeMax.value, scopeMax.value)),
+)
+const rangeActive = computed(
+  () => range.value !== null && (rangeMin.value > 0 || rangeMax.value < scopeMax.value),
+)
+
+function inRange(count: number): boolean {
+  return count >= rangeMin.value && count <= rangeMax.value
+}
+
+function setRangeMin(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  range.value = [Math.min(Math.max(0, Math.round(value)), rangeMax.value), rangeMax.value]
+}
+
+function setRangeMax(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  range.value = [rangeMin.value, Math.max(rangeMin.value, Math.round(value))]
+}
+
+function resetRange(): void {
+  range.value = null
+}
+
+watch(scope, () => {
+  range.value = null
+})
+
+const normalized = computed(() => rawCountries.value.filter((item) => inRange(item.count)))
+const provinceItems = computed(() => rawProvinces.value.filter((item) => inRange(item.count)))
+
 const regionCount = computed(() =>
   isChina.value ? provinceItems.value.length : normalized.value.length,
 )
@@ -122,7 +182,7 @@ const sourceMarkers = computed(() =>
   isChina.value
     ? []
     : normalized.value.flatMap((item) =>
-        item.feature.coord
+        usableCoord(item.feature.coord)
           ? [
               {
                 name: countryName(item.feature),
@@ -138,7 +198,9 @@ const nodeMarkers = computed(() => {
   const seen = new Map<string, number>()
   return props.nodes.flatMap((node) => {
     const code = (node.country ?? '').toUpperCase()
-    const feature = world.countries.find((country) => country.iso === code && country.coord)
+    const feature = world.countries.find(
+      (country) => country.iso === code && usableCoord(country.coord),
+    )
     if (!feature?.coord) return []
     const index = seen.get(code) ?? 0
     seen.set(code, index + 1)
@@ -157,6 +219,7 @@ const onlineNodes = computed(() => props.nodes.filter((node) => node.online).len
 const option = computed<Record<string, unknown>>(() => {
   const theme = chartTheme()
   return {
+    color: theme.palette,
     backgroundColor: 'transparent',
     animationDuration: 420,
     tooltip: {
@@ -181,9 +244,11 @@ const option = computed<Record<string, unknown>>(() => {
     visualMap: {
       show: false,
       min: 0,
-      max: maxSource.value,
+      max: scopeMax.value,
       seriesIndex: 0,
-      inRange: { color: [theme.mapLand, theme.accent] },
+      inRange: {
+        color: [theme.mapLand, theme.palette[0], theme.palette[1], theme.palette[2]],
+      },
     },
     geo: {
       map: mapName.value,
@@ -218,7 +283,11 @@ const option = computed<Record<string, unknown>>(() => {
         data: sourceMarkers.value,
         symbolSize: (value: number[]) => 4 + Math.sqrt((value[2] ?? 1) / maxSource.value) * 10,
         rippleEffect: { brushType: 'stroke', scale: 2.6, period: 3.4 },
-        itemStyle: { color: theme.accent, shadowBlur: 8, shadowColor: theme.accent },
+        itemStyle: {
+          color: theme.palette[1],
+          shadowBlur: 8,
+          shadowColor: theme.palette[1],
+        },
         zlevel: 2,
       },
       {
@@ -228,7 +297,11 @@ const option = computed<Record<string, unknown>>(() => {
         data: nodeMarkers.value,
         symbolSize: 7,
         rippleEffect: { brushType: 'stroke', scale: 2.2, period: 3 },
-        itemStyle: { color: theme.teal, shadowBlur: 8, shadowColor: theme.teal },
+        itemStyle: {
+          color: theme.palette[2],
+          shadowBlur: 8,
+          shadowColor: theme.palette[2],
+        },
         zlevel: 2,
       },
     ],
@@ -258,6 +331,43 @@ const option = computed<Record<string, unknown>>(() => {
       </div>
     </div>
 
+    <div class="geo-filters">
+      <span class="geo-filter-label">{{ t('dashboard.geoRange') }}</span>
+      <div class="geo-range">
+        <input
+          type="range"
+          min="0"
+          :max="scopeMax"
+          step="1"
+          :value="rangeMin"
+          :aria-label="t('dashboard.geoRange') + ' min'"
+          @input="setRangeMin"
+        />
+        <input
+          type="range"
+          min="0"
+          :max="scopeMax"
+          step="1"
+          :value="rangeMax"
+          :aria-label="t('dashboard.geoRange') + ' max'"
+          @input="setRangeMax"
+        />
+      </div>
+      <span class="geo-filter-value">
+        {{
+          rangeActive
+            ? t('dashboard.geoRangeBound', {
+                min: formatNumber(rangeMin),
+                max: formatNumber(rangeMax),
+              })
+            : t('dashboard.geoRangeAll')
+        }}
+      </span>
+      <button v-if="rangeActive" class="btn text small" type="button" @click="resetRange">
+        {{ t('dashboard.geoRangeReset') }}
+      </button>
+    </div>
+
     <div class="geo-body">
       <div class="geo-canvas">
         <EChart :option="option" :map-name="mapName" class="geo-echart" />
@@ -265,6 +375,10 @@ const option = computed<Record<string, unknown>>(() => {
         <div v-if="!configured" class="geo-notice">
           <strong>{{ t('dashboard.geoUnconfigured') }}</strong>
           <span>{{ t('dashboard.geoUnconfiguredHint') }}</span>
+        </div>
+        <div v-else-if="rangeActive && !totalSources" class="geo-notice">
+          <strong>{{ t('dashboard.geoRangeEmpty') }}</strong>
+          <span>{{ t('dashboard.geoRangeReset') }}</span>
         </div>
         <div v-else-if="!totalSources" class="geo-notice">
           <strong>{{ isChina ? t('dashboard.geoEmptyChina') : t('dashboard.geoEmpty') }}</strong>
@@ -298,7 +412,7 @@ const option = computed<Record<string, unknown>>(() => {
       <span v-if="!isChina"
         >{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span
       >
-      <span class="geo-attribution">SafeLine 2D · Apache ECharts</span>
+      <span class="geo-attribution">Apache ECharts</span>
     </footer>
   </section>
 </template>

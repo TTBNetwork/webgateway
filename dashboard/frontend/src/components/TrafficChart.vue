@@ -32,6 +32,7 @@ const maxValue = computed(() => Math.max(1, ...props.points.map((point) => point
 const option = computed<Record<string, unknown>>(() => {
   const theme = chartTheme()
   return {
+    color: theme.palette,
     animationDuration: 320,
     animationEasing: 'cubicOut',
     grid: { left: 4, right: 4, top: 12, bottom: 6, containLabel: false },
@@ -69,7 +70,7 @@ const option = computed<Record<string, unknown>>(() => {
         smooth: 0.28,
         showSymbol: false,
         data: props.points.map((point) => point.requests),
-        lineStyle: { color: theme.accent, width: 2.2 },
+        lineStyle: { color: theme.palette[0], width: 2.2 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -78,8 +79,8 @@ const option = computed<Record<string, unknown>>(() => {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: theme.accent + '55' },
-              { offset: 1, color: theme.accent + '00' },
+              { offset: 0, color: theme.palette[0] + '55' },
+              { offset: 1, color: theme.palette[0] + '00' },
             ],
           },
         },

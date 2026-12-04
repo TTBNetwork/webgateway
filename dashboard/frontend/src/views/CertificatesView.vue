@@ -7,7 +7,7 @@ import SelectField from '../components/SelectField.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, type Certificate, type DnsProvider } from '../api'
 import { usePolling } from '../composables/usePolling'
-import { daysUntil, errorMessage, formatDate } from '../format'
+import { daysUntil, errorMessage, formatDate, formatRelative } from '../format'
 import { t } from '../i18n'
 import { notifySuccess } from '../toast'
 
@@ -57,6 +57,35 @@ function statusLabel(status: CertStatus): string {
   if (status === 'expiring') return t('certs.expiring')
   if (status === 'expired') return t('certs.expired')
   return t('certs.unknown')
+}
+
+// Ordered ACME stages shown while a certificate is being issued (A-05).
+const issuanceSteps = ['account', 'order', 'challenge', 'dns', 'validation', 'issue', 'download']
+
+function stageIndex(item: Certificate): number {
+  if (item.issuance_stage === 'done') return issuanceSteps.length
+  return issuanceSteps.indexOf(item.issuance_stage ?? '')
+}
+
+function stageLabel(stage: string): string {
+  switch (stage) {
+    case 'account':
+      return t('certs.stage.account')
+    case 'order':
+      return t('certs.stage.order')
+    case 'challenge':
+      return t('certs.stage.challenge')
+    case 'dns':
+      return t('certs.stage.dns')
+    case 'validation':
+      return t('certs.stage.validation')
+    case 'issue':
+      return t('certs.stage.issue')
+    case 'download':
+      return t('certs.stage.download')
+    default:
+      return t('certs.stage.queued')
+  }
 }
 
 function expiryHint(expires: string | null): string {
@@ -228,6 +257,26 @@ usePolling(load, 20_000)
                 />
                 <div v-if="item.last_error" class="small-text text-danger" style="margin-top: 4px">
                   {{ item.last_error }}
+                </div>
+                <div v-if="certificateStatus(item) === 'pending'" class="issuance-steps">
+                  <span
+                    v-for="(step, index) in issuanceSteps"
+                    :key="step"
+                    class="issuance-step"
+                    :class="{
+                      done: stageIndex(item) > index,
+                      active: stageIndex(item) === index,
+                    }"
+                  >
+                    <i aria-hidden="true"></i>
+                    <span>{{ stageLabel(step) }}</span>
+                  </span>
+                </div>
+                <div
+                  v-if="certificateStatus(item) === 'pending' && item.issuance_stage_at"
+                  class="small-text muted"
+                >
+                  {{ t('certs.stageAt') }} {{ formatRelative(item.issuance_stage_at) }}
                 </div>
               </td>
               <td class="muted">

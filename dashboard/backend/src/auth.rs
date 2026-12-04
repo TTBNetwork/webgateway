@@ -454,6 +454,11 @@ pub async fn delete_user(database: &Database, id: &str) -> anyhow::Result<bool> 
 pub async fn reset_totp(database: &Database, id: &str) -> anyhow::Result<Option<String>> {
     let secret = new_totp_secret()?;
     let sealed_secret = shared::crypto::seal(&secret)?;
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the TOTP reset transaction")?;
     let result = sqlx::query(
         "UPDATE users
             SET totp_secret = $2, token_version = token_version + 1
@@ -461,13 +466,125 @@ pub async fn reset_totp(database: &Database, id: &str) -> anyhow::Result<Option<
     )
     .bind(id)
     .bind(&sealed_secret)
-    .execute(database.pool())
+    .execute(&mut *tx)
     .await
     .context("failed to reset the TOTP secret")?;
     if result.rows_affected() == 0 {
+        tx.rollback()
+            .await
+            .context("failed to roll back the TOTP reset")?;
         return Ok(None);
     }
+    // An administrator reset replaces every TOTP factor for the account, so a
+    // stale self-service enrollment must not survive it (A-10 verification:
+    // reset returns the user to the unbound state).
+    sqlx::query("DELETE FROM users_client_secrets WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .context("failed to clear the self-service TOTP secret")?;
+    tx.commit()
+        .await
+        .context("failed to commit the TOTP reset")?;
     Ok(Some(secret))
+}
+
+/// Enrollment state of the current user's independent TOTP secret.
+#[derive(Debug, Clone, Serialize)]
+pub struct TotpStatus {
+    /// True once a client secret exists in users_client_secrets. The account's
+    /// bootstrap secret in users.totp_secret is not counted: binding must
+    /// create a separate secret so it can be removed without locking the user
+    /// out (mnt/system secrets stay valid).
+    pub bound: bool,
+    pub enrolled_at: Option<String>,
+    pub devices: i64,
+}
+
+pub async fn totp_status(database: &Database, user_id: &str) -> anyhow::Result<TotpStatus> {
+    let row = sqlx::query(
+        "SELECT count(*)::bigint AS devices,
+                to_char(min(created_at), 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS enrolled_at
+           FROM users_client_secrets
+          WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(database.pool())
+    .await
+    .context("failed to read the TOTP enrollment state")?;
+    let devices: i64 = row.try_get("devices")?;
+    Ok(TotpStatus {
+        bound: devices > 0,
+        enrolled_at: row.try_get("enrolled_at")?,
+        devices,
+    })
+}
+
+/// Create (or rotate) the user's independent client TOTP secret. Returns the
+/// base32 secret exactly once plus an otpauth:// URI for authenticator apps.
+pub async fn bind_totp(
+    database: &Database,
+    user_id: &str,
+    username: &str,
+) -> anyhow::Result<(String, String)> {
+    let secret = new_totp_secret()?;
+    let sealed = shared::crypto::seal(&secret)?;
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the TOTP binding transaction")?;
+    // One bound device at a time: rebinding rotates the previous secret so a
+    // lost device can be replaced from Settings without an administrator.
+    sqlx::query("DELETE FROM users_client_secrets WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .context("failed to clear the previous TOTP secret")?;
+    sqlx::query("INSERT INTO users_client_secrets (user_id, secret) VALUES ($1, $2)")
+        .bind(user_id)
+        .bind(&sealed)
+        .execute(&mut *tx)
+        .await
+        .context("failed to store the TOTP secret")?;
+    tx.commit()
+        .await
+        .context("failed to commit the TOTP binding")?;
+    Ok((secret.clone(), totp_otpauth_url(&secret, username)))
+}
+
+/// Remove the independent client TOTP secret. The bootstrap secret in
+/// users.totp_secret remains valid, so the user is never locked out.
+pub async fn unbind_totp(database: &Database, user_id: &str) -> anyhow::Result<bool> {
+    let result = sqlx::query("DELETE FROM users_client_secrets WHERE user_id = $1")
+        .bind(user_id)
+        .execute(database.pool())
+        .await
+        .context("failed to remove the TOTP secret")?;
+    Ok(result.rows_affected() > 0)
+}
+
+fn totp_otpauth_url(secret: &str, username: &str) -> String {
+    let label = percent_encode(&format!("WebGateway:{username}"));
+    let issuer = percent_encode("WebGateway");
+    format!(
+        "otpauth://totp/{label}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits=6&period=30"
+    )
+}
+
+/// Minimal RFC 3986 percent-encoding for the otpauth URI (the secret is
+/// base32 and needs no encoding).
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 pub async fn revoke_tokens(database: &Database, id: &str) -> anyhow::Result<bool> {
@@ -649,6 +766,21 @@ mod tests {
         let code = totp.generate(now).to_string();
         assert_eq!(verify_totp_step(&secret, &code), Some(now / 30));
         assert!(verify_totp_step(&secret, "not-a-code").is_none());
+    }
+
+    #[test]
+    fn builds_an_otpauth_uri_for_binding() {
+        let url = totp_otpauth_url("JBSWY3DPEHPK3PXP", "ops+admin@example.com");
+        assert!(url.starts_with("otpauth://totp/WebGateway%3Aops%2Badmin%40example.com?"));
+        assert!(url.contains("secret=JBSWY3DPEHPK3PXP"));
+        assert!(url.contains("issuer=WebGateway"));
+        assert!(url.contains("digits=6"));
+    }
+
+    #[test]
+    fn percent_encodes_non_unreserved_bytes() {
+        assert_eq!(percent_encode("a b/c"), "a%20b%2Fc");
+        assert_eq!(percent_encode("A-Z_0.9~"), "A-Z_0.9~");
     }
 
     #[test]

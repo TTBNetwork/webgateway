@@ -50,6 +50,51 @@ pub struct SigningCertificate {
     pub dns_zone: Option<String>,
 }
 
+/// Stage callback installed on the ACME client. Stages arrive as the vendor
+/// client walks account -> order -> challenge -> dns -> validation -> issue ->
+/// download -> done; the dashboard persists them for the panel step indicator.
+type StageCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+/// Ordered issuance stages stored in certificates.issuance_stage. The array is
+/// also used to keep updates monotonic: a late callback never moves a
+/// certificate backwards (for example dns -> validation -> dns on a
+/// multi-hostname order).
+const ISSUANCE_STAGES: &[&str] = &[
+    "account",
+    "order",
+    "challenge",
+    "dns",
+    "validation",
+    "issue",
+    "download",
+    "done",
+];
+
+/// Record the current issuance stage. Updates are monotonic and only apply to
+/// a row that is still claimed for signing (or to the final "done").
+pub async fn set_stage(database: &Database, id: &str, stage: &str) -> anyhow::Result<()> {
+    if !ISSUANCE_STAGES.contains(&stage) {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE certificates
+            SET issuance_stage = $2, issuance_stage_at = now()
+          WHERE id = $1
+            AND (signing_started_at IS NOT NULL OR $2 = 'done')
+            AND (issuance_stage IS NULL
+                 OR issuance_stage <> 'done'
+                    AND array_position($3::text[], $2)
+                        > array_position($3::text[], issuance_stage))",
+    )
+    .bind(id)
+    .bind(stage)
+    .bind(ISSUANCE_STAGES)
+    .execute(database.pool())
+    .await
+    .context("failed to record the certificate issuance stage")?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct DnsProviderConfig {
     #[serde(default)]
@@ -113,7 +158,9 @@ async fn tick(database: &Database) -> anyhow::Result<()> {
 async fn claim_due(database: &Database) -> anyhow::Result<Option<SigningCertificate>> {
     let row = sqlx::query_as::<_, SigningCertificate>(
         "UPDATE certificates
-            SET signing_started_at = now()
+            SET signing_started_at = now(),
+                issuance_stage = 'account',
+                issuance_stage_at = now()
           WHERE id = (
                 SELECT id
                   FROM certificates
@@ -141,7 +188,9 @@ async fn claim_due(database: &Database) -> anyhow::Result<Option<SigningCertific
 async fn claim_by_id(database: &Database, id: &str) -> anyhow::Result<Option<SigningCertificate>> {
     let row = sqlx::query_as::<_, SigningCertificate>(
         "UPDATE certificates
-            SET signing_started_at = now()
+            SET signing_started_at = now(),
+                issuance_stage = 'account',
+                issuance_stage_at = now()
           WHERE id = $1
             AND (signing_started_at IS NULL
                  OR signing_started_at < now() - make_interval(secs => $2))
@@ -205,7 +254,17 @@ async fn sign_certificate(database: &Database, certificate: SigningCertificate) 
             .execute(database.pool())
             .await
             {
-                Ok(_) => event!(Level::INFO, certificate = %id, "certificate issued"),
+                Ok(_) => {
+                    event!(Level::INFO, certificate = %id, "certificate issued");
+                    if let Err(error) = set_stage(database, &id, "done").await {
+                        event!(
+                            Level::WARN,
+                            certificate = %id,
+                            error = %format!("{error:#}"),
+                            "failed to mark the certificate as done"
+                        );
+                    }
+                }
                 Err(error) => event!(
                     Level::ERROR,
                     certificate = %id,
@@ -244,10 +303,37 @@ async fn sign_certificate(database: &Database, certificate: SigningCertificate) 
     }
 }
 
+/// Build the stage callback forwarded to the ACME client. "done" is skipped
+/// here because the certificate is only done after the issued material is
+/// stored; sign_certificate() writes it at that point.
+fn stage_callback(database: &Database, id: &str) -> StageCallback {
+    let database = database.clone();
+    let id = id.to_string();
+    Arc::new(move |stage| {
+        if stage == "done" {
+            return;
+        }
+        let database = database.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = set_stage(&database, &id, stage).await {
+                event!(
+                    Level::WARN,
+                    certificate = %id,
+                    stage,
+                    error = %format!("{error:#}"),
+                    "failed to record the certificate stage"
+                );
+            }
+        });
+    })
+}
+
 async fn sign_inner(
     database: &Database,
     certificate: &SigningCertificate,
 ) -> anyhow::Result<(String, String, i64)> {
+    let progress = stage_callback(database, &certificate.id);
     let credentials = resolve_dns(
         database,
         certificate.dns_provider_id.as_deref(),
@@ -281,6 +367,7 @@ async fn sign_inner(
             &credentials,
             &certificate.hostnames,
             email.as_deref(),
+            progress.clone(),
         )
         .await
         {
@@ -319,6 +406,7 @@ async fn issue_with_ca(
     credentials: &DnsCredentials,
     hostnames: &[String],
     email: Option<&str>,
+    progress: StageCallback,
 ) -> anyhow::Result<CertificateBundle> {
     let mut config = AcmeConfig::new(candidate.directory).with_tos_agreed(true);
     if let Some(email) = email {
@@ -368,7 +456,9 @@ async fn issue_with_ca(
         }
     };
 
-    let mut client = AcmeClient::with_key_pair(config, key_pair);
+    let stage_hook = progress;
+    let mut client =
+        AcmeClient::with_key_pair(config, key_pair).with_progress(move |stage| (stage_hook)(stage));
     let provider: Arc<dyn DnsProvider> = Arc::new(TencentCloudDnsProvider::new(
         credentials.secret_id.clone(),
         credentials.secret_key.clone(),
@@ -836,7 +926,8 @@ pub async fn mark_for_issue(database: &Database, id: &str) -> anyhow::Result<()>
     }
     sqlx::query(
         "UPDATE certificates
-            SET signing_started_at = NULL, last_error = NULL
+            SET signing_started_at = NULL, last_error = NULL,
+                issuance_stage = NULL, issuance_stage_at = NULL
           WHERE id = $1",
     )
     .bind(id)

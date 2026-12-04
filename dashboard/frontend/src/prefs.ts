@@ -27,9 +27,15 @@ function initialLocale(): Locale {
   return readStorage('wg.locale') === 'en' ? 'en' : 'zh'
 }
 
+function initialSidebarCollapsed(): boolean {
+  return readStorage('wg.sidebar') === 'collapsed'
+}
+
 export const prefs = reactive({
   theme: initialTheme(),
   locale: initialLocale(),
+  /** Desktop sidebar rail state, remembered per browser. */
+  sidebarCollapsed: initialSidebarCollapsed(),
 })
 
 watchEffect(() => {
@@ -37,4 +43,5 @@ watchEffect(() => {
   document.documentElement.lang = prefs.locale === 'zh' ? 'zh-CN' : 'en'
   writeStorage('wg.theme', prefs.theme)
   writeStorage('wg.locale', prefs.locale)
+  writeStorage('wg.sidebar', prefs.sidebarCollapsed ? 'collapsed' : 'expanded')
 })

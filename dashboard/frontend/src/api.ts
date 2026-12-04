@@ -85,6 +85,9 @@ export interface Certificate {
   last_error: string | null
   status: CertificateStatus
   signing_started_at: string | null
+  /** ACME step currently running; null for uploaded or unclaimed rows. */
+  issuance_stage: string | null
+  issuance_stage_at: string | null
   expires_at: string | null
   created_at: string
 }
@@ -175,6 +178,30 @@ export interface DnsProviderInput {
 
 export interface AcmeProxy {
   url: string | null
+}
+
+export interface TotpStatus {
+  bound: boolean
+  enrolled_at: string | null
+  devices: number
+}
+
+export interface TotpBindResult {
+  bound: boolean
+  secret: string
+  otpauth_url: string
+}
+
+export interface LogFilters {
+  status?: number
+  host?: string
+  remote_addr?: string
+  path?: string
+  website_id?: string
+  invalid_host?: boolean
+  header?: string
+  from?: string
+  to?: string
 }
 
 export interface LoginResponse {
@@ -316,9 +343,33 @@ export const api = {
   ) => send<{ updated: boolean }>('gateways/' + encodeURIComponent(id), 'PATCH', payload),
   deleteGateway: (id: string) =>
     send<{ deleted: boolean }>('gateways/' + encodeURIComponent(id), 'DELETE'),
-  gateways: () => request<Items<Gateway>>('gateways').then((value) => value.items),
+  gateways: (activeDays = 7) =>
+    request<Items<Gateway> & { active_days: number }>(
+      'gateways?active_days=' + String(activeDays),
+    ).then((value) => value.items),
   logs: (limit: number) =>
     request<Items<AccessLog>>('logs?limit=' + String(limit)).then((value) => value.items),
-  logsPage: (limit: number, page: number) =>
-    request<Paged<AccessLog>>('logs?limit=' + String(limit) + '&page=' + String(page)),
+  logsPage: (limit: number, page: number, filters: LogFilters = {}) => {
+    const params = new URLSearchParams()
+    params.set('limit', String(limit))
+    params.set('page', String(page))
+    const optional: Array<[string, string | number | boolean | undefined]> = [
+      ['status', filters.status],
+      ['host', filters.host],
+      ['remote_addr', filters.remote_addr],
+      ['path', filters.path],
+      ['website_id', filters.website_id],
+      ['invalid_host', filters.invalid_host === true ? 'true' : undefined],
+      ['header', filters.header],
+      ['from', filters.from],
+      ['to', filters.to],
+    ]
+    for (const [key, value] of optional) {
+      if (value !== undefined && value !== '') params.set(key, String(value))
+    }
+    return request<Paged<AccessLog>>('logs?' + params.toString())
+  },
+  totpStatus: () => request<TotpStatus>('auth/totp/status'),
+  bindTotp: () => send<TotpBindResult>('auth/totp/bind', 'POST'),
+  unbindTotp: () => send<{ unbound: boolean; bound: boolean }>('auth/totp/bind', 'DELETE'),
 }

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import AppModal from '../components/AppModal.vue'
 import SelectField from '../components/SelectField.vue'
 import StatusBadge from '../components/StatusBadge.vue'
-import { api, type AccessLog } from '../api'
+import ToggleSwitch from '../components/ToggleSwitch.vue'
+import { api, type AccessLog, type LogFilters } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatBytes, formatDate } from '../format'
 import { t } from '../i18n'
@@ -13,35 +14,33 @@ import { t } from '../i18n'
 const items = ref<AccessLog[]>([])
 const loading = ref(false)
 const error = ref('')
-const search = ref('')
 const limit = ref(50)
 const page = ref(1)
 const total = ref(0)
 const selected = ref<AccessLog | null>(null)
+
+// Draft filter inputs; applied on submit so typing does not fire a request per
+// keystroke. All filtering happens server-side (A-06).
+const draft = reactive({
+  status: '',
+  host: '',
+  remote_addr: '',
+  path: '',
+  header: '',
+  from: '',
+  to: '',
+  invalid_host: false,
+})
+const applied = ref<LogFilters>({})
+const appliedCount = computed(
+  () => Object.values(applied.value).filter((value) => value !== undefined && value !== '').length,
+)
 
 const limitOptions = [
   { value: 50, label: '50' },
   { value: 100, label: '100' },
   { value: 200, label: '200' },
 ]
-
-const filtered = computed(() => {
-  const needle = search.value.trim().toLowerCase()
-  if (!needle) return items.value
-  return items.value.filter((item) => {
-    const haystack = [
-      item.host,
-      item.path,
-      item.remote_addr,
-      item.method,
-      String(item.status ?? ''),
-      item.website_id ?? '',
-    ]
-      .join(' ')
-      .toLowerCase()
-    return haystack.includes(needle)
-  })
-})
 
 function headers(value: Record<string, unknown> | null): Array<[string, string]> {
   if (!value) return []
@@ -53,11 +52,34 @@ function headers(value: Record<string, unknown> | null): Array<[string, string]>
 
 const pages = computed(() => Math.max(1, Math.ceil(total.value / limit.value)))
 
+function iso(value: string): string | undefined {
+  if (!value) return undefined
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+function buildFilters(): LogFilters {
+  const filters: LogFilters = {}
+  const status = draft.status.trim()
+  if (status) {
+    const parsed = Number(status)
+    if (Number.isFinite(parsed)) filters.status = parsed
+  }
+  if (draft.host.trim()) filters.host = draft.host.trim()
+  if (draft.remote_addr.trim()) filters.remote_addr = draft.remote_addr.trim()
+  if (draft.path.trim()) filters.path = draft.path.trim()
+  if (draft.header.trim()) filters.header = draft.header.trim()
+  if (draft.from) filters.from = iso(draft.from)
+  if (draft.to) filters.to = iso(draft.to)
+  if (draft.invalid_host) filters.invalid_host = true
+  return filters
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await api.logsPage(limit.value, page.value)
+    const result = await api.logsPage(limit.value, page.value, applied.value)
     items.value = result.items
     total.value = result.total
     if (items.value.length === 0 && page.value > 1) {
@@ -80,29 +102,125 @@ watch(limit, () => {
 watch(page, () => {
   void load()
 })
+
+function applyFilters(): void {
+  applied.value = buildFilters()
+  if (page.value === 1) {
+    void load()
+  } else {
+    page.value = 1
+  }
+}
+
+function resetFilters(): void {
+  draft.status = ''
+  draft.host = ''
+  draft.remote_addr = ''
+  draft.path = ''
+  draft.header = ''
+  draft.from = ''
+  draft.to = ''
+  draft.invalid_host = false
+  applied.value = {}
+  if (page.value === 1) {
+    void load()
+  } else {
+    page.value = 1
+  }
+}
 </script>
 
 <template>
   <div class="page">
     <header class="page-head">
       <h2>{{ t('logs.title') }}</h2>
+      <div class="page-actions">
+        <label class="select-box">
+          <span>{{ t('logs.limit') }}</span>
+          <SelectField v-model="limit" :options="limitOptions" />
+        </label>
+        <div class="pager">
+          <button class="btn small" type="button" :disabled="page <= 1" @click="page--">‹</button>
+          <span>{{ page }} / {{ pages }}</span>
+          <button class="btn small" type="button" :disabled="page >= pages" @click="page++">
+            ›
+          </button>
+        </div>
+      </div>
     </header>
 
-    <div class="toolbar">
-      <label class="search-box">
-        <AppIcon name="search" :size="15" />
-        <input v-model="search" type="search" :placeholder="t('logs.search')" />
-      </label>
-      <label class="select-box">
-        <span>{{ t('logs.limit') }}</span>
-        <SelectField v-model="limit" :options="limitOptions" />
-      </label>
-      <div class="pager">
-        <button class="btn small" :disabled="page <= 1" @click="page--">‹</button>
-        <span>{{ page }} / {{ pages }}</span>
-        <button class="btn small" :disabled="page >= pages" @click="page++">›</button>
+    <form class="card log-filters" @submit.prevent="applyFilters">
+      <div class="log-filter-head">
+        <h3>{{ t('logs.filters') }}</h3>
+        <span class="muted small-text">{{ t('logs.serverPaged') }}</span>
       </div>
-    </div>
+
+      <div class="log-filter-grid">
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterStatus') }}</span>
+          <input
+            v-model="draft.status"
+            class="input"
+            inputmode="numeric"
+            :placeholder="t('logs.filterStatusPlaceholder')"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterHost') }}</span>
+          <input
+            v-model="draft.host"
+            class="input"
+            :placeholder="t('logs.filterHostPlaceholder')"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterRemote') }}</span>
+          <input
+            v-model="draft.remote_addr"
+            class="input mono"
+            :placeholder="t('logs.filterRemotePlaceholder')"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterPath') }}</span>
+          <input
+            v-model="draft.path"
+            class="input mono"
+            :placeholder="t('logs.filterPathPlaceholder')"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterHeader') }}</span>
+          <input
+            v-model="draft.header"
+            class="input mono"
+            :placeholder="t('logs.filterHeaderPlaceholder')"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterFrom') }}</span>
+          <input v-model="draft.from" class="input" type="datetime-local" />
+        </label>
+        <label class="field">
+          <span class="field-label">{{ t('logs.filterTo') }}</span>
+          <input v-model="draft.to" class="input" type="datetime-local" />
+        </label>
+        <div class="field log-filter-toggle">
+          <ToggleSwitch v-model="draft.invalid_host" :label="t('logs.filterInvalidHost')" />
+        </div>
+      </div>
+
+      <div class="log-filter-actions">
+        <span class="muted small-text">
+          {{ t('logs.total', { total }) }}
+          <template v-if="appliedCount > 0">· {{ appliedCount }}</template>
+        </span>
+        <button class="btn text" type="button" @click="resetFilters">
+          {{ t('logs.reset') }}
+        </button>
+        <button class="btn primary" type="submit">{{ t('logs.apply') }}</button>
+      </div>
+    </form>
 
     <div v-if="error" class="error-banner">
       <AppIcon name="alert" :size="16" />
@@ -111,7 +229,7 @@ watch(page, () => {
 
     <div v-if="loading && items.length === 0" class="loading">{{ t('common.loading') }}…</div>
 
-    <div v-else-if="filtered.length" class="card table-card">
+    <div v-else-if="items.length" class="card table-card">
       <div class="table-wrap">
         <table>
           <thead>
@@ -125,7 +243,7 @@ watch(page, () => {
           </thead>
           <tbody>
             <tr
-              v-for="item in filtered"
+              v-for="item in items"
               :key="item.id"
               class="clickable-row"
               tabindex="0"
@@ -160,7 +278,7 @@ watch(page, () => {
     <EmptyState
       v-else-if="!loading"
       icon="logs"
-      :title="search ? t('common.empty') : t('logs.empty')"
+      :title="appliedCount > 0 ? t('common.empty') : t('logs.empty')"
     />
 
     <AppModal v-if="selected" :title="t('logs.detail')" wide @close="selected = null">

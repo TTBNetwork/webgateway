@@ -106,6 +106,8 @@ pub struct AcmeClient {
     account_id: Option<String>,
     /// An optional pool for managing nonces.
     nonce_pool: Option<Arc<NoncePool>>,
+    /// Optional callback invoked at each issuance stage (see with_progress).
+    progress: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 
 impl AcmeClient {
@@ -125,6 +127,7 @@ impl AcmeClient {
             key_pair,
             account_id: None,
             nonce_pool: None,
+            progress: None,
         })
     }
 
@@ -139,6 +142,27 @@ impl AcmeClient {
             key_pair: Arc::new(key_pair),
             account_id: None,
             nonce_pool: None,
+            progress: None,
+        }
+    }
+
+    /// Installs a progress callback for certificate issuance.
+    ///
+    /// The callback receives one of: "account", "order", "challenge", "dns",
+    /// "validation", "issue", "download", "done". It is called synchronously
+    /// from the issuance task, so it must not block; the panel uses it to
+    /// forward the stage to a background database update.
+    pub fn with_progress(
+        mut self,
+        progress: impl Fn(&'static str) + Send + Sync + 'static,
+    ) -> Self {
+        self.progress = Some(Arc::new(progress));
+        self
+    }
+
+    fn report(&self, stage: &'static str) {
+        if let Some(progress) = &self.progress {
+            progress(stage);
         }
     }
 
@@ -221,6 +245,7 @@ impl AcmeClient {
         solver_registry: &mut ChallengeSolverRegistry,
     ) -> Result<CertificateBundle> {
         tracing::info!("Starting certificate issuance for domains: {:?}", domains);
+        self.report("account");
         // Ensure account is registered
         if self.account_id.is_none() {
             self.register_account().await?;
@@ -252,8 +277,10 @@ impl AcmeClient {
 
         let (order_url, mut order) = order_mgr.create_order(&order_req).await?;
         tracing::info!("Order created: {}", order_url);
+        self.report("order");
 
         // Process authorizations
+        self.report("challenge");
         for auth_url in &order.authorizations {
             let auth = order_mgr.get_authorization(auth_url).await?;
             tracing::info!("Processing authorization for: {:?}", auth.identifier);
@@ -295,6 +322,8 @@ impl AcmeClient {
 
             // Prepare challenge
             tracing::debug!("Preparing challenge: {}", challenge.challenge_type);
+            // DNS-01 writes the TXT records inside prepare().
+            self.report("dns");
             solver
                 .prepare(challenge, &auth.identifier, &key_auth)
                 .await?;
@@ -302,6 +331,7 @@ impl AcmeClient {
             // Present challenge
             tracing::debug!("Presenting challenge: {}", challenge.challenge_type);
             solver.present().await?;
+            self.report("validation");
 
             // Respond to ACME server
             tracing::debug!("Responding to challenge at URL: {}", challenge.url);
@@ -347,6 +377,7 @@ impl AcmeClient {
             ));
         }
 
+        self.report("issue");
         // Generate CSR
         tracing::info!("Generating CSR for domains: {:?}", domains);
         let csr_gen = CsrGenerator::new(domains.clone());
@@ -379,6 +410,7 @@ impl AcmeClient {
             crate::error::AcmeError::certificate("No certificate URL in order".to_string())
         })?;
 
+        self.report("download");
         tracing::info!("Downloading certificate from: {}", certificate_url);
         let cert_pem = order_mgr.download_certificate(&certificate_url).await?;
 
@@ -395,6 +427,7 @@ impl AcmeClient {
         solver_registry.cleanup_all().await;
 
         tracing::info!("Certificate issuance completed successfully");
+        self.report("done");
         Ok(CertificateBundle {
             certificate_pem: cert_pem,
             private_key_pem,

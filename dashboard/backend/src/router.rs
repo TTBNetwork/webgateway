@@ -2,6 +2,7 @@
 
 use std::{
     path::{Path as FsPath, PathBuf},
+    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -18,7 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shared::database::{Database, schema_version};
-use sqlx::Row;
+use sqlx::{Postgres, QueryBuilder, Row};
 use tracing::{Level, event};
 
 use crate::auth::{self, User};
@@ -72,7 +73,9 @@ pub fn router(
         .route("/api/qps", get(qps))
         .route("/api/logs", get(logs))
         .route("/api/auth/me", get(me))
-        .route("/api/auth/logout", post(logout));
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/totp/status", get(totp_status))
+        .route("/api/auth/totp/bind", post(bind_totp).delete(unbind_totp));
 
     let certificate_write = Router::new()
         .route("/api/certificates", post(create_certificate))
@@ -515,6 +518,51 @@ async fn logout(
     Ok(response)
 }
 
+async fn totp_status(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role == "service" {
+        return Ok(Json(
+            json!({ "bound": false, "enrolled_at": null, "devices": 0 }),
+        ));
+    }
+    let status = auth::totp_status(&state.database, &user.id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!(status)))
+}
+
+async fn bind_totp(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role == "service" {
+        return Err(bad_request("service tokens cannot bind a TOTP secret"));
+    }
+    let (secret, otpauth_url) = auth::bind_totp(&state.database, &user.id, &user.username)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "bound": true,
+        "secret": secret,
+        "otpauth_url": otpauth_url,
+    })))
+}
+
+async fn unbind_totp(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role == "service" {
+        return Err(bad_request("service tokens cannot unbind a TOTP secret"));
+    }
+    let unbound = auth::unbind_totp(&state.database, &user.id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "unbound": unbound, "bound": false })))
+}
+
 async fn list_users(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let users = auth::list_users(&state.database).await.map_err(internal)?;
     Ok(Json(json!({ "items": users })))
@@ -801,6 +849,25 @@ fn normalize_tz_offset(offset: Option<i64>) -> i32 {
 
 fn normalize_days(days: Option<i64>) -> i32 {
     days.unwrap_or(1).clamp(1, 30) as i32
+}
+
+/// Trim optional query values and treat blank strings as absent.
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Validate an RFC 3339 query bound and return a canonical timestamp string.
+/// The frontend converts datetime-local inputs to ISO (UTC) before sending.
+fn parse_time_filter(raw: Option<&str>, label: &str) -> Result<Option<String>, ApiError> {
+    let Some(value) = trimmed(raw) else {
+        return Ok(None);
+    };
+    match jiff::Timestamp::from_str(value) {
+        Ok(timestamp) => Ok(Some(timestamp.to_string())),
+        Err(_) => Err(bad_request(format!(
+            "invalid {label} time; use an RFC 3339 timestamp"
+        ))),
+    }
 }
 
 async fn summary(
@@ -1125,6 +1192,8 @@ async fn certificates(
                     ELSE 'valid'
                 END AS status,
                 to_char(signing_started_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS signing_started_at,
+                issuance_stage,
+                to_char(issuance_stage_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS issuance_stage_at,
                 to_char(expires_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at,
                 to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
            FROM certificates
@@ -1152,6 +1221,8 @@ async fn certificates(
                 "last_error": row.try_get::<Option<String>, _>("last_error").map_err(internal)?,
                 "status": row.try_get::<String, _>("status").map_err(internal)?,
                 "signing_started_at": row.try_get::<Option<String>, _>("signing_started_at").map_err(internal)?,
+                "issuance_stage": row.try_get::<Option<String>, _>("issuance_stage").map_err(internal)?,
+                "issuance_stage_at": row.try_get::<Option<String>, _>("issuance_stage_at").map_err(internal)?,
                 "expires_at": row.try_get::<Option<String>, _>("expires_at").map_err(internal)?,
                 "created_at": row.try_get::<String, _>("created_at").map_err(internal)?,
             }))
@@ -1408,11 +1479,24 @@ async fn geo(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+struct GatewayQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+    sort: Option<String>,
+    order: Option<String>,
+    /// Only include nodes with a heartbeat inside this many days. Defaults to
+    /// 7; 0 disables the filter so the panel can show the whole history.
+    active_days: Option<i64>,
+}
+
 async fn gateways(
     State(state): State<AppState>,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<GatewayQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let (page, page_size, offset) = page_window(query.page, query.page_size);
+    // int4: the parameter is inferred as integer by make_interval(days => $1).
+    let active_days = query.active_days.unwrap_or(7).clamp(0, 3650) as i32;
     let order = order_clause(
         query.sort.as_deref(),
         query.order.as_deref(),
@@ -1430,10 +1514,12 @@ async fn gateways(
                 to_char(started_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at,
                 (status = 'online' AND last_seen_at >= now() - interval '30 seconds') AS online
            FROM gateways
+          WHERE $1 = 0 OR last_seen_at >= now() - make_interval(days => $1)
           ORDER BY {order}
-          LIMIT $1 OFFSET $2"
+          LIMIT $2 OFFSET $3"
     );
     let rows = sqlx::query(&sql)
+        .bind(active_days)
         .bind(list_limit(page_size))
         .bind(offset)
         .fetch_all(state.database.pool())
@@ -1457,16 +1543,22 @@ async fn gateways(
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
-    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM gateways")
-        .fetch_one(state.database.pool())
-        .await
-        .map_err(internal)?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint
+           FROM gateways
+          WHERE $1 = 0 OR last_seen_at >= now() - make_interval(days => $1)",
+    )
+    .bind(active_days)
+    .fetch_one(state.database.pool())
+    .await
+    .map_err(internal)?;
 
     Ok(Json(json!({
         "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
+        "active_days": active_days,
     })))
 }
 
@@ -1476,6 +1568,22 @@ struct LogQuery {
     page: Option<i64>,
     sort: Option<String>,
     order: Option<String>,
+    /// Exact response status code.
+    status: Option<i32>,
+    /// Case-insensitive exact Host match.
+    host: Option<String>,
+    /// Exact client address.
+    remote_addr: Option<String>,
+    /// Case-insensitive substring match on the request path.
+    path: Option<String>,
+    website_id: Option<String>,
+    /// true: requests whose Host matched no site (website_id IS NULL).
+    invalid_host: Option<bool>,
+    /// Request header name; keeps rows where the JSONB object has that key.
+    header: Option<String>,
+    /// RFC 3339 lower/upper bounds on requested_at.
+    from: Option<String>,
+    to: Option<String>,
 }
 
 async fn logs(
@@ -1495,7 +1603,12 @@ async fn logs(
         ],
         "r.requested_at",
     );
-    let sql = format!(
+    let from = parse_time_filter(query.from.as_deref(), "from")?;
+    let to = parse_time_filter(query.to.as_deref(), "to")?;
+
+    // count(*) OVER () gives the filtered total in the same scan, so the
+    // response stays one round-trip even with the optional filters.
+    let mut sql = QueryBuilder::<Postgres>::new(
         "SELECT r.id, r.host, r.method, r.path, r.remote_addr, r.http_version,
                 r.website_id,
                 r.headers::text AS request_headers,
@@ -1503,52 +1616,94 @@ async fn logs(
                 to_char(r.requested_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
                 s.status::int AS status,
                 s.headers::text AS response_headers,
-                s.body_length::text AS response_size
+                s.body_length::text AS response_size,
+                count(*) OVER () AS total_count
            FROM access_request_logs r
            LEFT JOIN access_response_logs s ON s.id = r.id
-          ORDER BY {order}
-          LIMIT $1 OFFSET $2"
+          WHERE TRUE",
     );
-    let rows = sqlx::query(&sql)
-        .bind(page_size)
-        .bind(offset)
+
+    if let Some(status) = query.status {
+        sql.push(" AND s.status::int = ").push_bind(status);
+    }
+    if let Some(host) = trimmed(query.host.as_deref()) {
+        sql.push(" AND lower(r.host) = lower(")
+            .push_bind(host)
+            .push(")");
+    }
+    if let Some(remote_addr) = trimmed(query.remote_addr.as_deref()) {
+        sql.push(" AND r.remote_addr = ")
+            .push_bind(remote_addr.to_string());
+    }
+    if let Some(path) = trimmed(query.path.as_deref()) {
+        sql.push(" AND r.path ILIKE ")
+            .push_bind(format!("%{path}%"));
+    }
+    if let Some(website_id) = trimmed(query.website_id.as_deref()) {
+        sql.push(" AND r.website_id = ")
+            .push_bind(website_id.to_string());
+    }
+    match query.invalid_host {
+        Some(true) => {
+            sql.push(" AND r.website_id IS NULL");
+        }
+        Some(false) => {
+            sql.push(" AND r.website_id IS NOT NULL");
+        }
+        None => {}
+    }
+    if let Some(header) = trimmed(query.header.as_deref()) {
+        sql.push(" AND r.headers ? ")
+            .push_bind(header.to_ascii_lowercase());
+    }
+    if let Some(from) = from {
+        sql.push(" AND r.requested_at >= ")
+            .push_bind(from)
+            .push("::timestamptz");
+    }
+    if let Some(to) = to {
+        sql.push(" AND r.requested_at <= ")
+            .push_bind(to)
+            .push("::timestamptz");
+    }
+    sql.push(" ORDER BY ").push(order);
+    sql.push(" LIMIT ").push_bind(page_size);
+    sql.push(" OFFSET ").push_bind(offset);
+
+    let rows = sql
+        .build()
         .fetch_all(state.database.pool())
         .await
         .map_err(internal)?;
 
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            Ok(json!({
-                "id": row.try_get::<String, _>("id").map_err(internal)?,
-                "host": row.try_get::<String, _>("host").map_err(internal)?,
-                "method": row.try_get::<String, _>("method").map_err(internal)?,
-                "path": row.try_get::<String, _>("path").map_err(internal)?,
-                "remote_addr": row.try_get::<String, _>("remote_addr").map_err(internal)?,
-                "http_version": row.try_get::<String, _>("http_version").map_err(internal)?,
-                "website_id": row.try_get::<Option<String>, _>("website_id").map_err(internal)?,
-                "request_headers": row
-                    .try_get::<Option<String>, _>("request_headers")
-                    .map_err(internal)?
-                    .map(|raw| parse_json(&raw))
-                    .unwrap_or(Value::Null),
-                "response_headers": row
-                    .try_get::<Option<String>, _>("response_headers")
-                    .map_err(internal)?
-                    .map(|raw| parse_json(&raw))
-                    .unwrap_or(Value::Null),
-                "request_size": row.try_get::<String, _>("request_size").map_err(internal)?,
-                "response_size": row.try_get::<Option<String>, _>("response_size").map_err(internal)?,
-                "requested_at": row.try_get::<String, _>("requested_at").map_err(internal)?,
-                "status": row.try_get::<Option<i32>, _>("status").map_err(internal)?,
-            }))
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-
-    let total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_request_logs")
-        .fetch_one(state.database.pool())
-        .await
-        .map_err(internal)?;
+    let mut total = 0_i64;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        total = row.try_get("total_count").map_err(internal)?;
+        items.push(json!({
+            "id": row.try_get::<String, _>("id").map_err(internal)?,
+            "host": row.try_get::<String, _>("host").map_err(internal)?,
+            "method": row.try_get::<String, _>("method").map_err(internal)?,
+            "path": row.try_get::<String, _>("path").map_err(internal)?,
+            "remote_addr": row.try_get::<String, _>("remote_addr").map_err(internal)?,
+            "http_version": row.try_get::<String, _>("http_version").map_err(internal)?,
+            "website_id": row.try_get::<Option<String>, _>("website_id").map_err(internal)?,
+            "request_headers": row
+                .try_get::<Option<String>, _>("request_headers")
+                .map_err(internal)?
+                .map(|raw| parse_json(&raw))
+                .unwrap_or(Value::Null),
+            "response_headers": row
+                .try_get::<Option<String>, _>("response_headers")
+                .map_err(internal)?
+                .map(|raw| parse_json(&raw))
+                .unwrap_or(Value::Null),
+            "request_size": row.try_get::<String, _>("request_size").map_err(internal)?,
+            "response_size": row.try_get::<Option<String>, _>("response_size").map_err(internal)?,
+            "requested_at": row.try_get::<String, _>("requested_at").map_err(internal)?,
+            "status": row.try_get::<Option<i32>, _>("status").map_err(internal)?,
+        }));
+    }
 
     Ok(Json(json!({
         "items": items,
@@ -1862,6 +2017,15 @@ mod tests {
         assert_eq!(normalize_tz_offset(Some(-300)), -300);
         assert_eq!(normalize_tz_offset(Some(5000)), 840);
         assert_eq!(normalize_tz_offset(Some(-5000)), -840);
+    }
+
+    #[test]
+    fn validates_log_time_filters() {
+        assert_eq!(parse_time_filter(None, "from").unwrap(), None);
+        assert_eq!(parse_time_filter(Some("   "), "from").unwrap(), None);
+        let parsed = parse_time_filter(Some("2026-12-04T10:00:00Z"), "from").unwrap();
+        assert!(parsed.is_some());
+        assert!(parse_time_filter(Some("not-a-time"), "from").is_err());
     }
 
     #[test]

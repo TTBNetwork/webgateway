@@ -41,8 +41,14 @@ const menuGroups: NavGroup[] = [
       { path: '/websites', key: 'nav.websites' },
       { path: '/certificates', key: 'nav.certificates' },
       { path: '/dns', key: 'nav.dns' },
-      { path: '/logs', key: 'nav.logs' },
     ],
+  },
+  {
+    // Access records are not part of website management (D-A1): keep them as
+    // an independent primary menu entry named "Access overview".
+    key: 'nav.groupAccess',
+    icon: 'logs',
+    items: [{ path: '/logs', key: 'nav.logs' }],
   },
   {
     key: 'nav.groupInfra',
@@ -91,9 +97,18 @@ watch(
   activeGroup,
   (group) => {
     if (!group) return
-    openMenu.value = group.items.length > 1 ? group.key : null
+    // In the icon rail the submenu is a flyout opened on demand, so do not
+    // reopen it automatically after navigation.
+    openMenu.value = group.items.length > 1 && !prefs.sidebarCollapsed ? group.key : null
   },
   { immediate: true },
+)
+
+watch(
+  () => prefs.sidebarCollapsed,
+  () => {
+    openMenu.value = null
+  },
 )
 
 watch(
@@ -119,7 +134,7 @@ function toggleGroup(key: MessageKey): void {
     return
   }
   openMenu.value = key
-  if (!group.items.some((item) => item.path === route.path)) {
+  if (!prefs.sidebarCollapsed && !group.items.some((item) => item.path === route.path)) {
     const first = group.items[0]
     if (first) go(first.path)
   }
@@ -128,7 +143,7 @@ function toggleGroup(key: MessageKey): void {
 function go(path: string): void {
   drawerOpen.value = false
   const group = groupForPath(path)
-  if (group && group.items.length > 1) openMenu.value = group.key
+  openMenu.value = !prefs.sidebarCollapsed && group && group.items.length > 1 ? group.key : null
   navigate(path)
 }
 
@@ -138,6 +153,10 @@ function toggleTheme(): void {
 
 function toggleLocale(): void {
   prefs.locale = prefs.locale === 'zh' ? 'en' : 'zh'
+}
+
+function toggleSidebar(): void {
+  prefs.sidebarCollapsed = !prefs.sidebarCollapsed
 }
 
 async function logout(): Promise<void> {
@@ -159,7 +178,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'is-collapsed': prefs.sidebarCollapsed }">
     <header class="app-header">
       <button
         class="icon-btn menu-btn"
@@ -194,6 +213,18 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       </nav>
 
       <div class="header-actions">
+        <button
+          class="icon-btn collapse-btn"
+          type="button"
+          :title="prefs.sidebarCollapsed ? t('common.expandSidebar') : t('common.collapseSidebar')"
+          :aria-label="
+            prefs.sidebarCollapsed ? t('common.expandSidebar') : t('common.collapseSidebar')
+          "
+          :aria-pressed="prefs.sidebarCollapsed"
+          @click="toggleSidebar"
+        >
+          <AppIcon name="panel" :size="17" />
+        </button>
         <button
           class="icon-btn"
           type="button"
@@ -232,6 +263,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             type="button"
             class="nav-item"
             :class="{ active: route.path === firstItem(group).path }"
+            :title="t(group.key)"
             :aria-current="route.path === firstItem(group).path ? 'page' : undefined"
             @click="go(firstItem(group).path)"
           >
@@ -244,6 +276,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               type="button"
               class="nav-item nav-parent"
               :class="{ active: group.items.some((item) => item.path === route.path) }"
+              :title="t(group.key)"
               :aria-expanded="openMenu === group.key"
               @click="toggleGroup(group.key)"
             >
@@ -260,6 +293,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                     type="button"
                     class="nav-subitem"
                     :class="{ active: route.path === item.path }"
+                    :title="t(item.key)"
                     :aria-current="route.path === item.path ? 'page' : undefined"
                     @click="go(item.path)"
                   >
