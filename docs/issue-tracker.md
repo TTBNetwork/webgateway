@@ -377,6 +377,16 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-37 静态托管最小版（S-1/S-2，已实现 2026-12-04）
+- 站点 `config.static`：enabled/index/spa/cache_control；网关在站点解析后、缓存/上游前处理 GET/HEAD。
+- 路径归一化、目录 index、SPA 无扩展名回退；命中返回 content-type/etag/content-length/cache-control，
+  支持 If-None-Match → 304，HEAD 只发头；未命中 404 可被 `error_pages` 覆盖。
+- 面板站点编辑新增静态托管开关、index、SPA、Cache-Control；站点卡片显示静态资源标记。
+- 验证：测试环境静态站点 `/` 200、If-None-Match 304、HEAD content-length=93、`/app.js` 200、
+  SPA `/route` 返回 index、`/missing.txt` 走自定义 404。
+- 范围：资源仍存 DB/内存，不做 Range/206、预压缩、磁盘版本目录/GC 与静态命中指标；
+  这些属于完整 P0/S-1/S-3。
+
 #### B-36 站点级自定义错误页 / 站点资源通道（E-01，已实现 2026-12-04）
 - 迁移 0010 新增 `website_assets`（website_id + path 主键、BYTEA、content_type、etag、size），
   单资源上限 16 MiB；API 以站点行锁 + 事务校验每站点 16 MiB 总量，写入后 bump
@@ -455,7 +465,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 74、dashboard 35、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 75、dashboard 35、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v10（0008 面板跟进、0009 审计日志、0010 站点资源）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）

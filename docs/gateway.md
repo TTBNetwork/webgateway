@@ -251,6 +251,28 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
 - 未启用 `proxyProtocol` 的站点即使连接带了 PROXY header 也会被消费，但仍使用对端地址（不信任）。
 - 实测：无头 → 127.0.0.1；v1 头 → 198.51.100.7；v2 头 → 203.0.113.9，并写入上游头。
 
+### 4.1 静态资源（E-01 / S-1 最小版）
+
+站点配置开启后，命中站点资源的 GET/HEAD 直接由网关返回，不再回源：
+
+```json
+{
+  "static": {
+    "enabled": true,
+    "index": "/index.html",
+    "spa": true,
+    "cache_control": "public, max-age=60"
+  },
+  "error_pages": { "404": "/.wg/404.html" }
+}
+```
+
+- 资源来自 `website_assets`，由面板/API 上传，每站点 16 MiB；网关在配置同步时加载到内存。
+- 路径按 URL 解码后归一化；`/` 和目录请求使用 `index`；`spa=true` 时无扩展名未命中返回首页。
+- 响应带 `content-type`、`etag`、`content-length`、`cache-control`；支持 `If-None-Match` → 304；HEAD 只发头。
+- 未命中返回 404，并走站点 `error_pages` 覆盖；非 GET/HEAD 仍交给代理/上游。
+- 当前不做 Range/206、预压缩、磁盘版本目录/GC；这些属于完整 P0/S-1 后续。
+
 ## 5. 代理与响应
 
 - 上游传输：普通请求 HTTP/1.1（60s 超时）；`content-type: application/grpc*` 的请求走独立的 HTTP/2-only 客户端（h2c），
