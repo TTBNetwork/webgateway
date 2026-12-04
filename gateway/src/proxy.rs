@@ -20,6 +20,7 @@ use http::{
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
+use percent_encoding::percent_decode_str;
 use tracing::{Level, event};
 
 use crate::access;
@@ -163,6 +164,10 @@ pub async fn handle(
             &state,
             error_presentation,
         );
+    }
+
+    if let Some(response) = static_response(&state, &site, &request_log, &request) {
+        return response;
     }
 
     let cache_lookup_key = cache_key_for(&raw_host, request.uri());
@@ -991,6 +996,172 @@ pub(crate) fn custom_error_response(
         full_gateway_body(asset.content.clone())
     };
     Response::from_parts(parts, body)
+}
+
+/// Serve a site asset for GET/HEAD when [static] is enabled. Returns None for
+/// other methods so proxies with a backend can still handle them.
+fn static_response(
+    state: &AppState,
+    site: &Site,
+    request_log: &access::RequestLog,
+    request: &Request<Incoming>,
+) -> Option<Response<GatewayBody>> {
+    let config = &site.static_config;
+    if !config.enabled {
+        return None;
+    }
+    let method = request.method();
+    if method != http::Method::GET && method != http::Method::HEAD {
+        return None;
+    }
+
+    let decoded = percent_decode_str(request.uri().path()).decode_utf8_lossy();
+    let Some(mut asset_path) = normalize_static_path(&decoded) else {
+        return Some(static_error(
+            state,
+            request_log,
+            request,
+            StatusCode::NOT_FOUND,
+        ));
+    };
+    if asset_path == "/" || asset_path.ends_with('/') {
+        asset_path.push_str(config.index.trim_start_matches('/'));
+    }
+
+    let asset = match site.assets.get(&asset_path) {
+        Some(asset) => asset.clone(),
+        None if config.spa && !has_extension(&asset_path) => match site.assets.get(&config.index) {
+            Some(asset) => asset.clone(),
+            None => {
+                return Some(static_error(
+                    state,
+                    request_log,
+                    request,
+                    StatusCode::NOT_FOUND,
+                ));
+            }
+        },
+        None => {
+            return Some(static_error(
+                state,
+                request_log,
+                request,
+                StatusCode::NOT_FOUND,
+            ));
+        }
+    };
+
+    let etag = format!("\"{}\"", asset.etag);
+    let is_head = method == http::Method::HEAD;
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(&asset.content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if !config.cache_control.trim().is_empty()
+        && let Ok(value) = HeaderValue::from_str(&config.cache_control)
+    {
+        headers.insert(header::CACHE_CONTROL, value);
+    }
+
+    let not_modified = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim() == etag || candidate.trim() == "*")
+        });
+    if not_modified {
+        let mut response = Response::new(full_gateway_body(Bytes::new()));
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        *response.headers_mut() = headers;
+        log_event(
+            state,
+            request_log,
+            StatusCode::NOT_MODIFIED,
+            response.headers(),
+            Some(0),
+            request.version(),
+        );
+        return Some(response);
+    }
+
+    if let Ok(value) = HeaderValue::from_str(&asset.content.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
+    let body = if is_head {
+        full_gateway_body(Bytes::new())
+    } else {
+        full_gateway_body(asset.content.clone())
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    *response.headers_mut() = headers;
+    log_event(
+        state,
+        request_log,
+        StatusCode::OK,
+        response.headers(),
+        Some(if is_head {
+            0
+        } else {
+            asset.content.len() as u64
+        }),
+        request.version(),
+    );
+    Some(response)
+}
+
+fn static_error(
+    state: &AppState,
+    request_log: &access::RequestLog,
+    request: &Request<Incoming>,
+    status: StatusCode,
+) -> Response<GatewayBody> {
+    let message = match status {
+        StatusCode::NOT_FOUND => "Not Found",
+        StatusCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
+        _ => "Error",
+    };
+    let presentation = Presentation::from_headers(request.headers());
+    let response = text_response(status, message, state, presentation);
+    log_event(
+        state,
+        request_log,
+        status,
+        response.headers(),
+        Some(message.len() as u64),
+        request.version(),
+    );
+    response
+}
+
+fn normalize_static_path(raw: &str) -> Option<String> {
+    let mut segments = Vec::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.chars().any(char::is_control) {
+            return None;
+        }
+        segments.push(segment);
+    }
+    let mut path = format!("/{}", segments.join("/"));
+    if raw.ends_with('/') && !segments.is_empty() {
+        path.push('/');
+    }
+    Some(path)
+}
+
+fn has_extension(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.contains('.'))
 }
 
 fn h3_error(
@@ -1924,5 +2095,15 @@ mod tests {
             &http::Method::GET,
             &HeaderMap::new()
         ));
+    }
+
+    #[test]
+    fn static_paths_are_normalized_and_traversal_is_rejected() {
+        assert_eq!(normalize_static_path("/").as_deref(), Some("/"));
+        assert_eq!(normalize_static_path("/a//b/").as_deref(), Some("/a/b/"));
+        assert_eq!(normalize_static_path("/a/./b").as_deref(), Some("/a/b"));
+        assert_eq!(normalize_static_path("/a/../b"), None);
+        assert!(has_extension("/index.html"));
+        assert!(!has_extension("/spa/route"));
     }
 }

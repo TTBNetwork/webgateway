@@ -15,7 +15,7 @@ use crate::cache::CacheConfig;
 use crate::health::HealthCheckConfig;
 use crate::state::{
     AppState, Asset, Backend, CertStore, ClientIpMode, ConnectConfig, MatchRules, ProxyHeaders,
-    Routing, Site, UpstreamTlsProfile,
+    Routing, Site, StaticConfig, UpstreamTlsProfile,
 };
 use shared::database::Database;
 
@@ -71,6 +71,8 @@ struct WebsiteConfigRow {
     connect: Option<ConnectConfig>,
     #[serde(default)]
     error_pages: HashMap<String, String>,
+    #[serde(default)]
+    r#static: StaticConfig,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -286,6 +288,7 @@ pub async fn sync_once(
         );
         site.error_pages = error_pages;
         site.assets = assets_by_site.remove(&site.id).unwrap_or_default();
+        site.static_config = config.r#static.sanitized();
         let site = Arc::new(site);
         event!(
             Level::DEBUG,

@@ -1176,6 +1176,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "machine-id",
+ "percent-encoding",
  "quinn",
  "rcgen",
  "rustls",

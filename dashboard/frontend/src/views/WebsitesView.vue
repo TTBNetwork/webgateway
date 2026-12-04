@@ -46,6 +46,10 @@ const form = reactive({
   unhealthyThreshold: 2,
   healthyThreshold: 2,
   healthExtra: {} as Record<string, unknown>,
+  staticEnabled: false,
+  staticIndex: '/index.html',
+  staticSpa: false,
+  staticCacheControl: 'public, max-age=60',
   extra: '{}',
   errorPages: [] as Array<{ status: number; path: string }>,
 })
@@ -107,6 +111,12 @@ function cacheEnabled(item: Website): boolean {
   return Boolean(cache?.enabled)
 }
 
+function staticEnabled(item: Website): boolean {
+  const config = item.config as Record<string, unknown> | null
+  const staticConfig = config?.static as Record<string, unknown> | undefined
+  return Boolean(staticConfig?.enabled)
+}
+
 function healthEnabled(item: Website): boolean {
   const config = item.config as Record<string, unknown> | null
   const health = config?.health_check as Record<string, unknown> | undefined
@@ -162,6 +172,10 @@ function resetForm(): void {
   form.unhealthyThreshold = 2
   form.healthyThreshold = 2
   form.healthExtra = {}
+  form.staticEnabled = false
+  form.staticIndex = '/index.html'
+  form.staticSpa = false
+  form.staticCacheControl = 'public, max-age=60'
   form.extra = '{}'
   form.errorPages = []
   assetItems.value = []
@@ -203,6 +217,7 @@ function openEdit(item: Website): void {
   const config = (item.config ?? {}) as Record<string, unknown>
   const cache = (config.cache ?? {}) as Record<string, unknown>
   const health = (config.health_check ?? {}) as Record<string, unknown>
+  const staticConfig = (config.static ?? {}) as Record<string, unknown>
   form.cacheEnabled = Boolean(cache.enabled)
   form.cacheTtl = Number(cache.ttl ?? 60) || 60
   form.cacheTypes = Array.isArray(cache.content_types)
@@ -229,6 +244,10 @@ function openEdit(item: Website): void {
   delete healthExtra.unhealthy_threshold
   delete healthExtra.healthy_threshold
   form.healthExtra = healthExtra
+  form.staticEnabled = Boolean(staticConfig.enabled)
+  form.staticIndex = String(staticConfig.index ?? '/index.html')
+  form.staticSpa = Boolean(staticConfig.spa)
+  form.staticCacheControl = String(staticConfig.cache_control ?? 'public, max-age=60')
 
   const errorPages = (config.error_pages ?? {}) as Record<string, unknown>
   form.errorPages = Object.entries(errorPages)
@@ -238,6 +257,7 @@ function openEdit(item: Website): void {
   delete extra.cache
   delete extra.health_check
   delete extra.error_pages
+  delete extra.static
   form.extra = JSON.stringify(extra, null, 2)
   void loadAssets(item.id)
   showForm.value = true
@@ -371,6 +391,18 @@ async function submit(): Promise<void> {
           .split(',')
           .map((value) => value.trim())
           .filter(Boolean),
+      }
+    }
+    if (form.staticEnabled) {
+      const index = form.staticIndex.trim()
+      if (!index.startsWith('/')) {
+        throw new Error(t('websites.staticIndexInvalid'))
+      }
+      config.static = {
+        enabled: true,
+        index,
+        spa: form.staticSpa,
+        cache_control: form.staticCacheControl.trim(),
       }
     }
     if (form.healthEnabled) {
@@ -514,6 +546,7 @@ usePolling(load)
           </div>
 
           <div class="site-features">
+            <span v-if="staticEnabled(item)" class="site-pill">{{ t('websites.static') }}</span>
             <span v-if="cacheEnabled(item)" class="site-pill">{{ t('websites.cache') }}</span>
             <span v-if="healthEnabled(item)" class="site-pill">{{ t('websites.health') }}</span>
             <span class="site-pill">
@@ -682,6 +715,40 @@ usePolling(load)
               />
             </label>
           </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <h4 class="label-with-tip">
+            {{ t('websites.static') }}
+            <InfoTip :text="t('websites.staticHint')" />
+          </h4>
+          <ToggleSwitch v-model="form.staticEnabled" :label="t('websites.staticEnabled')" />
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">{{ t('websites.staticIndex') }}</span>
+            <input
+              v-model="form.staticIndex"
+              class="input mono"
+              :disabled="!form.staticEnabled"
+              placeholder="/index.html"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">{{ t('websites.staticCacheControl') }}</span>
+            <input
+              v-model="form.staticCacheControl"
+              class="input"
+              :disabled="!form.staticEnabled"
+              placeholder="public, max-age=60"
+            />
+          </label>
+          <label class="field static-spa">
+            <span class="field-label">{{ t('websites.staticSpa') }}</span>
+            <ToggleSwitch v-model="form.staticSpa" :label="t('websites.staticSpaHint')" />
+          </label>
         </div>
       </div>
 

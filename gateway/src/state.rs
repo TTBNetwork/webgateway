@@ -845,6 +845,43 @@ pub struct Asset {
     pub etag: String,
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(default)]
+pub struct StaticConfig {
+    pub enabled: bool,
+    /// Absolute asset path served for directory requests and SPA fallback.
+    pub index: String,
+    /// Serve index for extensionless paths that do not match an asset.
+    pub spa: bool,
+    pub cache_control: String,
+}
+
+impl Default for StaticConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            index: "/index.html".to_string(),
+            spa: false,
+            cache_control: "public, max-age=60".to_string(),
+        }
+    }
+}
+
+impl StaticConfig {
+    pub fn sanitized(mut self) -> Self {
+        if !self.index.starts_with('/') {
+            self.index = format!("/{}", self.index.trim_start_matches('/'));
+        }
+        if self.index == "/" {
+            self.index = "/index.html".to_string();
+        }
+        if self.cache_control.contains('\r') || self.cache_control.contains('\n') {
+            self.cache_control = "public, max-age=60".to_string();
+        }
+        self
+    }
+}
+
 #[derive(Debug)]
 pub struct Site {
     pub id: String,
@@ -865,6 +902,7 @@ pub struct Site {
     pub error_pages: HashMap<u16, String>,
     /// Assets loaded from PostgreSQL for this site, keyed by normalized path.
     pub assets: HashMap<String, Arc<Asset>>,
+    pub static_config: StaticConfig,
     selector: AtomicUsize,
 }
 
@@ -897,6 +935,7 @@ impl Site {
             connect,
             error_pages: HashMap::new(),
             assets: HashMap::new(),
+            static_config: StaticConfig::default(),
             selector: AtomicUsize::new(0),
         }
     }
