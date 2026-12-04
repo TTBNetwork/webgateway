@@ -2,7 +2,6 @@
 
 use std::{
     fmt,
-    io::Cursor,
     sync::{Arc, RwLock},
 };
 
@@ -10,7 +9,7 @@ use anyhow::Context;
 use rcgen::generate_simple_self_signed;
 use rustls::{
     ServerConfig,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -82,22 +81,21 @@ pub fn certified_key_from_pem(
     fullchain: &str,
     private_key: &str,
 ) -> anyhow::Result<Arc<CertifiedKey>> {
-    let certs = rustls_pemfile::certs(&mut Cursor::new(fullchain.as_bytes()))
+    let certs = CertificateDer::pem_slice_iter(fullchain.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .context("failed to parse the certificate chain")?;
     if certs.is_empty() {
         anyhow::bail!("certificate chain is empty");
     }
 
-    let key = rustls_pemfile::private_key(&mut Cursor::new(private_key.as_bytes()))
-        .context("failed to parse the private key")?
-        .context("no private key found")?;
+    let key = PrivateKeyDer::from_pem_slice(private_key.as_bytes())
+        .context("failed to parse the private key")?;
 
     certified_key(certs, key)
 }
 
 fn certified_key(
-    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    certs: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> anyhow::Result<Arc<CertifiedKey>> {
     let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)

@@ -170,7 +170,7 @@
 ### 3.5 工程
 
 - U-31 CI 中跑真实 E2E（DB 已接入；HTTP/2/3、WS、gRPC 仍仅本地）
-- U-32 cargo audit / 依赖安全扫描（已实现 2026-12-04：CI `dependency-audit` job + `cargo audit` + `pnpm audit --prod`；hickory 0.26/url 2.5.9/curve25519 5.1.0 升级）
+- U-32 cargo audit / 依赖安全扫描（已实现 2026-12-04：CI `dependency-audit` job + `cargo audit` + `pnpm audit --prod`；hickory 0.26/url 2.5.9/curve25519 5.1.0/pin-project-lite 0.2.19 升级，PEM 改用 rustls-pki-types）
 - U-33 分支合并策略：当前 13 个 feature 分支逐层堆叠，main 未集成
 - U-34 PostgreSQL 18 beta + uint128 扩展的生产兼容性方案
 
@@ -391,11 +391,12 @@
 - U-20：gateway 收到 SIGHUP 后重读 `config.toml`，热应用 `ports`、`cache_max_size_bytes`、
   `error_page_attribution`；其它字段仍要求重启，env 文件修改也不在 SIGHUP 范围内。
 - U-32：CI 新增 `dependency-audit` job（`cargo audit` + `pnpm audit --prod --audit-level high`）；
-  hickory-resolver/proto 升级到 0.26.4（acmex 适配）、url 2.5.9、curve25519-dalek 5.1.0；
+  hickory-resolver/proto 升级到 0.26.4（acmex 适配）、url 2.5.9、curve25519-dalek 5.1.0、
+  pin-project-lite 0.2.19；PEM 解析从 rustls-pemfile 迁移到 rustls-pki-types；
   `.cargo/audit.toml` 忽略两条未编译进二进制的可选 SQLx 驱动告警（rsa 0.9.10 / libsqlite3-sys）。
-- 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）通过；
+- 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）通过，含 PEM 证书/私钥解析测试；
   测试环境 schema 9；登录 + TOTP bind/unbind 生成 5 条审计记录并在面板展示；SIGHUP 日志确认热加载；
-  `cargo audit` 退出 0；`pnpm audit --prod --audit-level high` 无已知漏洞。
+  `cargo audit` 退出 0 且无警告；`pnpm audit --prod --audit-level high` 无已知漏洞。
 - 位置：crates/shared/migrations/0009_audit_logs.sql、dashboard/backend/src/{audit,router}.rs、
   dashboard/frontend/src/views/AuditLogsView.vue、gateway/src/{main,cache,state}.rs、
   .cargo/audit.toml、.github/workflows/ci.yml、vendor/acmex。

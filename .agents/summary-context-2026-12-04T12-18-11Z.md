@@ -69,8 +69,9 @@
   （admin）；面板「审计日志」页（筛选/分页/30s 刷新）。测试环境登录 + TOTP bind/unbind 生成 5 条记录。
 - U-20：gateway SIGHUP 重读 config.toml，热应用 ports / cache 上限 / error_page_attribution；
   证书与站点仍走 NOTIFY；其他字段与 env 文件修改需重启。测试环境 SIGHUP 日志确认。
-- U-32：CI dependency-audit（cargo audit + pnpm audit）；hickory 0.26.4、url 2.5.9、curve25519 5.1.0；
-  .cargo/audit.toml 忽略两条未编译可选 SQLx 驱动告警。cargo audit 退出 0，pnpm audit 无已知漏洞。
+- U-32：CI dependency-audit（cargo audit + pnpm audit）；hickory 0.26.4、url 2.5.9、curve25519 5.1.0、
+  pin-project-lite 0.2.19；PEM 改用 rustls-pki-types；.cargo/audit.toml 忽略两条未编译可选 SQLx 驱动告警。
+  cargo audit 退出 0 且无警告，pnpm audit 无已知漏洞。
 - 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）、前端 type-check/lint/build；
   测试环境 schema 9、审计页 1600×900 无横向滚动。
 

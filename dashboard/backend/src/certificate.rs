@@ -11,13 +11,14 @@
 //! ZeroSSL is tried first when EAB credentials are configured, otherwise
 //! Let's Encrypt is used.
 
-use std::{env, io::Cursor, sync::Arc, time::Duration};
+use std::{env, sync::Arc, time::Duration};
 
 use acmex::{
     AcmeClient, AcmeConfig, CertificateBundle, ChallengeSolverRegistry, Contact, Dns01Solver,
     DnsProvider, KeyPair, TencentCloudDnsProvider,
 };
 use anyhow::{Context, bail};
+use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 use serde::Deserialize;
 use shared::database::Database;
 use sqlx::Row;
@@ -737,11 +738,8 @@ fn ip_from_bytes(bytes: &[u8]) -> Option<std::net::IpAddr> {
 
 /// Check that the private key is valid PEM (the gateway re-validates the pair).
 pub fn check_private_key(private_key: &str) -> anyhow::Result<()> {
-    let mut cursor = Cursor::new(private_key.trim().as_bytes());
-    let key = rustls_pemfile::private_key(&mut cursor)
-        .context("invalid private key PEM")?
-        .context("no private key found in the PEM input")?;
-    let _ = key;
+    let _key = PrivateKeyDer::from_pem_slice(private_key.trim().as_bytes())
+        .context("invalid private key PEM")?;
     Ok(())
 }
 

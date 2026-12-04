@@ -1033,6 +1033,7 @@
 - **U-32 依赖审计**：CI 新增 `dependency-audit` job：`cargo audit` + `pnpm audit --prod --audit-level high`；
   `.cargo/audit.toml` 记录两条未编译进二进制的 SQLx 可选驱动告警（rsa 0.9.10 / libsqlite3-sys）。
   依赖升级：hickory-resolver/proto 0.25.2 → 0.26.4（acmex 适配新 API）、url 2.5.8 → 2.5.9、
-  curve25519-dalek 5.0.0 → 5.1.0；`cargo audit` 退出 0，`pnpm audit` 无已知漏洞。
+  curve25519-dalek 5.0.0 → 5.1.0、pin-project-lite 0.2.19；PEM 解析从 unmaintained 的
+  `rustls-pemfile` 迁移到 `rustls-pki-types`；`cargo audit` 退出 0 且无警告，`pnpm audit` 无已知漏洞。
 - 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）、前端
   type-check/lint/build 通过；测试环境 schema 9、审计页无横向滚动。

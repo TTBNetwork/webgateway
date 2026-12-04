@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    io::Cursor,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -18,6 +17,7 @@ use http_body_util::{Full, combinators::BoxBody};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
+use rustls::pki_types::pem::PemObject;
 use rustls::sign::CertifiedKey;
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
@@ -109,8 +109,7 @@ pub fn upstream_tls_config(
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)
             .with_context(|| format!("failed to read upstream CA file {}", path.display()))?;
-        let mut cursor = Cursor::new(pem);
-        let certificates = rustls_pemfile::certs(&mut cursor)
+        let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
             .collect::<Result<Vec<_>, _>>()
             .with_context(|| format!("failed to parse upstream CA file {}", path.display()))?;
         for certificate in certificates {
