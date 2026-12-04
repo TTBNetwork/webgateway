@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v8）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v9）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 > 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
@@ -135,7 +135,7 @@
 ### 3.1 管理面 / 安全
 
 - U-02 JWT refresh token / 短期令牌、每用户 API Key 管理（用户管理、RBAC、撤销已完成）
-- U-05 审计日志、操作记录、配置回滚
+- U-05 审计日志、操作记录、配置回滚（审计/操作记录已实现 2026-12-04：`audit_logs` + 写请求/登录记录 + 面板；配置回滚未做）
 - U-06 IP / User-Agent 拦截（按用户要求暂缓）
 - U-07 限流（每 IP 令牌桶已实现）；WAF/CC/UA 规则按用户要求暂缓，全局配额未实现
 - U-08 请求体/头大小限制、连接数限制
@@ -154,7 +154,7 @@
 
 - U-17 健康检查/失败自动切换（站点级已实现）；熔断、跨节点健康状态未实现
 - U-19 Prometheus /metrics（dashboard/gateway 已实现）；tracing 导出与告警后端未实现
-- U-20 配置热加载（证书/CA 目前需重启或 NOTIFY）
+- U-20 配置热加载（部分实现 2026-12-04：证书/CA 走 NOTIFY；gateway SIGHUP 重读 config.toml 的 ports/cache 上限/错误页署名；其余需重启）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
 - U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃计数，未落盘/未暴露 /metrics）
 - U-23 多级缓存、跨实例共享缓存（单文件持久化、stale-while-revalidate、single-flight 已实现）
@@ -170,7 +170,7 @@
 ### 3.5 工程
 
 - U-31 CI 中跑真实 E2E（DB 已接入；HTTP/2/3、WS、gRPC 仍仅本地）
-- U-32 cargo audit / 依赖安全扫描
+- U-32 cargo audit / 依赖安全扫描（已实现 2026-12-04：CI `dependency-audit` job + `cargo audit` + `pnpm audit --prod`；hickory 0.26/url 2.5.9/curve25519 5.1.0 升级）
 - U-33 分支合并策略：当前 13 个 feature 分支逐层堆叠，main 未集成
 - U-34 PostgreSQL 18 beta + uint128 扩展的生产兼容性方案
 
@@ -385,6 +385,21 @@
 - 验证：gateway 70 个单测；测试环境 192.168.2.8 重启 gateway 后，`Accept: text/html` 的未知 Host
   返回带署名 HTML，`Accept: */*` 仍为纯文本 `Not Found`。
 
+#### B-34 技术债批次：U-05 审计 / U-20 热加载 / U-32 依赖审计（2026-12-04）
+- U-05：迁移 0009 新增 `audit_logs`；受保护路由的 POST/PUT/PATCH/DELETE 响应后异步记录，
+  登录成功/失败/限流单独记录；`GET /api/audit-logs`（仅 admin）+ 面板「审计日志」页（筛选/分页）。
+- U-20：gateway 收到 SIGHUP 后重读 `config.toml`，热应用 `ports`、`cache_max_size_bytes`、
+  `error_page_attribution`；其它字段仍要求重启，env 文件修改也不在 SIGHUP 范围内。
+- U-32：CI 新增 `dependency-audit` job（`cargo audit` + `pnpm audit --prod --audit-level high`）；
+  hickory-resolver/proto 升级到 0.26.4（acmex 适配）、url 2.5.9、curve25519-dalek 5.1.0；
+  `.cargo/audit.toml` 忽略两条未编译进二进制的可选 SQLx 驱动告警（rsa 0.9.10 / libsqlite3-sys）。
+- 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）通过；
+  测试环境 schema 9；登录 + TOTP bind/unbind 生成 5 条审计记录并在面板展示；SIGHUP 日志确认热加载；
+  `cargo audit` 退出 0；`pnpm audit --prod --audit-level high` 无已知漏洞。
+- 位置：crates/shared/migrations/0009_audit_logs.sql、dashboard/backend/src/{audit,router}.rs、
+  dashboard/frontend/src/views/AuditLogsView.vue、gateway/src/{main,cache,state}.rs、
+  .cargo/audit.toml、.github/workflows/ci.yml、vendor/acmex。
+
 #### B-18 面板硬编码版本信息
 - schema v5 / panel 0.1.0 / API 基址写死。
 - 建议：从 /health 或构建注入。
@@ -420,8 +435,9 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 53、dashboard 27、shared 19 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
-- 数据库：schema v7（0007 增加 backend_health）；2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
+- 测试：网关 71、dashboard 32、shared 22 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 数据库：schema v9（0008 面板跟进、0009 审计日志）；2026-12-04 测试环境使用生产数据副本验证；
+  2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
 - 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；
   会话改为 HttpOnly Cookie + 安全响应头，服务令牌可多值轮换，内部错误统一脱敏；
@@ -430,7 +446,7 @@
 - 运维：`webgateway-mnt` 本地 Unix socket 获取管理员 TOTP（默认验证码，`--secret` 输出 secret+URI）；
   仓库提供 Dockerfile / docker-compose.yml / docker.env.example
 - 面板：登录 TOTP 提示（? 悬浮）+ 顶部 Toast；v1 风格可折叠左侧菜单；DNS 服务商页；站点结构化表单（cache/health/backends）；
-  访问日志详情弹窗；所有列表自动刷新；自定义 Select；设置页可配 ACME 代理。
+  访问日志详情弹窗；所有列表自动刷新；自定义 Select；设置页可配 ACME 代理；审计日志页（筛选/分页）。
 - 网关数据面：默认监听 80/443；每 IP 令牌桶限流、站点级上游健康检查/失败摘除、HTTP/3 流式响应与停机 drain、
   自签名 HTTPS 上游可配置跳过校验；访问日志记录 query 与实际流式响应字节；
   缓存 Vary/HEAD/304（HTTP/1.1·2·3 共用）、资源上限（连接/header/body）、CONNECT 白名单与 Alt-Svc

@@ -157,7 +157,8 @@ loop:
 | `users` | 控制面用户（TOTP/JWT/角色） | 是 | - |
 | `users_client_secrets` | 用户额外绑定的 TOTP secret | 否 | - |
 | `users_info`（视图） | 用户信息 + 绑定统计 | - | - |
-| `web_log` | 系统/认证操作日志 | 否 | - |
+| `web_log` | 历史系统/认证操作日志占位（当前写审计用 audit_logs） | 否 | - |
+| `audit_logs` | 控制面写操作/登录审计（U-05） | 否 | - |
 | `dns_providers` | DNS 服务商凭据与域名 | 是 | `dns_providers_updater` |
 | `certificates` | 证书（手动上传 / ACME 申请） | 是 | `certificates_updater` |
 | `websites` | 站点路由与后端配置 | 是 | `websites_updater` |
@@ -246,6 +247,25 @@ FROM users;
 | `created_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
 
 - 索引：`(user_id, created_at DESC)`、`(created_at DESC)`（面板分页）。
+
+#### audit_logs
+
+| 列 | 类型 | 约束/默认 | 说明 |
+|---|---|---|---|
+| `id` | `TEXT` | PK | 随机 ID |
+| `user_id` | `TEXT` | 可空，无外键 | 服务令牌无 users 行；删除用户后审计仍保留 |
+| `username` / `role` | `TEXT` | username NOT NULL | 操作时的用户名/角色快照 |
+| `action` | `TEXT` | NOT NULL | `http.write`、`auth.login`、`auth.login_failed`、`auth.login_throttled` |
+| `method` / `path` | `TEXT` | 可空 | 请求方法与路径 |
+| `status` | `INTEGER` | 可空 | HTTP 状态码 |
+| `address` | `TEXT` | 可空 | X-Forwarded-For / X-Real-IP |
+| `details` | `JSONB` | NOT NULL `DEFAULT '{}'` | 预留发布/回滚记录 |
+| `created_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
+
+- 索引：`(created_at DESC)`、`(user_id, created_at DESC)`、`(action, created_at DESC)`、
+  `(lower(username), created_at DESC)`。
+- 写入：受保护路由的 POST/PUT/PATCH/DELETE 响应后异步记录；登录成功/失败/限流单独记录。
+- 面板：`GET /api/audit-logs`（仅管理员）+ 「系统设置 → 审计日志」页。
 
 #### dns_providers
 

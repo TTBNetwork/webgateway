@@ -183,6 +183,22 @@ max_tracked_ips = 100000
 - 自签名上游（如 Proxmox 8006）优先把其 CA 写入站点 `upstream_tls.ca_file`；企业内网 CA 可用
   `native_roots` 或显式 `ca_file`；生产不建议长期使用全局 `GATEWAY_UPSTREAM_INSECURE`。
 
+### 2.4 配置热加载（SIGHUP，U-20）
+
+`kill -HUP <gateway pid>` 会重新读取 `config.toml` 与当前进程环境，并立即应用：
+
+- `[server].ports`：增/删 TCP 监听（SO_REUSEPORT 允许新旧进程平滑共存）；
+- `[server].cache_max_size_bytes`：立即按 LRU 收缩到新上限；
+- `[server].error_page_attribution`：错误页署名开关立即生效。
+
+站点与证书变更仍由 PostgreSQL NOTIFY（`websites_updater` / `certificates_updater`）驱动，不需要 SIGHUP。
+以下字段仍需重启：`bind`、节点身份、`max_connections` / header / body 上限、`upstream_tls`、
+HTTP/3 端口与并发、metrics、rate limit。
+
+systemd 部署可在 unit 中增加 `ExecReload=/bin/kill -HUP $MAINPID`，然后执行
+`systemctl reload webgateway-gateway`。注意：修改 `/etc/webgateway/gateway.env` 后仍要
+`systemctl restart`，因为 SIGHUP 只重读 `config.toml` 和进程已有的环境变量，不会重读 env 文件。
+
 ## 4. 请求头（站点级配置）
 
 转发到上游的请求头由 `websites.config.headers` 决定：
