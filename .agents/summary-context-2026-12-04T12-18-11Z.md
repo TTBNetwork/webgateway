@@ -67,16 +67,18 @@
 ## 技术债批次 U-05 / U-20 / U-32
 - U-05：迁移 0009 audit_logs；受保护路由写操作 + 登录成功/失败/限流异步记录；GET /api/audit-logs
   （admin）；面板「审计日志」页（筛选/分页/30s 刷新）。测试环境登录 + TOTP bind/unbind 生成 5 条记录。
-- U-20：gateway SIGHUP 重读 config.toml，热应用 ports / cache 上限 / error_page_attribution；
-  证书与站点仍走 NOTIFY；其他字段与 env 文件修改需重启。测试环境 SIGHUP 日志确认。
+- U-20：gateway SIGHUP 热应用 bind/ports、HTTP/3 端口/并发、metrics、max_connections/header/body/
+  connect_ports、rate limit、upstream TLS、节点身份、cache 上限/快照配置、error_page_attribution；
+  TCP 与 HTTP/3 共享可伸缩连接上限，bind 失败恢复旧监听，网站贡献端口保留。仅 machine_id/env 文件需重启。
+  临时 gateway 实测 bind 失败恢复、HTTP3 18443→18444、metrics 19102→19103、节点 US/Test2、限流 429。
 - U-32：CI dependency-audit（cargo audit + pnpm audit）；hickory 0.26.4、url 2.5.9、curve25519 5.1.0、
   pin-project-lite 0.2.19；PEM 改用 rustls-pki-types；.cargo/audit.toml 忽略两条未编译可选 SQLx 驱动告警。
   cargo audit 退出 0 且无警告，pnpm audit 无已知漏洞。
-- 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）、前端 type-check/lint/build；
+- 验证：workspace clippy/tests（dashboard 32、gateway 74、shared 22 + 3 集成）、前端 type-check/lint/build；
   测试环境 schema 9、审计页 1600×900 无横向滚动。
 
 ## 状态 / 下一步
 - 代码已提交本地分支 feat/panel-issues（未 push）；测试环境已部署同一构建并验证。
 - 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008/0009。
-- 仍待办：E-01（站点级自定义错误页，依赖 features P0 静态资源通道）、U-20 剩余重启项、
-  U-23/U-26 等 docs/issue-tracker.md 技术债。
+- 仍待办：E-01（站点级自定义错误页，依赖 features P0 静态资源通道）、U-23/U-26 等
+  docs/issue-tracker.md 技术债；U-20 仅剩 machine_id/env 文件需重启。

@@ -142,7 +142,7 @@ max_tracked_ips = 100000
   （>60s 未访问）在表满时清理；表满且都是活跃客户端时**放行**（fail-open），避免误伤全部流量。
 - 指标：`webgateway_rate_limited_total`、`webgateway_rate_limit_tracked_ips`。
 - 限流是**单节点**的：多节点部署时每个节点独立计数；如需全局配额需在边缘之外实现。
-  另外限流配置变更需重启 gateway（不在 NOTIFY 同步范围内）。
+  限流配置可通过 SIGHUP 热加载（见 2.4），不需要重启 gateway。
 
 ## 3. 路由
 
@@ -187,17 +187,22 @@ max_tracked_ips = 100000
 
 `kill -HUP <gateway pid>` 会重新读取 `config.toml` 与当前进程环境，并立即应用：
 
-- `[server].ports`：增/删 TCP 监听（SO_REUSEPORT 允许新旧进程平滑共存）；
-- `[server].cache_max_size_bytes`：立即按 LRU 收缩到新上限；
-- `[server].error_page_attribution`：错误页署名开关立即生效。
+- 监听/网络：`bind`、`ports`、`http3_ports`、`http3_max_concurrent_streams`、
+  `metrics_port`、`metrics_bind`；改 bind 时先停止旧 accept loop，再绑定新地址，
+  失败会恢复旧 bind/ports；网站配置贡献的端口会保留；
+- 请求限制：`max_connections`（TCP 与 HTTP/3 共享，可增可减，不踢已有连接）、
+  `max_header_bytes`、`max_request_body_bytes`、`max_response_body_bytes`、`connect_ports`；
+- 安全与上游：`rate_limit`、`upstream_tls`（重新构建默认客户端并重读 CA 文件）、
+  节点 `name/country/city/address`（同时更新 gateways 行）；
+- 缓存/错误页：`cache_max_size_bytes`（立即 LRU 收缩）、`cache_persist_path` /
+  `cache_persist_interval_secs`（清空/切换快照路径，下一次保存生效）、`error_page_attribution`。
 
 站点与证书变更仍由 PostgreSQL NOTIFY（`websites_updater` / `certificates_updater`）驱动，不需要 SIGHUP。
-以下字段仍需重启：`bind`、节点身份、`max_connections` / header / body 上限、`upstream_tls`、
-HTTP/3 端口与并发、metrics、rate limit。
+监听端口、bind、HTTP/3 或 metrics 变更会短暂停止对应 accept loop；已有 TCP/HTTP 连接继续，
+HTTP/3 连接在重启 QUIC endpoint 时断开。
 
-systemd 部署可在 unit 中增加 `ExecReload=/bin/kill -HUP $MAINPID`，然后执行
-`systemctl reload webgateway-gateway`。注意：修改 `/etc/webgateway/gateway.env` 后仍要
-`systemctl restart`，因为 SIGHUP 只重读 `config.toml` 和进程已有的环境变量，不会重读 env 文件。
+以下字段仍需重启：`GATEWAY_MACHINE_ID` / machine-id 文件，以及任何 `gateway.env` 文件修改
+（SIGHUP 只重读 `config.toml` 和进程已有的环境变量）。
 
 ## 4. 请求头（站点级配置）
 

@@ -154,7 +154,7 @@
 
 - U-17 健康检查/失败自动切换（站点级已实现）；熔断、跨节点健康状态未实现
 - U-19 Prometheus /metrics（dashboard/gateway 已实现）；tracing 导出与告警后端未实现
-- U-20 配置热加载（部分实现 2026-12-04：证书/CA 走 NOTIFY；gateway SIGHUP 重读 config.toml 的 ports/cache 上限/错误页署名；其余需重启）
+- U-20 配置热加载（已实现 2026-12-04：SIGHUP 应用 bind/ports/HTTP3/metrics、限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；仅 machine_id 与 env 文件修改需重启）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
 - U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃计数，未落盘/未暴露 /metrics）
 - U-23 多级缓存、跨实例共享缓存（单文件持久化、stale-while-revalidate、single-flight 已实现）
@@ -388,15 +388,19 @@
 #### B-34 技术债批次：U-05 审计 / U-20 热加载 / U-32 依赖审计（2026-12-04）
 - U-05：迁移 0009 新增 `audit_logs`；受保护路由的 POST/PUT/PATCH/DELETE 响应后异步记录，
   登录成功/失败/限流单独记录；`GET /api/audit-logs`（仅 admin）+ 面板「审计日志」页（筛选/分页）。
-- U-20：gateway 收到 SIGHUP 后重读 `config.toml`，热应用 `ports`、`cache_max_size_bytes`、
-  `error_page_attribution`；其它字段仍要求重启，env 文件修改也不在 SIGHUP 范围内。
+- U-20：gateway 收到 SIGHUP 后重读 `config.toml`，热应用 bind/ports、HTTP/3 端口与并发、
+  metrics、max_connections/header/body/connect_ports、rate limit、upstream TLS（含 CA 重读）、
+  节点身份、cache_max_size_bytes、cache_persist_path/interval、error_page_attribution；
+  bind 失败会恢复旧监听。仅 machine_id 与 env 文件修改仍需重启。
 - U-32：CI 新增 `dependency-audit` job（`cargo audit` + `pnpm audit --prod --audit-level high`）；
   hickory-resolver/proto 升级到 0.26.4（acmex 适配）、url 2.5.9、curve25519-dalek 5.1.0、
   pin-project-lite 0.2.19；PEM 解析从 rustls-pemfile 迁移到 rustls-pki-types；
   `.cargo/audit.toml` 忽略两条未编译进二进制的可选 SQLx 驱动告警（rsa 0.9.10 / libsqlite3-sys）。
-- 验证：workspace clippy/tests（dashboard 32、gateway 71、shared 22 + 3 集成）通过，含 PEM 证书/私钥解析测试；
+- 验证：workspace clippy/tests（dashboard 32、gateway 74、shared 22 + 3 集成）通过，含 PEM 证书/私钥解析测试；
   测试环境 schema 9；登录 + TOTP bind/unbind 生成 5 条审计记录并在面板展示；SIGHUP 日志确认热加载；
-  `cargo audit` 退出 0 且无警告；`pnpm audit --prod --audit-level high` 无已知漏洞。
+  临时 gateway 实测 bind/ports、HTTP/3 18443→18444、metrics 19102→19103、http3 并发数、节点身份、
+  rate limit、错误页署名与限制值均生效；bind 失败后旧监听恢复；`cargo audit` 退出 0 且无警告；
+  `pnpm audit --prod --audit-level high` 无已知漏洞。
 - 位置：crates/shared/migrations/0009_audit_logs.sql、dashboard/backend/src/{audit,router}.rs、
   dashboard/frontend/src/views/AuditLogsView.vue、gateway/src/{main,cache,state}.rs、
   .cargo/audit.toml、.github/workflows/ci.yml、vendor/acmex。
@@ -436,7 +440,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 71、dashboard 32、shared 22 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 74、dashboard 32、shared 22 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v9（0008 面板跟进、0009 审计日志）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
