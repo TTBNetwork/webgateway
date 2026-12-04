@@ -1,0 +1,11 @@
+# cargo-audit configuration (U-32).
+#
+# The two remaining advisories come from optional SQLx driver code that is not
+# enabled or linked into the workspace binaries (we only use the PostgreSQL
+# driver). Cargo.lock still contains them, so cargo audit would otherwise fail
+# on every run.
+[advisories]
+ignore = [
+  "RUSTSEC-2023-0071", # rsa 0.9.10 (Marvin); sqlx-core MySQL optional path, not built
+  "RUSTSEC-2026-0459", # libsqlite3-sys; sqlx-sqlite optional driver, not built
+]

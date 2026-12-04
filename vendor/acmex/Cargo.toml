@@ -141,7 +141,7 @@ features = ["derive"]
 version = "0.4"
 
 [dependencies.hickory-resolver]
-version = "0.25"
+version = "0.26"
 features = ["serde"]
 
 [dependencies.hmac]
