@@ -19,6 +19,7 @@ jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 serde.workspace = true
 serde_json.workspace = true
 rustls-pki-types = "1"
+sha2 = "0.10"
 shared = { path = "../../crates/shared" }
 sqlx.workspace = true
 tokio.workspace = true

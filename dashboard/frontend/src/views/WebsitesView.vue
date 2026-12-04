@@ -5,7 +5,7 @@ import EmptyState from '../components/EmptyState.vue'
 import AppModal from '../components/AppModal.vue'
 import InfoTip from '../components/InfoTip.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
-import { api, type Website, type WebsiteInput } from '../api'
+import { api, type Website, type WebsiteAsset, type WebsiteInput } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatBytes, formatNumber } from '../format'
 import { t } from '../i18n'
@@ -47,9 +47,22 @@ const form = reactive({
   healthyThreshold: 2,
   healthExtra: {} as Record<string, unknown>,
   extra: '{}',
+  errorPages: [] as Array<{ status: number; path: string }>,
 })
 
+const assetItems = ref<WebsiteAsset[]>([])
+const assetUsage = ref(0)
+const assetQuota = ref(16 * 1024 * 1024)
+const assetLoading = ref(false)
+const assetError = ref('')
+const uploadPath = ref('')
+const uploadFile = ref<File | null>(null)
+const assetUploading = ref(false)
+
 const canAdmin = computed(() => ['admin', 'service'].includes(session.user?.role ?? ''))
+const assetPercent = computed(() =>
+  Math.min(100, Math.round((assetUsage.value / Math.max(1, assetQuota.value)) * 100)),
+)
 
 const filtered = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -150,6 +163,13 @@ function resetForm(): void {
   form.healthyThreshold = 2
   form.healthExtra = {}
   form.extra = '{}'
+  form.errorPages = []
+  assetItems.value = []
+  assetUsage.value = 0
+  assetQuota.value = 16 * 1024 * 1024
+  assetError.value = ''
+  uploadPath.value = ''
+  uploadFile.value = null
   advancedOpen.value = false
   formError.value = ''
 }
@@ -210,11 +230,85 @@ function openEdit(item: Website): void {
   delete healthExtra.healthy_threshold
   form.healthExtra = healthExtra
 
+  const errorPages = (config.error_pages ?? {}) as Record<string, unknown>
+  form.errorPages = Object.entries(errorPages)
+    .map(([status, path]) => ({ status: Number(status), path: String(path ?? '') }))
+    .filter((row) => Number.isInteger(row.status))
   const extra = { ...config }
   delete extra.cache
   delete extra.health_check
+  delete extra.error_pages
   form.extra = JSON.stringify(extra, null, 2)
+  void loadAssets(item.id)
   showForm.value = true
+}
+
+async function loadAssets(id: string): Promise<void> {
+  assetLoading.value = true
+  assetError.value = ''
+  try {
+    const result = await api.websiteAssets(id)
+    assetItems.value = result.items
+    assetUsage.value = result.usage
+    assetQuota.value = result.quota
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  } finally {
+    assetLoading.value = false
+  }
+}
+
+function addErrorPage(): void {
+  form.errorPages.push({ status: 404, path: '/.wg/404.html' })
+}
+
+function removeErrorPage(index: number): void {
+  form.errorPages.splice(index, 1)
+}
+
+function pickAssetFile(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0] ?? null
+  uploadFile.value = file
+  if (file) {
+    const clean = file.name.replace(/[^A-Za-z0-9._-]/g, '_')
+    uploadPath.value = '/.wg/' + clean
+  }
+}
+
+async function uploadAsset(): Promise<void> {
+  if (!editingId.value || !uploadFile.value) return
+  const path = uploadPath.value.trim()
+  if (!path) {
+    assetError.value = t('websites.assetPathRequired')
+    return
+  }
+  assetUploading.value = true
+  assetError.value = ''
+  try {
+    await api.uploadWebsiteAsset(editingId.value, path, uploadFile.value)
+    notifySuccess(t('websites.assetUploaded'))
+    uploadFile.value = null
+    uploadPath.value = ''
+    await loadAssets(editingId.value)
+    await load()
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  } finally {
+    assetUploading.value = false
+  }
+}
+
+async function removeAsset(item: WebsiteAsset): Promise<void> {
+  if (!editingId.value) return
+  if (!window.confirm(t('websites.assetDeleteConfirm', { path: item.path }))) return
+  assetError.value = ''
+  try {
+    await api.deleteWebsiteAsset(editingId.value, item.path)
+    await loadAssets(editingId.value)
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  }
 }
 
 function addBackend(): void {
@@ -251,6 +345,23 @@ async function submit(): Promise<void> {
     })
 
     const config = parseExtra()
+    const errorPages: Record<string, string> = {}
+    for (const row of form.errorPages) {
+      const status = Math.round(row.status)
+      if (!Number.isInteger(status) || status < 400 || status > 599) {
+        throw new Error(t('websites.errorPageStatusInvalid'))
+      }
+      const path = row.path.trim()
+      if (!path.startsWith('/')) {
+        throw new Error(t('websites.errorPagePathInvalid'))
+      }
+      errorPages[String(status)] = path
+    }
+    if (Object.keys(errorPages).length > 0) {
+      config.error_pages = errorPages
+    } else {
+      delete config.error_pages
+    }
     if (form.cacheEnabled) {
       config.cache = {
         ...form.cacheExtra,
@@ -572,6 +683,98 @@ usePolling(load)
             </label>
           </div>
         </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <h4 class="label-with-tip">
+            {{ t('websites.errorPages') }}
+            <InfoTip :text="t('websites.errorPagesHint')" />
+          </h4>
+          <button class="btn small" type="button" @click="addErrorPage">
+            <AppIcon name="plus" :size="13" />
+            {{ t('websites.addErrorPage') }}
+          </button>
+        </div>
+        <div v-if="form.errorPages.length === 0" class="muted small-text">
+          {{ t('websites.errorPagesEmpty') }}
+        </div>
+        <div v-else class="backend-list">
+          <div v-for="(row, index) in form.errorPages" :key="index" class="backend-row">
+            <label class="field backend-number">
+              <span class="field-label">{{ t('websites.errorPageStatus') }}</span>
+              <input v-model.number="row.status" class="input" type="number" min="400" max="599" />
+            </label>
+            <label class="field backend-url">
+              <span class="field-label">{{ t('websites.errorPagePath') }}</span>
+              <input v-model="row.path" class="input mono" placeholder="/.wg/404.html" />
+            </label>
+            <button
+              class="icon-btn backend-remove"
+              type="button"
+              :aria-label="t('websites.delete')"
+              @click="removeErrorPage(index)"
+            >
+              <AppIcon name="close" :size="15" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <h4 class="label-with-tip">
+            {{ t('websites.assets') }}
+            <InfoTip :text="t('websites.assetsHint')" />
+          </h4>
+          <span class="muted small-text">
+            {{ formatBytes(assetUsage) }} / {{ formatBytes(assetQuota) }}
+          </span>
+        </div>
+        <div v-if="!editingId" class="muted small-text">
+          {{ t('websites.assetsSaveFirst') }}
+        </div>
+        <template v-else>
+          <div class="asset-upload">
+            <label class="field">
+              <span class="field-label">{{ t('websites.assetPath') }}</span>
+              <input v-model="uploadPath" class="input mono" placeholder="/.wg/404.html" />
+            </label>
+            <label class="field">
+              <span class="field-label">{{ t('websites.assetFile') }}</span>
+              <input class="input" type="file" @change="pickAssetFile" />
+            </label>
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="assetUploading || !uploadFile"
+              @click="uploadAsset"
+            >
+              {{ assetUploading ? t('websites.uploading') : t('websites.upload') }}
+            </button>
+          </div>
+          <div class="asset-bar"><i :style="{ width: assetPercent + '%' }"></i></div>
+          <div v-if="assetError" class="form-error">{{ assetError }}</div>
+          <div v-if="assetLoading" class="muted small-text">{{ t('common.loading') }}…</div>
+          <div v-else-if="assetItems.length === 0" class="muted small-text">
+            {{ t('websites.assetsEmpty') }}
+          </div>
+          <div v-else class="asset-list">
+            <div v-for="item in assetItems" :key="item.path" class="asset-row">
+              <span class="mono asset-path" :title="item.path">{{ item.path }}</span>
+              <span class="muted small-text">{{ item.content_type }}</span>
+              <span class="muted small-text">{{ formatBytes(item.size) }}</span>
+              <button
+                class="icon-btn"
+                type="button"
+                :aria-label="t('websites.delete')"
+                @click="removeAsset(item)"
+              >
+                <AppIcon name="close" :size="15" />
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
 
       <div class="form-section">

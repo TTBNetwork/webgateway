@@ -359,6 +359,8 @@ async fn handle_request(
         return Ok(());
     }
 
+    let host = proxy::parts_host(request.headers(), request.uri());
+    let method = request.method().clone();
     let (parts, _) = request.into_parts();
     // Split the stream before reading the body: the receive half feeds the
     // upstream request body while the send half writes the response.
@@ -372,7 +374,8 @@ async fn handle_request(
         body,
         peer,
     };
-    let response = proxy::handle_h3(state, h3_request, "https").await;
+    let response = proxy::handle_h3(state.clone(), h3_request, "https").await;
+    let response = proxy::custom_error_response(&state, &host, &method, response);
     let (response_parts, response_body) = response.into_parts();
     let response = http::Response::from_parts(response_parts, ());
 

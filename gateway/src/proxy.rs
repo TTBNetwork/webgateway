@@ -935,13 +935,13 @@ pub async fn handle_h3(
 }
 
 /// Wrap a fully buffered body in the boxed body type used by the proxy.
-fn full_gateway_body(bytes: Bytes) -> GatewayBody {
+pub(crate) fn full_gateway_body(bytes: Bytes) -> GatewayBody {
     Full::new(bytes)
         .map_err(|never: Infallible| -> BoxError { match never {} })
         .boxed()
 }
 
-fn parts_host(headers: &HeaderMap, uri: &Uri) -> String {
+pub(crate) fn parts_host(headers: &HeaderMap, uri: &Uri) -> String {
     headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -951,6 +951,46 @@ fn parts_host(headers: &HeaderMap, uri: &Uri) -> String {
                 .map(|authority| authority.as_str().to_string())
         })
         .unwrap_or_default()
+}
+
+/// Replace a response body with the site's configured custom error page.
+/// When the status is not configured (or the asset is missing), the original
+/// built-in error response is kept.
+pub(crate) fn custom_error_response(
+    state: &AppState,
+    host: &str,
+    method: &http::Method,
+    response: Response<GatewayBody>,
+) -> Response<GatewayBody> {
+    let Some(site) = state.site_for_host(host) else {
+        return response;
+    };
+    let Some(asset) = site.error_asset(response.status().as_u16()) else {
+        return response;
+    };
+    let Ok(content_type) = HeaderValue::from_str(&asset.content_type) else {
+        return response;
+    };
+    let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", asset.etag)) else {
+        return response;
+    };
+
+    let (mut parts, _) = response.into_parts();
+    parts.headers.insert(header::CONTENT_TYPE, content_type);
+    parts.headers.insert(header::ETAG, etag);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::CONTENT_ENCODING);
+    parts.headers.remove(header::TRANSFER_ENCODING);
+    parts.headers.remove(header::CONTENT_RANGE);
+    if let Ok(length) = HeaderValue::from_str(&asset.content.len().to_string()) {
+        parts.headers.insert(header::CONTENT_LENGTH, length);
+    }
+    let body = if method == http::Method::HEAD {
+        full_gateway_body(Bytes::new())
+    } else {
+        full_gateway_body(asset.content.clone())
+    };
+    Response::from_parts(parts, body)
 }
 
 fn h3_error(

@@ -415,7 +415,11 @@ where
         let state = state.clone();
         let alt_svc = alt_svc.clone();
         async move {
-            let mut response = proxy::handle(state, request, peer, scheme, proxy_source).await;
+            let host = proxy::parts_host(request.headers(), request.uri());
+            let method = request.method().clone();
+            let mut response =
+                proxy::handle(state.clone(), request, peer, scheme, proxy_source).await;
+            response = proxy::custom_error_response(&state, &host, &method, response);
             // Only advertise h3 over TLS; HTTP/3 requires TLS 1.3.
             if scheme == "https"
                 && let Some(value) = alt_svc

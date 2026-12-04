@@ -57,6 +57,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "access_stats_daily",
     "stats_state",
     "audit_logs",
+    "website_assets",
 ];
 
 const REQUIRED_COLUMNS: &[(&str, &str)] = &[
@@ -500,6 +501,7 @@ mod tests {
     const MIGRATION_SQL_7: &str = include_str!("../migrations/0007_backend_health.sql");
     const MIGRATION_SQL_8: &str = include_str!("../migrations/0008_panel_followups.sql");
     const MIGRATION_SQL_9: &str = include_str!("../migrations/0009_audit_logs.sql");
+    const MIGRATION_SQL_10: &str = include_str!("../migrations/0010_website_assets.sql");
 
     #[test]
     fn schema_version_is_positive() {
@@ -561,6 +563,18 @@ mod tests {
                 .trim_end()
                 .ends_with("SELECT wg_mark_schema_version(9);")
         );
+        assert!(
+            MIGRATION_SQL_10
+                .trim_end()
+                .ends_with("SELECT wg_mark_schema_version(10);")
+        );
+    }
+
+    #[test]
+    fn website_assets_migration_is_ready() {
+        assert!(MIGRATION_SQL_10.contains("CREATE TABLE website_assets"));
+        assert!(MIGRATION_SQL_10.contains("ON DELETE CASCADE"));
+        assert!(MIGRATION_SQL_10.contains("website_assets_size_range"));
     }
 
     #[test]

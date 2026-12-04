@@ -7,14 +7,15 @@ use std::{
 };
 
 use anyhow::Context;
+use bytes::Bytes;
 use tracing::{Level, event};
 use url::Url;
 
 use crate::cache::CacheConfig;
 use crate::health::HealthCheckConfig;
 use crate::state::{
-    AppState, Backend, CertStore, ClientIpMode, ConnectConfig, MatchRules, ProxyHeaders, Routing,
-    Site, UpstreamTlsProfile,
+    AppState, Asset, Backend, CertStore, ClientIpMode, ConnectConfig, MatchRules, ProxyHeaders,
+    Routing, Site, UpstreamTlsProfile,
 };
 use shared::database::Database;
 
@@ -26,6 +27,15 @@ struct WebsiteRow {
     ports: Vec<i32>,
     backends: String,
     config: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AssetRow {
+    website_id: String,
+    path: String,
+    content: Vec<u8>,
+    content_type: String,
+    etag: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -59,6 +69,8 @@ struct WebsiteConfigRow {
     upstream_tls: Option<SiteUpstreamTlsRow>,
     #[serde(default)]
     connect: Option<ConnectConfig>,
+    #[serde(default)]
+    error_pages: HashMap<String, String>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -136,6 +148,24 @@ pub async fn sync_once(
     .fetch_all(database.pool())
     .await
     .context("failed to load websites")?;
+
+    let asset_rows = sqlx::query_as::<_, AssetRow>(
+        "SELECT website_id, path, content, content_type, etag FROM website_assets",
+    )
+    .fetch_all(database.pool())
+    .await
+    .context("failed to load website assets")?;
+    let mut assets_by_site: HashMap<String, HashMap<String, Arc<Asset>>> = HashMap::new();
+    for row in asset_rows {
+        assets_by_site.entry(row.website_id).or_default().insert(
+            row.path,
+            Arc::new(Asset {
+                content: Bytes::from(row.content),
+                content_type: row.content_type,
+                etag: row.etag,
+            }),
+        );
+    }
 
     let mut sites = Vec::new();
     let mut database_ports = BTreeSet::new();
@@ -217,7 +247,31 @@ pub async fn sync_once(
             .collect();
         database_ports.extend(ports.iter().copied());
 
-        let site = Arc::new(Site::new(
+        let mut error_pages = HashMap::new();
+        for (status, path) in config.error_pages {
+            let Ok(code) = status.parse::<u16>() else {
+                event!(
+                    Level::WARN,
+                    website = %row.id,
+                    status = %status,
+                    "ignoring non-numeric error page status"
+                );
+                continue;
+            };
+            if !(400..=599).contains(&code) || !path.starts_with('/') {
+                event!(
+                    Level::WARN,
+                    website = %row.id,
+                    status = code,
+                    path = %path,
+                    "ignoring invalid error page mapping"
+                );
+                continue;
+            }
+            error_pages.insert(code, path);
+        }
+
+        let mut site = Site::new(
             row.id,
             row.name,
             row.hosts,
@@ -229,7 +283,10 @@ pub async fn sync_once(
             health_check,
             upstream_tls,
             config.connect,
-        ));
+        );
+        site.error_pages = error_pages;
+        site.assets = assets_by_site.remove(&site.id).unwrap_or_default();
+        let site = Arc::new(site);
         event!(
             Level::DEBUG,
             website = %site.id,

@@ -9,8 +9,8 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{Extension, Path, Query, Request, State},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -22,6 +22,7 @@ use shared::database::{Database, schema_version};
 use sqlx::{Postgres, QueryBuilder, Row};
 use tracing::{Level, event};
 
+use crate::assets;
 use crate::audit;
 use crate::auth::{self, User};
 use crate::certificate;
@@ -76,7 +77,20 @@ pub fn router(
         .route("/api/auth/me", get(me))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/totp/status", get(totp_status))
-        .route("/api/auth/totp/bind", post(bind_totp).delete(unbind_totp));
+        .route("/api/auth/totp/bind", post(bind_totp).delete(unbind_totp))
+        .route("/api/websites/{id}/assets", get(list_website_assets))
+        .route(
+            "/api/websites/{id}/assets/{*path}",
+            get(download_website_asset),
+        );
+
+    let site_write = Router::new()
+        .route(
+            "/api/websites/{id}/assets/{*path}",
+            put(upload_website_asset).delete(delete_website_asset),
+        )
+        .layer(DefaultBodyLimit::max(assets::MAX_ASSET_BYTES + 1))
+        .route_layer(middleware::from_fn(require_site_writer));
 
     let certificate_write = Router::new()
         .route("/api/certificates", post(create_certificate))
@@ -109,6 +123,7 @@ pub fn router(
         .route_layer(middleware::from_fn(require_admin));
 
     let protected = read
+        .merge(site_write)
         .merge(certificate_write)
         .merge(admin)
         // Audit runs inside auth so the request extensions already contain the
@@ -421,6 +436,17 @@ async fn require_admin(request: Request, next: Next) -> Response {
     }
 }
 
+async fn require_site_writer(request: Request, next: Next) -> Response {
+    match request.extensions().get::<User>() {
+        Some(user) if auth::can_write_certificates(user) => next.run(request).await,
+        _ => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "site write permission required" })),
+        )
+            .into_response(),
+    }
+}
+
 async fn require_certificate_writer(request: Request, next: Next) -> Response {
     match request.extensions().get::<User>() {
         Some(user) if auth::can_write_certificates(user) => next.run(request).await,
@@ -640,6 +666,85 @@ async fn list_audit_logs(
         "page": page,
         "page_size": page_size,
     })))
+}
+
+async fn list_website_assets(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<assets::AssetList>, ApiError> {
+    assets::list(&state.database, &id)
+        .await
+        .map(Json)
+        .map_err(asset_error)
+}
+
+async fn download_website_asset(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    match assets::get(&state.database, &id, &path).await {
+        Ok(Some(asset)) => {
+            let mut response = Response::new(Body::from(asset.content));
+            if let Ok(value) = HeaderValue::from_str(&asset.content_type) {
+                response.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&format!("\"{}\"", asset.etag)) {
+                response.headers_mut().insert(header::ETAG, value);
+            }
+            Ok(response)
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "asset not found" })),
+        )),
+        Err(error) => Err(asset_error(error)),
+    }
+}
+
+async fn upload_website_asset(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<assets::AssetMeta>, ApiError> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    assets::put(&state.database, &id, &path, body, content_type)
+        .await
+        .map(Json)
+        .map_err(asset_error)
+}
+
+async fn delete_website_asset(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    match assets::delete(&state.database, &id, &path).await {
+        Ok(true) => Ok(Json(json!({ "status": "deleted" }))),
+        Ok(false) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "asset not found" })),
+        )),
+        Err(error) => Err(asset_error(error)),
+    }
+}
+
+fn asset_error(error: assets::AssetError) -> ApiError {
+    match error {
+        assets::AssetError::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "website not found" })),
+        ),
+        assets::AssetError::Invalid(message) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
+        }
+        assets::AssetError::TooLarge | assets::AssetError::Quota => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "asset quota exceeded (16 MiB per site)" })),
+        ),
+        assets::AssetError::Database(error) => internal(error),
+    }
 }
 
 async fn me(Extension(user): Extension<User>) -> Json<Value> {

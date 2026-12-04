@@ -3236,3 +3236,58 @@ body.modal-open {
     grid-template-columns: 64px minmax(0, 1fr);
   }
 }
+
+/* Site assets / custom error pages (E-01). */
+.asset-upload {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.asset-bar {
+  height: 6px;
+  margin: 10px 0 12px;
+  overflow: hidden;
+  background: var(--bg-soft);
+  border-radius: 999px;
+}
+
+.asset-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.asset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 28px;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.asset-row:last-child {
+  border-bottom: 0;
+}
+
+.asset-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .asset-upload {
+    grid-template-columns: 1fr;
+  }
+}

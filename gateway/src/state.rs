@@ -407,6 +407,13 @@ impl AppState {
         Ok(())
     }
 
+    pub fn site_for_host(&self, host: &str) -> Option<Arc<Site>> {
+        self.routing
+            .read()
+            .expect("routing lock poisoned")
+            .lookup(host)
+    }
+
     pub fn current_default_cert(&self) -> Arc<CertifiedKey> {
         self.certs
             .read()
@@ -829,6 +836,15 @@ pub struct ConnectConfig {
     pub ports: Vec<u16>,
 }
 
+/// In-memory copy of a website_assets row. Content is shared cheaply between
+/// the site store and custom error-page responses.
+#[derive(Debug, Clone)]
+pub struct Asset {
+    pub content: Bytes,
+    pub content_type: String,
+    pub etag: String,
+}
+
 #[derive(Debug)]
 pub struct Site {
     pub id: String,
@@ -845,6 +861,10 @@ pub struct Site {
     pub upstream_tls: Option<UpstreamTlsProfile>,
     /// Optional per-site CONNECT policy; None inherits the global allowlist.
     pub connect: Option<ConnectConfig>,
+    /// Status code -> asset path for site-level custom error pages.
+    pub error_pages: HashMap<u16, String>,
+    /// Assets loaded from PostgreSQL for this site, keyed by normalized path.
+    pub assets: HashMap<String, Arc<Asset>>,
     selector: AtomicUsize,
 }
 
@@ -875,8 +895,16 @@ impl Site {
             health_check,
             upstream_tls,
             connect,
+            error_pages: HashMap::new(),
+            assets: HashMap::new(),
             selector: AtomicUsize::new(0),
         }
+    }
+
+    pub fn error_asset(&self, status: u16) -> Option<Arc<Asset>> {
+        self.error_pages
+            .get(&status)
+            .and_then(|path| self.assets.get(path).cloned())
     }
 
     /// Pick the next backend in round-robin order, preferring matching rules
