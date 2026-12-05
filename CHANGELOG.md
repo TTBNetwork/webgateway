@@ -1153,3 +1153,7 @@
   支持方法过滤、单段/剩余路径捕获，在静态查找前执行（缓存键仍用原始 URL）。
 - 面板站点表单新增“路由重写”编辑；API 校验非法规则与无后端配置。
 - 测试：gateway 126、dashboard 52；前端 format/type-check/lint/build。
+- 验证（preview 192.168.2.8，commit 9c0ce1d）：临时给 storage 站点启用 static+spa，并配置
+  后端 rule `/robots.txt` 与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：
+  `/robots.txt` 200 走后端、`/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json`
+  静态 404、访问日志保留原始路径；测试后配置已还原。

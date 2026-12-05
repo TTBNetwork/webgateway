@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `7b628af`。
+> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `9c0ce1d`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -8,20 +8,20 @@
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
 - 当前分支：`master`（`feat/panel-issues` 已 fast-forward 合并）
-- 工作树：**干净**（`7b628af`）
+- 工作树：**干净**（`9c0ce1d`）
 - 最新提交：
 
 ```text
+9c0ce1d feat: route static sites by backend rules and add path rewrites
+9d016c0 fix(dashboard): remove advanced JSON and stop truncating values
+ae2d05f feat(dashboard): edit backend match rules
+aad69f6 feat(dashboard): preview site assets and upload directories
+cb64632 chore: ignore the local deployment scratch directory
+7a240e2 docs: record preview deployment verification
+4f19219 docs: record the merged master baseline
 7b628af docs: record cache dedupe, access log and hot reload
 9bc821b feat: add access log file sink and hot-reload env/machine id
 7c3cdbc feat: dedupe L2 cache bodies and correct cache age
-052f7f5 docs: add workspace recovery summary
-c78eae6 docs: record website rollback and cross-instance cache invalidation
-64d02d9 feat: add website version rollback and shared cache invalidation
-53ec1b1 docs: record disk serving and shared L2 cache
-00be80c feat: serve static assets from disk and add shared L2 cache
-70e4dca docs: record two-phase TOTP and precise cache invalidation
-1f50854 fix: require TOTP confirmation and invalidate cache precisely
 ```
 
 - 已 push 到 `origin/master`（同时保留 `origin/feat/panel-issues` 指向同一提交）。
@@ -63,7 +63,12 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   - systemd drop-in `access-log.conf`：`ReadWritePaths=/var/log/webgateway`
 - 最后检查：dashboard/gateway active；health `{"database":"up","schema_version":12,"status":"ok"}`；
   admin 的 `users_client_secrets=0`、`users_totp_pending=0`（TOTP 测试已清理）。
-- 2026-12-05 部署（commit `4f19219`，备份 `/opt/webgateway/backup/20261205T072527Z/`）：
+- 2026-12-05 部署（commit `9c0ce1d`，备份 `/opt/webgateway/backup/20261205T170818Z/`）：
+  面板 asset `index-zYg5AeOP.js`；在 storage 站点临时启用 static+spa、后端 rule `/robots.txt`
+  与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：`/robots.txt` 走后端 200、
+  `/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json` 静态未命中 404、访问日志
+  记录原始路径；测试后站点配置/后端已还原。
+- 先前部署（commit `4f19219`，备份 `/opt/webgateway/backup/20261205T072527Z/`）：
   面板 asset `index-C1fAxAZZ.js`；access.log 正常写入 JSON 行（0600）；
   SIGHUP 改 `GATEWAY_ACCESS_LOG_FILE` 后日志切到新文件、恢复后切回；L2 `.objects/<sha256>`
   与 ETag 一致，临时启用某站点缓存验证 HIT → 删除配置项后条目/无引用 body 被回收
@@ -83,7 +88,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前 master（4f19219 + 本文档提交）：
+当前 master（9c0ce1d + 本文档提交）：
 
 - gateway **126** tests
 - dashboard **52** tests（含 DB-gated 集成测试）
