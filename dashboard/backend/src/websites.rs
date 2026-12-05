@@ -163,10 +163,62 @@ fn validate_backend(backend: &Value) -> anyhow::Result<()> {
     {
         bail!("backend priority must be a non-negative integer");
     }
-    if let Some(rules) = object.get("match")
-        && !rules.is_object()
+    if let Some(rules) = object.get("match") {
+        let rules = rules
+            .as_object()
+            .context("backend match rules must be a JSON object")?;
+        if let Some(path) = rules.get("path") {
+            let path = path
+                .as_str()
+                .context("backend match.path must be a string")?;
+            if !path.starts_with('/') {
+                bail!("backend match.path must start with /");
+            }
+        }
+        if let Some(user_agent) = rules.get("user_agent") {
+            let user_agent = user_agent
+                .as_str()
+                .context("backend match.user_agent must be a string")?;
+            if user_agent.is_empty() {
+                bail!("backend match.user_agent must not be empty");
+            }
+        }
+        if let Some(query) = rules.get("query") {
+            let query = query
+                .as_object()
+                .context("backend match.query must be a JSON object")?;
+            for (key, value) in query {
+                if key.is_empty() {
+                    bail!("backend match.query keys must not be empty");
+                }
+                if !value.is_string() {
+                    bail!("backend match.query values must be strings");
+                }
+            }
+        }
+        if let Some(method) = rules.get("method") {
+            let method = method
+                .as_array()
+                .context("backend match.method must be a JSON array")?;
+            for value in method {
+                let method = value
+                    .as_str()
+                    .context("backend match.method entries must be strings")?;
+                if method.trim().is_empty() {
+                    bail!("backend match.method entries must not be empty");
+                }
+            }
+        }
+    }
+    if let Some(prefix) = object.get("match_path")
+        && !prefix.is_null()
     {
-        bail!("backend match rules must be a JSON object");
+        let prefix = prefix
+            .as_str()
+            .context("backend match_path must be a string")?;
+        if prefix.is_empty() {
+            bail!("backend match_path must not be empty");
+        }
     }
     Ok(())
 }
@@ -652,6 +704,46 @@ mod tests {
             json!([{ "url": "http://127.0.0.1:9000" }]),
         );
         assert!(validate(&site).is_ok());
+    }
+
+    #[test]
+    fn accepts_backend_match_rules() {
+        let site = input(
+            vec!["example.com"],
+            vec![80, 443],
+            json!([{
+                "url": "http://127.0.0.1:9000",
+                "match": {
+                    "path": "/api/*",
+                    "user_agent": "*bot*",
+                    "query": { "version": "v2", "debug": "" },
+                    "method": ["GET", "POST"]
+                }
+            }]),
+        );
+        assert!(validate(&site).is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_backend_match_rules() {
+        for rules in [
+            json!({ "path": "api/*" }),
+            json!({ "user_agent": "" }),
+            json!({ "query": { "version": 2 } }),
+            json!({ "method": [""] }),
+            json!({ "method": "GET" }),
+            json!([]),
+        ] {
+            let site = input(
+                vec!["example.com"],
+                vec![],
+                json!([{ "url": "http://127.0.0.1:9000", "match": rules }]),
+            );
+            assert!(
+                validate(&site).is_err(),
+                "invalid match rules were accepted"
+            );
+        }
     }
 
     #[test]

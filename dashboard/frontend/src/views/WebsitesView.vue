@@ -22,6 +22,11 @@ interface BackendDraft {
   url: string
   weight: number
   priority: number
+  matchPath: string
+  matchUserAgent: string
+  matchMethods: string
+  matchQuery: string
+  matchExtra: Record<string, unknown>
   extra: Record<string, unknown>
 }
 
@@ -40,7 +45,19 @@ const form = reactive({
   name: '',
   hosts: '',
   ports: '80, 443',
-  backends: [{ url: 'http://127.0.0.1:8080', weight: 1, priority: 0, extra: {} }] as BackendDraft[],
+  backends: [
+    {
+      url: 'http://127.0.0.1:8080',
+      weight: 1,
+      priority: 0,
+      matchPath: '',
+      matchUserAgent: '',
+      matchMethods: '',
+      matchQuery: '',
+      matchExtra: {},
+      extra: {},
+    },
+  ] as BackendDraft[],
   cacheEnabled: false,
   cacheTtl: 60,
   cacheTypes: '',
@@ -212,6 +229,42 @@ function parsePorts(value: string): number[] {
     })
 }
 
+function formatMatchQuery(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
+  return Object.entries(value as Record<string, unknown>)
+    .map(([key, expected]) => key + '=' + (expected == null ? '' : String(expected)))
+    .join('\n')
+}
+
+function parseMatchQuery(value: string): Record<string, string> {
+  const query: Record<string, string> = {}
+  value.split(/\r?\n/).forEach((line, index) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    const separator = trimmed.indexOf('=')
+    const key = separator < 0 ? '' : trimmed.slice(0, separator).trim()
+    if (!key) {
+      throw new Error(t('websites.matchQueryInvalid', { line: index + 1 }))
+    }
+    if (Object.hasOwn(query, key)) {
+      throw new Error(t('websites.matchQueryDuplicate', { key }))
+    }
+    query[key] = trimmed.slice(separator + 1).trim()
+  })
+  return query
+}
+
+function parseMatchMethods(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(/[\s,]+/)
+        .map((method) => method.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  ]
+}
+
 function parseExtra(): Record<string, unknown> {
   try {
     const value = JSON.parse(form.extra || '{}') as unknown
@@ -228,7 +281,19 @@ function resetForm(): void {
   form.name = ''
   form.hosts = ''
   form.ports = '80, 443'
-  form.backends = [{ url: 'http://127.0.0.1:8080', weight: 1, priority: 0, extra: {} }]
+  form.backends = [
+    {
+      url: 'http://127.0.0.1:8080',
+      weight: 1,
+      priority: 0,
+      matchPath: '',
+      matchUserAgent: '',
+      matchMethods: '',
+      matchQuery: '',
+      matchExtra: {},
+      extra: {},
+    },
+  ]
   form.cacheEnabled = false
   form.cacheTtl = 60
   form.cacheTypes = ''
@@ -280,11 +345,21 @@ function openEdit(item: Website): void {
   if (Array.isArray(item.backends)) {
     const backends = item.backends as Array<Record<string, unknown>>
     form.backends = backends.map((backend) => {
-      const { url, weight, priority, ...rest } = backend
+      const { url, weight, priority, match, ...rest } = backend
+      const matchRules =
+        match && typeof match === 'object' && !Array.isArray(match)
+          ? { ...(match as Record<string, unknown>) }
+          : {}
+      const { path, user_agent, query, method, ...matchExtra } = matchRules
       return {
         url: String(url ?? ''),
         weight: Number(weight ?? 1) || 1,
         priority: Number(priority ?? 0) || 0,
+        matchPath: typeof path === 'string' ? path : '',
+        matchUserAgent: typeof user_agent === 'string' ? user_agent : '',
+        matchMethods: Array.isArray(method) ? method.map(String).join(', ') : '',
+        matchQuery: formatMatchQuery(query),
+        matchExtra,
         extra: rest,
       }
     })
@@ -564,7 +639,17 @@ async function removeAsset(item: WebsiteAsset): Promise<void> {
 }
 
 function addBackend(): void {
-  form.backends.push({ url: '', weight: 1, priority: 0, extra: {} })
+  form.backends.push({
+    url: '',
+    weight: 1,
+    priority: 0,
+    matchPath: '',
+    matchUserAgent: '',
+    matchMethods: '',
+    matchQuery: '',
+    matchExtra: {},
+    extra: {},
+  })
 }
 
 function removeBackend(index: number): void {
@@ -590,11 +675,24 @@ async function submit(): Promise<void> {
       if (!/^https?:\/\//i.test(url)) {
         throw new Error(t('websites.invalidBackend'))
       }
+      const matchPath = backend.matchPath.trim()
+      if (matchPath && !matchPath.startsWith('/')) {
+        throw new Error(t('websites.matchPathInvalid'))
+      }
+      const matchUserAgent = backend.matchUserAgent.trim()
+      const matchMethods = parseMatchMethods(backend.matchMethods)
+      const matchQuery = parseMatchQuery(backend.matchQuery)
+      const match: Record<string, unknown> = { ...backend.matchExtra }
+      if (matchPath) match.path = matchPath
+      if (matchUserAgent) match.user_agent = matchUserAgent
+      if (matchMethods.length > 0) match.method = matchMethods
+      if (Object.keys(matchQuery).length > 0) match.query = matchQuery
       return {
         ...backend.extra,
         url,
         weight: Math.max(1, Math.round(backend.weight) || 1),
         ...(backend.priority > 0 ? { priority: Math.round(backend.priority) } : {}),
+        ...(Object.keys(match).length > 0 ? { match } : {}),
       }
     })
 
@@ -903,27 +1001,74 @@ usePolling(load)
           </button>
         </div>
         <div class="backend-list">
-          <div v-for="(backend, index) in form.backends" :key="index" class="backend-row">
-            <label class="field backend-url">
-              <span class="field-label">{{ t('websites.backendUrl') }}</span>
-              <input v-model="backend.url" class="input" placeholder="http://127.0.0.1:8080" />
-            </label>
-            <label class="field backend-number">
-              <span class="field-label">{{ t('websites.weight') }}</span>
-              <input v-model.number="backend.weight" class="input" type="number" min="1" />
-            </label>
-            <label class="field backend-number">
-              <span class="field-label">{{ t('websites.priority') }}</span>
-              <input v-model.number="backend.priority" class="input" type="number" min="0" />
-            </label>
-            <button
-              class="icon-btn backend-remove"
-              type="button"
-              :aria-label="t('websites.delete')"
-              @click="removeBackend(index)"
-            >
-              <AppIcon name="close" :size="15" />
-            </button>
+          <div v-for="(backend, index) in form.backends" :key="index" class="backend-card">
+            <div class="backend-row">
+              <label class="field backend-url">
+                <span class="field-label">{{ t('websites.backendUrl') }}</span>
+                <input v-model="backend.url" class="input" placeholder="http://127.0.0.1:8080" />
+              </label>
+              <label class="field backend-number">
+                <span class="field-label">{{ t('websites.weight') }}</span>
+                <input v-model.number="backend.weight" class="input" type="number" min="1" />
+              </label>
+              <label class="field backend-number">
+                <span class="field-label">{{ t('websites.priority') }}</span>
+                <input v-model.number="backend.priority" class="input" type="number" min="0" />
+              </label>
+              <button
+                class="icon-btn backend-remove"
+                type="button"
+                :aria-label="t('websites.delete')"
+                @click="removeBackend(index)"
+              >
+                <AppIcon name="close" :size="15" />
+              </button>
+            </div>
+            <div class="backend-match">
+              <div class="backend-match-title">
+                <span class="field-label">{{ t('websites.matchRules') }}</span>
+                <span class="muted small-text">{{ t('websites.matchRulesHint') }}</span>
+              </div>
+              <div class="backend-match-grid">
+                <label class="field">
+                  <span class="field-label">{{ t('websites.matchPath') }}</span>
+                  <input
+                    v-model="backend.matchPath"
+                    class="input mono"
+                    placeholder="/api/*"
+                    :title="t('websites.matchPathHint')"
+                  />
+                </label>
+                <label class="field">
+                  <span class="field-label">{{ t('websites.matchMethod') }}</span>
+                  <input
+                    v-model="backend.matchMethods"
+                    class="input"
+                    placeholder="GET, POST"
+                    :title="t('websites.matchMethodHint')"
+                  />
+                </label>
+                <label class="field">
+                  <span class="field-label">{{ t('websites.matchUserAgent') }}</span>
+                  <input
+                    v-model="backend.matchUserAgent"
+                    class="input mono"
+                    placeholder="*bot*"
+                    :title="t('websites.matchUserAgentHint')"
+                  />
+                </label>
+                <label class="field backend-query">
+                  <span class="field-label">{{ t('websites.matchQuery') }}</span>
+                  <textarea
+                    v-model="backend.matchQuery"
+                    class="input code"
+                    rows="2"
+                    placeholder="version=v2&#10;lang=zh"
+                    :title="t('websites.matchQueryHint')"
+                  />
+                </label>
+              </div>
+            </div>
           </div>
         </div>
         <div v-if="form.backends.length === 0" class="muted small-text">

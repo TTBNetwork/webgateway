@@ -933,11 +933,42 @@ textarea:disabled,
   gap: 8px;
 }
 
+.backend-card {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+
 .backend-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 76px 76px 32px;
   gap: 8px;
   align-items: end;
+}
+
+.backend-match {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.backend-match-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+
+.backend-match-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.backend-query {
+  grid-column: 1 / -1;
 }
 
 .backend-number .input {
@@ -3143,6 +3174,10 @@ body.modal-open {
 
   .backend-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .backend-match-grid {
+    grid-template-columns: 1fr;
   }
 
   .backend-url {
