@@ -377,15 +377,18 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
-#### B-37 静态托管最小版（S-1/S-2，已实现 2026-12-04）
-- 站点 `config.static`：enabled/index/spa/cache_control；网关在站点解析后、缓存/上游前处理 GET/HEAD。
-- 路径归一化、目录 index、SPA 无扩展名回退；命中返回 content-type/etag/content-length/cache-control，
-  支持 If-None-Match → 304，HEAD 只发头；未命中 404 可被 `error_pages` 覆盖。
-- 面板站点编辑新增静态托管开关、index、SPA、Cache-Control；站点卡片显示静态资源标记。
-- 验证：测试环境静态站点 `/` 200、If-None-Match 304、HEAD content-length=93、`/app.js` 200、
-  SPA `/route` 返回 index、`/missing.txt` 走自定义 404。
-- 范围：资源仍存 DB/内存，不做 Range/206、预压缩、磁盘版本目录/GC 与静态命中指标；
-  这些属于完整 P0/S-1/S-3。
+#### B-37 静态托管完整版（S-1/S-2/S-3 + PR-1/PR-3，已实现 2026-12-04）
+- 站点 `config.static`：enabled/index/spa/cache_control；TCP/HTTP/2/HTTP/3 在站点解析后、
+  缓存/上游前处理 GET/HEAD；路径归一化、目录 index、SPA 无扩展名回退。
+- Range/206：单区间、If-Range 强 ETag、416 + `Content-Range: bytes */total`；HEAD 保留状态/长度头。
+- 预压缩：`.br` 优先、`.gz` 次之，Accept-Encoding/q，Content-Encoding/Vary；直接压缩文件不重复编码。
+- 静态指标：hit/304/404/206/precompressed；面板新增静态开关/index/SPA/Cache-Control 与资源管理。
+- 纯静态站点允许空 backends；非 GET/HEAD 返回 405；可选 `static_dir` 磁盘镜像按版本目录 +
+  原子 `current` symlink + 旧版本/已删除站点 GC（目录 0700/文件 0600）。
+- 验证：测试环境 Range 206/416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
+- 测试：dashboard 39、gateway 89、shared 23 + 3 集成；前端 type-check/lint/build 通过。
+- 位置：gateway/src/{proxy,metrics,sync,state,config,main}.rs、dashboard/backend/src/websites.rs、
+  dashboard/frontend/src/views/WebsitesView.vue。
 
 #### B-36 站点级自定义错误页 / 站点资源通道（E-01，已实现 2026-12-04）
 - 迁移 0010 新增 `website_assets`（website_id + path 主键、BYTEA、content_type、etag、size），
@@ -465,7 +468,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 75、dashboard 35、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 89、dashboard 39、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v10（0008 面板跟进、0009 审计日志、0010 站点资源）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）

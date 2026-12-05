@@ -91,6 +91,7 @@ max_tracked_ips = 100000
 | `GATEWAY_METRICS_PORT` | Prometheus 指标监听端口（默认关闭） |
 | `GATEWAY_METRICS_BIND` | 指标监听地址（默认 `127.0.0.1`） |
 | `GATEWAY_ERROR_PAGE_ATTRIBUTION` | HTML 错误页是否显示 Powered by WebGateway / GitHub 链接（默认 true） |
+| `GATEWAY_STATIC_DIR` | 站点资源磁盘镜像根目录；为空禁用（默认不启用） |
 | `GATEWAY_RATE_LIMIT_RPS` | 每客户端 IP 每秒请求数；>0 时自动启用限流 |
 | `GATEWAY_RATE_LIMIT_BURST` | 令牌桶容量（默认 `ceil(rps)`） |
 | `GATEWAY_RATE_LIMIT_MAX_TRACKED` | 跟踪的客户端 IP 上限（默认 100000） |
@@ -269,9 +270,22 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
 
 - 资源来自 `website_assets`，由面板/API 上传，每站点 16 MiB；网关在配置同步时加载到内存。
 - 路径按 URL 解码后归一化；`/` 和目录请求使用 `index`；`spa=true` 时无扩展名未命中返回首页。
-- 响应带 `content-type`、`etag`、`content-length`、`cache-control`；支持 `If-None-Match` → 304；HEAD 只发头。
-- 未命中返回 404，并走站点 `error_pages` 覆盖；非 GET/HEAD 仍交给代理/上游。
-- 当前不做 Range/206、预压缩、磁盘版本目录/GC；这些属于完整 P0/S-1 后续。
+- 响应带 `content-type`、`etag`、`content-length`、`cache-control`、`accept-ranges: bytes`；
+  支持 `If-None-Match` → 304、HEAD 只发头。
+- Range：单区间 `bytes=start-end` / `start-` / `-suffix` → 206 + `Content-Range`；
+  `If-Range` 只在强 ETag 匹配时启用；非法/多区间 → 416 + `Content-Range: bytes */total`。
+- 预压缩：优先 `/path.br`，其次 `/path.gz`（按 Accept-Encoding/q 值），自动加
+  `Content-Encoding` 与 `Vary: Accept-Encoding`；直接请求 `.br`/`.gz` 时不重复加编码。
+- 未命中返回 404，并走站点 `error_pages` 覆盖；非 GET/HEAD 在纯静态站点返回 405，
+  有后端时继续交给代理/上游。HTTP/1.1、HTTP/2 与 HTTP/3 共用同一静态处理器。
+- 指标：`webgateway_static_hits_total`、`static_not_modified_total`、`static_not_found_total`、
+  `static_range_total`、`static_precompressed_total`。
+- 纯静态站点允许 `backends: []`（面板/API 校验）。
+- 可选磁盘镜像：`[server].static_dir` / `GATEWAY_STATIC_DIR`；配置同步时把每个站点的资源写入
+  `<root>/<site_id>/<sha256>/`，原子切换 `current` symlink 并 GC 旧版本/已删除站点。
+  磁盘目录为 0700、文件 0600；服务仍从内存读取，镜像用于运维/后续磁盘 serving。
+  `static_dir` 在进程启动时读取，修改后需要重启。systemd 的 `ProtectSystem=strict`
+  需要额外 `ReadWritePaths=<static_dir>`。
 
 ## 5. 代理与响应
 

@@ -1053,13 +1053,20 @@
 - 面板：站点编辑弹窗新增「自定义错误页」映射与「站点资源」上传/列表/删除/占用进度。
 - 验证：测试环境 schema 10；临时站点自定义 404 返回 CUSTOM-404-OK，HEAD content-length=80、
   body 为空；删除资源后回退；面板显示 404→/.wg/404.html 与 80 B 资源。
-- 测试：dashboard 35、gateway 75、shared 23 + 3 集成；前端 type-check/lint/build 通过。
+- 测试：dashboard 39、gateway 89、shared 23 + 3 集成；前端 type-check/lint/build 通过。
 
-### 静态托管最小版（S-1/S-2，2026-12-04）
+### 静态托管完整版（S-1/S-2/S-3 + PR-1/PR-3，2026-12-04）
 - 站点 `config.static` 支持 enabled/index/spa/cache_control；网关在站点解析后、缓存/上游前直接返回
-  命中站点资源的 GET/HEAD，支持路径归一化、目录 index、SPA 无扩展名回退。
-- 响应带 content-type/etag/content-length/cache-control，支持 `If-None-Match` → 304，HEAD 只发头；
-  未命中返回 404，可被 `config.error_pages` 覆盖；非 GET/HEAD 继续走代理。
-- 面板站点编辑新增静态托管开关、默认首页、SPA 回退、Cache-Control；站点卡片显示「静态资源」。
-- 验证：测试环境 `/` 200、304、HEAD、`/app.js`、SPA `/route`、自定义 404 全部通过。
-- 范围：资源仍存 DB/内存；Range/206、预压缩、磁盘版本目录/GC、静态命中指标未做。
+  命中站点资源的 GET/HEAD，支持路径归一化、目录 index、SPA 无扩展名回退；HTTP/3 也走同一处理器。
+- Range/206：单区间 `bytes=start-end` / `start-` / `-suffix`，`If-Range` 强 ETag 匹配，
+  非法/多区间 416 + `Content-Range: bytes */total`；HEAD 保留 206/416 头。
+- 预压缩：优先 `/path.br`，其次 `/path.gz`（Accept-Encoding/q），自动加 Content-Encoding 与
+  Vary；直接 .br/.gz 请求不重复编码。
+- 静态指标：`webgateway_static_hits_total`、`static_not_modified_total`、`static_not_found_total`、
+  `static_range_total`、`static_precompressed_total`。
+- 纯静态站点允许空 backends（面板/API 校验）；纯静态非 GET/HEAD 返回 405。
+- 可选磁盘镜像：`[server].static_dir` / `GATEWAY_STATIC_DIR`，按站点/版本 SHA-256 写
+  `<root>/<site_id>/<version>/`，原子 current symlink，GC 旧版本与已删除站点；目录 0700/文件 0600。
+  服务仍从内存读取；systemd `ProtectSystem=strict` 需 `ReadWritePaths`。
+- 验证：测试环境静态站点 Range 206、416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
+- 测试：dashboard 39、gateway 89、shared 23 + 3 集成；前端 type-check/lint/build 通过。

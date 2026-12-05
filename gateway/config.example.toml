@@ -48,6 +48,9 @@ ports = [80, 443]
 # Show the "Powered by WebGateway" GitHub link on HTML error pages
 # (default true; set false for an unbranded self-hosted page).
 # error_page_attribution = true
+# Optional versioned on-disk mirror of website assets (0700 dirs / 0600 files).
+# The gateway still serves from memory; this is for ops / future disk serving.
+# static_dir = "/var/lib/webgateway/static"
 
 # Per-client-IP token bucket. Disabled by default; setting
 # GATEWAY_RATE_LIMIT_RPS enables it without a config file.

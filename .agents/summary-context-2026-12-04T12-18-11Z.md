@@ -84,15 +84,16 @@
 - 面板站点编辑弹窗新增错误页映射与资源上传/列表/删除/占用进度。
 - 测试环境 schema 10，临时站点自定义 404 + HEAD + 面板显示验证通过。
 
-## 静态托管最小版（S-1/S-2）
-- 站点 config.static（enabled/index/spa/cache_control）；网关在站点解析后、缓存/上游前服务 GET/HEAD。
-- 路径归一化、目录 index、SPA 回退、ETag/304、HEAD、cache-control；未命中 404 可走 error_pages。
-- 面板站点编辑新增静态开关/index/SPA/Cache-Control；卡片显示静态资源标记。
-- 测试环境验证 /、304、HEAD、/app.js、SPA、/missing.txt 自定义 404；资源仍存 DB/内存。
-- 未做：Range/206、预压缩、磁盘版本目录/GC、静态命中指标。
+## 静态托管完整版（S-1/S-2/S-3 + PR-1/PR-3）
+- 站点 config.static；TCP/H2/H3 静态处理器：索引/SPA、ETag/304、HEAD、cache-control。
+- Range/206 + If-Range + 416；.br/.gz 预压缩；静态 hit/304/404/206/precompressed 指标。
+- 纯静态站点空 backends；非 GET/HEAD 405；面板静态开关/index/SPA/Cache-Control。
+- 可选 static_dir 磁盘镜像：SHA-256 版本目录、原子 current、旧版本/已删除站点 GC、0700/0600。
+- 验证：Range 206/416、gzip 变体、405、磁盘 current/权限/GC；测试 dashboard 39/gateway 89。
+- 服务仍从内存读取；磁盘镜像用于运维/后续磁盘 serving。
 
 ## 状态 / 下一步
 - 代码已提交本地分支 feat/panel-issues（未 push）；测试环境已部署同一构建并验证。
 - 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008/0009。
-- 仍待办：完整 P0（Range/预压缩/磁盘同步/GC/S-3 指标）、U-23/U-26 等 docs/issue-tracker.md 技术债；
+- 仍待办：PR-5 精确缓存失效、磁盘 serving（当前镜像仅运维快照）、U-23/U-26 等技术债；
   U-20 仅剩 machine_id/env 文件需重启。

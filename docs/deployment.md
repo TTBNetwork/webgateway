@@ -212,6 +212,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/opt/webgateway
+# Required when GATEWAY_STATIC_DIR is enabled:
+# ReadWritePaths=/var/lib/webgateway/static
 
 [Install]
 WantedBy=multi-user.target
