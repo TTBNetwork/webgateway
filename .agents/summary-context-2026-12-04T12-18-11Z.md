@@ -89,11 +89,18 @@
 - Range/206 + If-Range + 416；.br/.gz 预压缩；静态 hit/304/404/206/precompressed 指标。
 - 纯静态站点空 backends；非 GET/HEAD 405；面板静态开关/index/SPA/Cache-Control。
 - 可选 static_dir 磁盘镜像：SHA-256 版本目录、原子 current、旧版本/已删除站点 GC、0700/0600。
-- 验证：Range 206/416、gzip 变体、405、磁盘 current/权限/GC；测试 dashboard 39/gateway 89。
+- 验证：Range 206/416、gzip 变体、405、磁盘 current/权限/GC；测试 dashboard 41/gateway 102。
 - 服务仍从内存读取；磁盘镜像用于运维/后续磁盘 serving。
+
+## 两步 TOTP 绑定 + 精确缓存失效
+- TOTP：迁移 0011 users_totp_pending；bind 只返回 bound:false + QR/secret，confirm 输入 6 位码后才替换
+  users_client_secrets；10 分钟过期、5 次错误、确认消费 step；面板二维码 + 验证码，确认前不显示已绑定。
+- PR-5：Site.updated_at；apply_config 只失效变化/删除/改绑站点；Cache::remove_hosts 归一化 + 通配符 +
+  Vary；证书-only 同步保留缓存。测试 A/B：更新 A 后 A MISS、B HIT。
+- 测试：dashboard 41、gateway 102、shared 24 + 3 集成；测试环境 schema 11。
 
 ## 状态 / 下一步
 - 代码已提交本地分支 feat/panel-issues（未 push）；测试环境已部署同一构建并验证。
 - 待维护者确认后可 push 触发 CI；CI 的 DB E2E 会再次应用迁移 0007/0008/0009。
-- 仍待办：PR-5 精确缓存失效、磁盘 serving（当前镜像仅运维快照）、U-23/U-26 等技术债；
+- 仍待办：磁盘 serving（当前镜像仅运维快照）、U-23/U-26 等技术债；
   U-20 仅剩 machine_id/env 文件需重启。

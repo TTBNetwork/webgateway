@@ -49,7 +49,7 @@
 | A-07 | 节点管理：超过 7 天未上线的不展示，给一个过滤按钮 | `/api/gateways` 无过滤参数，返回全部；前端无开关 | **两个都做**：后端默认只返回 7 天内有心跳的节点（`active_days=7`），前端提供「显示历史节点」开关切换到全量 | P2 | 0.5 天 | 已完成 |
 | A-08 | 网关节点应显示 nodeid，而不只是一个名称 | `GatewaysView` 用 `gateway.name`（缺失时回退 `gateway.id`），有 name 时看不到 id | 标题保留 name，副行固定显示 `id`（mono、可复制） | P2 | 0.5 天 | 已完成 |
 | A-09 | 最后心跳应显示动态 / 绝对时间，「18 秒后」看不出是什么时候 | `formatRelative(last_seen_at)` 只有相对时间；后端时间戳为 UTC，时区处理不当或时钟偏差时会显示成「未来」 | 显示「绝对时间（本地时区）+ 相对时间」，相对时间**每 1s 本地刷新一次**（不额外请求）；节点列表 20s 轮询保持不变 | P1 | 0.5 天 | 已完成 |
-| A-10 | 设置页要检测用户是否绑定 TOTP，未绑定则首次绑定（不复用系统 TOTP，避免无法注销） | 目前只有管理员 `POST /api/users/{id}/totp` 重置；无「当前用户是否已绑定」查询，也无自助绑定 | 新增 `GET /api/auth/totp/status` + `POST /api/auth/totp/bind`（独立 secret，不复用 mnt 的 admin secret）；**建议绑定、可跳过**：未绑定时设置页提示 + 「去绑定 / 稍后」 | P1 | 2–3 天 | 已完成 |
+| A-10 | 设置页要检测用户是否绑定 TOTP，未绑定则首次绑定（不复用系统 TOTP，避免无法注销） | 目前只有管理员 `POST /api/users/{id}/totp` 重置；无「当前用户是否已绑定」查询，也无自助绑定 | 新增 `GET /api/auth/totp/status` + 两步绑定（生成二维码/secret → 输入 6 位码确认，独立 secret，不复用 mnt 的 admin secret）；**建议绑定、可跳过**：未绑定时设置页提示 + 「去绑定 / 稍后」 | P1 | 2–3 天 | 已完成（两步确认） |
 | A-11 | 系统设置不要卡片式，参考 SafeLine 排版 | `SettingsView` 为 3 张 `setting-card` 的 `settings-grid` | 改为分区列表：左侧分组锚点 + 右侧行式表单（label/描述/控件三列），保留现有交互 | P2 | 1–2 天 | 已完成 |
 | A-12 | echarts 颜色没设置到位 | `chartTheme()` 已从 CSS 变量取色，但部分 series/tooltip 仍用硬编码或 ECharts 默认调色板（`QpsChart` tooltip 内联颜色、地图 series） | 统一 `palette` + 补齐 dark/light 两套色板，移除内联颜色字符串 | P3 | 0.5 天 | 已完成 |
 | A-13 | 网格 card 未对齐；侧栏与 header 的细线没对齐；没有菜单收缩 | `.sidebar` 固定 224px、header 60px，各自 `border`；桌面端无折叠，只有移动端 `drawerOpen` | 侧栏与 header 共用一条分隔线（同色同宽）；统一 `gap/radius`；加桌面折叠按钮 + localStorage 记忆 | P2 | 1–2 天 | 已完成 |

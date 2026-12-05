@@ -398,7 +398,9 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
   上游无 ETag 时生成弱 ETag。
 - HEAD 不写入缓存，但会从缓存的 GET 响应返回：保留（GET 的）`Content-Length` 等响应头、无 body；
   HEAD + `If-None-Match` 同样可返回 304。
-- 配置同步（NOTIFY）时清空缓存；持久化快照只在进程启动的首次配置同步之后加载，
+- 配置同步（NOTIFY）按 `websites.updated_at` 精确失效：只删除 revision 变化站点、被删除站点
+  以及 Host 改绑/移除涉及的缓存；证书-only 同步不清缓存。通配符站点会失效其子域缓存，
+  Host 大小写/尾点/端口会归一化；持久化快照只在进程启动的首次配置同步之后加载，
   之后的 NOTIFY 同步不会重新加载旧快照。
 - 持久化（可选）：`[server].cache_persist_path` / `GATEWAY_CACHE_PERSIST` 指向 JSON 快照，
   默认每 60s（`cache_persist_interval_secs` / `GATEWAY_CACHE_PERSIST_INTERVAL`，最小 5）原子写入，

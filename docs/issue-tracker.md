@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v10）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v11）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 > 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
@@ -377,6 +377,25 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-39 精确缓存失效（PR-5，已实现 2026-12-04）
+- `websites.updated_at` 写入 `Site.updated_at`；`apply_config` 对比新旧 routing，只失效
+  revision 变化站点、删除站点、Host 改绑/移除涉及的缓存；证书-only 同步保留缓存。
+- `Cache::remove_hosts` 支持 Host 大小写/端口/尾点归一化、通配符子域、所有 Vary 变体；
+  同步维护 size/order 与 eviction 指标。
+- 验证：测试环境两个缓存站点 A/B 均 HIT，更新 A 后 A 变 MISS、B 仍 HIT。
+- 位置：gateway/src/{cache,state,sync}.rs；测试 gateway 102。
+
+#### B-38 两步 TOTP 绑定 + 扫码确认（已实现 2026-12-04）
+- 迁移 0011 `users_totp_pending`（user_id PK、sealed secret、attempts、10 分钟 expires_at）。
+- `POST /api/auth/totp/bind` 只生成 pending secret + QR SVG/otpauth，返回 `bound:false`，
+  旧 `users_client_secrets` 保持有效；`POST /api/auth/totp/confirm` 验证 6 位码后才原子替换。
+- 错误码：no pending / binding expired / invalid TOTP code（5 次后 too many attempts）；
+  确认成功消费 TOTP step，避免同一验证码立刻重放登录。
+- 面板：二维码 + secret/otpauth + 验证码输入；确认前不显示“已绑定”；关闭/取消不再误报成功。
+- 验证：API bind→confirm→status→unbind；Playwright 验证 QR 存在、确认前未绑定、确认后已绑定。
+- 位置：crates/shared/migrations/0011_totp_pending.sql、dashboard/backend/src/{auth,router}.rs、
+  dashboard/frontend/src/views/SettingsView.vue；测试 dashboard 41、shared 24。
+
 #### B-37 静态托管完整版（S-1/S-2/S-3 + PR-1/PR-3，已实现 2026-12-04）
 - 站点 `config.static`：enabled/index/spa/cache_control；TCP/HTTP/2/HTTP/3 在站点解析后、
   缓存/上游前处理 GET/HEAD；路径归一化、目录 index、SPA 无扩展名回退。
@@ -386,7 +405,7 @@
 - 纯静态站点允许空 backends；非 GET/HEAD 返回 405；可选 `static_dir` 磁盘镜像按版本目录 +
   原子 `current` symlink + 旧版本/已删除站点 GC（目录 0700/文件 0600）。
 - 验证：测试环境 Range 206/416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
-- 测试：dashboard 39、gateway 89、shared 23 + 3 集成；前端 type-check/lint/build 通过。
+- 测试：dashboard 41、gateway 102、shared 24 + 3 集成；前端 type-check/lint/build 通过。
 - 位置：gateway/src/{proxy,metrics,sync,state,config,main}.rs、dashboard/backend/src/websites.rs、
   dashboard/frontend/src/views/WebsitesView.vue。
 
@@ -468,8 +487,8 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 89、dashboard 39、shared 23 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
-- 数据库：schema v10（0008 面板跟进、0009 审计日志、0010 站点资源）；2026-12-04 测试环境使用生产数据副本验证；
+- 测试：网关 102、dashboard 41、shared 24 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 数据库：schema v11（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
 - 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；

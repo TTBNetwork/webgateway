@@ -1070,3 +1070,18 @@
   服务仍从内存读取；systemd `ProtectSystem=strict` 需 `ReadWritePaths`。
 - 验证：测试环境静态站点 Range 206、416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
 - 测试：dashboard 39、gateway 89、shared 23 + 3 集成；前端 type-check/lint/build 通过。
+
+### 两步 TOTP 绑定（2026-12-04）
+- 迁移 0011 新增 `users_totp_pending`；`POST /api/auth/totp/bind` 只生成待确认 secret + QR SVG，
+  返回 `bound:false`，旧 secret 继续有效；`POST /api/auth/totp/confirm` 输入 6 位码验证后才原子替换。
+- 10 分钟过期、5 次错误上限；确认成功消费 TOTP step，避免同一验证码重放登录；解绑/管理员重置清 pending。
+- 面板：二维码 + secret/otpauth + 验证码输入；确认前不显示「已绑定」，关闭/取消不再误报成功。
+- 验证：API bind→confirm→status→unbind；Playwright 验证 QR、确认前未绑定、确认后已绑定。
+- 测试：dashboard 41、shared 24 + 3 集成。
+
+### 精确缓存失效（PR-5，2026-12-04）
+- `Site.updated_at` 来自 `websites.updated_at`；配置同步只失效 revision 变化站点、删除站点、
+  Host 改绑/移除涉及的缓存；证书-only 同步不清缓存。
+- `Cache::remove_hosts` 归一化大小写/端口/尾点，支持通配符子域与所有 Vary 变体，并维护 LRU/size/指标。
+- 验证：两个缓存站点 A/B 均 HIT；更新 A 后 A 变 MISS、B 仍 HIT。
+- 测试：gateway 102。

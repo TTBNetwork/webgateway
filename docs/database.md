@@ -155,7 +155,8 @@ loop:
 | `stats_state` | 统计聚合水位（单行） | 是 | - |
 | `configurations` | 控制面配置（JSONB key/value） | 是 | `configurations_updater` |
 | `users` | 控制面用户（TOTP/JWT/角色） | 是 | - |
-| `users_client_secrets` | 用户额外绑定的 TOTP secret | 否 | - |
+| `users_client_secrets` | 用户已确认的额外 TOTP secret | 否 | - |
+| `users_totp_pending` | 两步 TOTP 绑定中待验证的候选 secret | 是 | - |
 | `users_info`（视图） | 用户信息 + 绑定统计 | - | - |
 | `web_log` | 历史系统/认证操作日志占位（当前写审计用 audit_logs） | 否 | - |
 | `audit_logs` | 控制面写操作/登录审计（U-05） | 否 | - |
@@ -225,6 +226,22 @@ loop:
 | `created_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
 
 - 唯一约束 `(user_id, secret)`；索引 `(user_id)`；索引 `(secret)`（登录时反查）。
+- 只有用户输入新 secret 的 6 位验证码并通过 `POST /api/auth/totp/confirm` 后才会写入本表；
+  开始绑定时只写 `users_totp_pending`。
+
+#### users_totp_pending
+
+| 列 | 类型 | 约束/默认 | 说明 |
+|---|---|---|---|
+| `user_id` | `TEXT` | PK，`REFERENCES users(id) ON DELETE CASCADE` | 每个用户一个待确认绑定 |
+| `secret` | `TEXT` | NOT NULL | 密封的候选 TOTP secret |
+| `attempts` | `INTEGER` | NOT NULL `DEFAULT 0` | 错误验证码次数；达到 5 次删除 |
+| `created_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
+| `expires_at` | `TIMESTAMPTZ` | NOT NULL | 默认 10 分钟后过期 |
+
+- 索引：`(expires_at)`。
+- 成功确认后在同一事务内替换 `users_client_secrets` 并删除 pending；
+  解绑、管理员重置 TOTP 也会清除 pending。
 
 #### users_info（视图）
 
