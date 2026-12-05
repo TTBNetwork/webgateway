@@ -1151,8 +1151,10 @@
   路径才返回首页；命中显式后端规则的请求交给代理。
 - 新增站点 `rewrites`：`/api/{name}/*` → `/api/method?name={name}&params=*` 这类路径/查询重写，
   支持方法过滤、单段/剩余路径捕获，在静态查找前执行（缓存键仍用原始 URL）。
-- 面板站点表单新增“路由重写”编辑；API 校验非法规则与无后端配置。
-- 测试：gateway 126、dashboard 52；前端 format/type-check/lint/build。
+- 正则匹配：`match` 含 `(?P<name>...)`/`(?<name>...)` 时自动当正则（或 `regex: true`），
+  整段锚定，命名组在 `target` 用 `{name}` 复用；可选组未参与时为空串。
+- 面板站点表单新增“路由重写”编辑（含正则开关）；API 校验非法正则/规则与无后端配置。
+- 测试：gateway 130、dashboard 53；前端 format/type-check/lint/build。
 - 验证（preview 192.168.2.8，commit 9c0ce1d）：临时给 storage 站点启用 static+spa，并配置
   后端 rule `/robots.txt` 与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：
   `/robots.txt` 200 走后端、`/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json`

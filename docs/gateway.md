@@ -305,6 +305,21 @@ env 文件热加载依赖 `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（可�
   ```
   - `match` 必须以 `/` 开头；`{name}` 捕获一段路径（不含 `/`），`*` 捕获剩余路径且只能
     出现在末尾；`methods` 为空表示全部方法。
+  - 也可以直接写正则（含命名组时自动识别；纯正则可加 `"regex": true`）：
+    ```json
+    {
+      "rewrites": [
+        {
+          "match": "/api/(?P<name>[^/]+)/(?P<rest>.*)",
+          "target": "/api/method?name={name}&params={rest}",
+          "methods": ["GET"]
+        }
+      ]
+    }
+    ```
+    支持 `(?P<name>...)` 与 `(?<name>...)`；匹配自动锚定整段路径（等价 `\A(?:...)\z`），
+    命名组在 `target` 里用 `{name}` 复用；可选组未参与匹配时按空串处理。
+    Rust `regex` 不支持 lookaround/反向引用，正则需要这些能力时请改用普通 HTTP 上游。
   - `target` 可省略（只保留原路径）；省略 `?` 时保留原始查询串。查询值中的占位符会做
     percent-encode，路径部分的占位符保留原始编码。
   - 后端选择使用重写后的路径/查询；缓存键仍使用客户端原始 URL。rewrite 至少需要一个后端

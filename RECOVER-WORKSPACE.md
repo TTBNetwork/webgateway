@@ -90,8 +90,8 @@ cargo test --workspace
 
 当前 master（9c0ce1d + 本文档提交）：
 
-- gateway **126** tests
-- dashboard **52** tests（含 DB-gated 集成测试）
+- gateway **130** tests
+- dashboard **53** tests（含 DB-gated 集成测试）
 - shared **25** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 
@@ -135,7 +135,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   - `config.static`（enabled/index/spa/cache_control）；
   - SPA 回退顺序：无扩展名 → 未命中资源 → 未命中 rewrite → 未命中显式后端规则，才返回首页；
   - 站点 `config.rewrites`：`{match, target, methods}`，`{name}` 单段 / `*` 剩余路径，
-    命中后按重写路径/查询转发后端（缓存键仍用原始 URL）；
+    或正则命名组 `(?P<name>...)`/`(?<name>...)`（自动识别，`regex: true` 强制），整段锚定，
+    target 用 `{name}` 复用；命中后按重写路径/查询转发后端（缓存键仍用原始 URL）；
   - ETag/304、HEAD、index/SPA、自定义错误页；
   - Range/206 + If-Range + 416；
   - `.br`/`.gz` 预压缩；
@@ -267,6 +268,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   machine_id 变化会重写 gateways 行，旧行标记 offline。
 - 静态/SPA：SPA 仍只对“无扩展名且无显式路由”的未命中生效；catch-all 后端不抑制 SPA。
   rewrite 只作用于普通 HTTP 代理请求，WebSocket/CONNECT 升级连接仍按原路径选后端。
+- rewrite 正则使用 Rust `regex`：整段锚定，支持命名组，不支持 lookaround/反向引用；
+  可选组未参与匹配时按空串替换。
 - 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
 - TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
 

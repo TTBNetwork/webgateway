@@ -927,15 +927,23 @@ impl StaticConfig {
 
 /// One site-level request rewrite from websites.config.rewrites.
 ///
-/// The match pattern supports static text, {name} placeholders that capture one
-/// path segment, and a trailing * that captures the rest of the path. Matched
-/// requests are proxied with the rewritten path/query before static lookup.
+/// The match is either the legacy form (static text, {name} segments and a
+/// trailing *) or a regular expression with named groups such as (?P<name>...)
+/// or (?<name>...). Named groups and legacy parameters are reused in target
+/// with {name}. Matched requests are proxied with the rewritten path/query
+/// before static lookup.
 #[derive(Debug, Clone)]
 pub struct RewriteRule {
-    tokens: Vec<RewriteToken>,
+    matcher: RewriteMatcher,
     target_path: Option<String>,
     target_query: Option<String>,
     methods: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum RewriteMatcher {
+    Legacy(Vec<RewriteToken>),
+    Regex(regex::Regex),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -953,67 +961,31 @@ pub struct RewriteRuleConfig {
     pub pattern: String,
     pub target: Option<String>,
     pub methods: Vec<String>,
+    /// Force regular-expression matching even when the pattern has no named
+    /// groups. Patterns with (?P<name>...) or (?<name>...) are regex anyway.
+    pub regex: bool,
 }
 
 impl RewriteRule {
     pub fn parse(config: RewriteRuleConfig) -> Result<Self, String> {
         let pattern = config.pattern.trim();
-        if !pattern.starts_with('/') {
-            return Err("rewrite match must start with '/'".to_string());
+        if pattern.is_empty() {
+            return Err("rewrite match must not be empty".to_string());
         }
-        if pattern.contains('?') || pattern.contains('#') {
-            return Err("rewrite match must not contain '?' or '#'".to_string());
-        }
-
-        let mut tokens = Vec::new();
-        let mut literal = String::new();
-        let mut rest_seen = false;
-        let mut previous_was_param = false;
-        let mut chars = pattern.chars().peekable();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '{' => {
-                    let mut name = String::new();
-                    let mut closed = false;
-                    for next in chars.by_ref() {
-                        if next == '}' {
-                            closed = true;
-                            break;
-                        }
-                        name.push(next);
-                    }
-                    if !closed
-                        || name.is_empty()
-                        || !name
-                            .chars()
-                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-                    {
-                        return Err("invalid rewrite placeholder; use {name}".to_string());
-                    }
-                    if previous_was_param {
-                        return Err("rewrite placeholders must be separated by text".to_string());
-                    }
-                    push_literal(&mut tokens, &mut literal);
-                    tokens.push(RewriteToken::Param(name));
-                    previous_was_param = true;
-                }
-                '*' => {
-                    if rest_seen || chars.peek().is_some() {
-                        return Err("rewrite '*' must be the final character".to_string());
-                    }
-                    push_literal(&mut tokens, &mut literal);
-                    tokens.push(RewriteToken::Rest);
-                    rest_seen = true;
-                    previous_was_param = false;
-                }
-                '}' => return Err("unmatched '}' in rewrite match".to_string()),
-                other => {
-                    literal.push(other);
-                    previous_was_param = false;
-                }
-            }
-        }
-        push_literal(&mut tokens, &mut literal);
+        let is_regex = config.regex || pattern.contains("(?P<") || pattern.contains("(?<");
+        let (matcher, params, has_rest) = if is_regex {
+            let regex = regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                .map_err(|error| format!("invalid rewrite regex: {error}"))?;
+            let params = regex
+                .capture_names()
+                .flatten()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            (RewriteMatcher::Regex(regex), params, false)
+        } else {
+            let (tokens, params, has_rest) = parse_legacy_rewrite(pattern)?;
+            (RewriteMatcher::Legacy(tokens), params, has_rest)
+        };
 
         let mut methods = Vec::with_capacity(config.methods.len());
         for method in config.methods {
@@ -1046,11 +1018,11 @@ impl RewriteRule {
             None => (None, None),
         };
         for template in target_path.iter().chain(target_query.iter()) {
-            validate_rewrite_template(template, &tokens)?;
+            validate_rewrite_template(template, &params, has_rest)?;
         }
 
         Ok(Self {
-            tokens,
+            matcher,
             target_path,
             target_query,
             methods,
@@ -1085,29 +1057,110 @@ impl RewriteRule {
     }
 
     fn captures(&self, path: &str) -> Option<Vec<(String, String)>> {
-        let mut rest = path;
-        let mut captures = Vec::new();
-        for token in &self.tokens {
-            match token {
-                RewriteToken::Literal(literal) => {
-                    rest = rest.strip_prefix(literal.as_str())?;
+        match &self.matcher {
+            RewriteMatcher::Legacy(tokens) => legacy_rewrite_captures(tokens, path),
+            RewriteMatcher::Regex(regex) => {
+                let captures = regex.captures(path)?;
+                let mut values = Vec::new();
+                for name in regex.capture_names().flatten() {
+                    let value = captures
+                        .name(name)
+                        .map(|value| value.as_str())
+                        .unwrap_or("");
+                    values.push((name.to_string(), value.to_string()));
                 }
-                RewriteToken::Param(name) => {
-                    let end = rest.find('/').unwrap_or(rest.len());
-                    if end == 0 {
-                        return None;
-                    }
-                    captures.push((name.clone(), rest[..end].to_string()));
-                    rest = &rest[end..];
-                }
-                RewriteToken::Rest => {
-                    captures.push(("*".to_string(), rest.to_string()));
-                    rest = "";
-                }
+                Some(values)
             }
         }
-        rest.is_empty().then_some(captures)
     }
+}
+
+/// Parse the legacy pattern syntax into tokens and validate its shape.
+fn parse_legacy_rewrite(pattern: &str) -> Result<(Vec<RewriteToken>, Vec<String>, bool), String> {
+    if !pattern.starts_with('/') {
+        return Err("rewrite match must start with '/'".to_string());
+    }
+    if pattern.contains('?') || pattern.contains('#') {
+        return Err("rewrite match must not contain '?' or '#'".to_string());
+    }
+
+    let mut tokens = Vec::new();
+    let mut params = Vec::new();
+    let mut literal = String::new();
+    let mut rest_seen = false;
+    let mut previous_was_param = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if !closed
+                    || name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                {
+                    return Err("invalid rewrite placeholder; use {name}".to_string());
+                }
+                if previous_was_param {
+                    return Err("rewrite placeholders must be separated by text".to_string());
+                }
+                push_literal(&mut tokens, &mut literal);
+                params.push(name.clone());
+                tokens.push(RewriteToken::Param(name));
+                previous_was_param = true;
+            }
+            '*' => {
+                if rest_seen || chars.peek().is_some() {
+                    return Err("rewrite '*' must be the final character".to_string());
+                }
+                push_literal(&mut tokens, &mut literal);
+                tokens.push(RewriteToken::Rest);
+                rest_seen = true;
+                previous_was_param = false;
+            }
+            '}' => return Err("unmatched '}' in rewrite match".to_string()),
+            other => {
+                literal.push(other);
+                previous_was_param = false;
+            }
+        }
+    }
+    push_literal(&mut tokens, &mut literal);
+    Ok((tokens, params, rest_seen))
+}
+
+fn legacy_rewrite_captures(tokens: &[RewriteToken], path: &str) -> Option<Vec<(String, String)>> {
+    let mut rest = path;
+    let mut captures = Vec::new();
+    for token in tokens {
+        match token {
+            RewriteToken::Literal(literal) => {
+                rest = rest.strip_prefix(literal.as_str())?;
+            }
+            RewriteToken::Param(name) => {
+                let end = rest.find('/').unwrap_or(rest.len());
+                if end == 0 {
+                    return None;
+                }
+                captures.push((name.clone(), rest[..end].to_string()));
+                rest = &rest[end..];
+            }
+            RewriteToken::Rest => {
+                captures.push(("*".to_string(), rest.to_string()));
+                rest = "";
+            }
+        }
+    }
+    rest.is_empty().then_some(captures)
 }
 
 fn push_literal(tokens: &mut Vec<RewriteToken>, literal: &mut String) {
@@ -1116,10 +1169,11 @@ fn push_literal(tokens: &mut Vec<RewriteToken>, literal: &mut String) {
     }
 }
 
-fn validate_rewrite_template(template: &str, tokens: &[RewriteToken]) -> Result<(), String> {
-    let has_rest = tokens
-        .iter()
-        .any(|token| matches!(token, RewriteToken::Rest));
+fn validate_rewrite_template(
+    template: &str,
+    params: &[String],
+    has_rest: bool,
+) -> Result<(), String> {
     let mut chars = template.chars();
     while let Some(ch) = chars.next() {
         match ch {
@@ -1136,10 +1190,7 @@ fn validate_rewrite_template(template: &str, tokens: &[RewriteToken]) -> Result<
                 if !closed {
                     return Err("unterminated placeholder in rewrite target".to_string());
                 }
-                if !tokens
-                    .iter()
-                    .any(|token| matches!(token, RewriteToken::Param(param) if param == &name))
-                {
+                if !params.iter().any(|param| param == &name) {
                     return Err(format!("rewrite target uses unknown placeholder {name}"));
                 }
             }
@@ -2047,6 +2098,7 @@ mod tests {
             pattern: "/api/{name}/*".to_string(),
             target: Some("/api/method?name={name}&params=*".to_string()),
             methods: Vec::new(),
+            regex: false,
         })
         .unwrap();
         let (path, query) = rule
@@ -2063,6 +2115,7 @@ mod tests {
             pattern: "/old/{name}".to_string(),
             target: Some("/new/{name}".to_string()),
             methods: Vec::new(),
+            regex: false,
         })
         .unwrap();
         let (path, query) = rule
@@ -2078,6 +2131,7 @@ mod tests {
             pattern: "/api/*".to_string(),
             target: Some("/backend/*".to_string()),
             methods: vec!["post".to_string()],
+            regex: false,
         })
         .unwrap();
         assert!(rule.rewrite("GET", "/api/x", None).is_none());
@@ -2094,37 +2148,126 @@ mod tests {
                 pattern: "api/*".to_string(),
                 target: None,
                 methods: Vec::new(),
+                regex: false,
             },
             RewriteRuleConfig {
                 pattern: "/api/*/x".to_string(),
                 target: None,
                 methods: Vec::new(),
+                regex: false,
             },
             RewriteRuleConfig {
                 pattern: "/api/{name".to_string(),
                 target: None,
                 methods: Vec::new(),
+                regex: false,
             },
             RewriteRuleConfig {
                 pattern: "/api/{name}".to_string(),
                 target: Some("no-leading-slash".to_string()),
                 methods: Vec::new(),
+                regex: false,
             },
             RewriteRuleConfig {
                 pattern: "/api/{name}".to_string(),
                 target: Some("/x/{other}".to_string()),
                 methods: Vec::new(),
+                regex: false,
             },
             RewriteRuleConfig {
                 pattern: "/api/{name}".to_string(),
                 target: Some("/x/*".to_string()),
                 methods: Vec::new(),
+                regex: false,
             },
         ];
         for config in invalid {
             assert!(
                 RewriteRule::parse(config).is_err(),
                 "expected the rule to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rewrite_rule_supports_named_regex_groups() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/api/(?P<name>[^/]+)/(?P<rest>.*)".to_string(),
+            target: Some("/api/method?name={name}&params={rest}".to_string()),
+            methods: Vec::new(),
+            regex: false,
+        })
+        .unwrap();
+        let (path, query) = rule
+            .rewrite("GET", "/api/users/a/b", None)
+            .expect("regex rule matches");
+        assert_eq!(path, "/api/method");
+        assert_eq!(query.as_deref(), Some("name=users&params=a%2Fb"));
+        assert!(rule.rewrite("GET", "/api/users", None).is_none());
+    }
+
+    #[test]
+    fn rewrite_rule_regex_flag_enables_plain_regex() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/api/.*".to_string(),
+            target: Some("/backend".to_string()),
+            methods: Vec::new(),
+            regex: true,
+        })
+        .unwrap();
+        assert_eq!(
+            rule.rewrite("GET", "/api/v1/x", None),
+            Some(("/backend".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn rewrite_rule_regex_optional_groups_become_empty() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/api/(?P<name>[^/]+)(?:/(?P<rest>.*))?".to_string(),
+            target: Some("/m?name={name}&rest={rest}".to_string()),
+            methods: Vec::new(),
+            regex: true,
+        })
+        .unwrap();
+        let (_, query) = rule
+            .rewrite("GET", "/api/users", None)
+            .expect("optional group matches");
+        assert_eq!(query.as_deref(), Some("name=users&rest="));
+    }
+
+    #[test]
+    fn rewrite_rule_rejects_invalid_regex_and_placeholders() {
+        let invalid = [
+            RewriteRuleConfig {
+                pattern: "/api/(?P<name>".to_string(),
+                target: None,
+                methods: Vec::new(),
+                regex: true,
+            },
+            RewriteRuleConfig {
+                pattern: "/api/(?P<name>[^/]+)".to_string(),
+                target: Some("/x/{other}".to_string()),
+                methods: Vec::new(),
+                regex: true,
+            },
+            RewriteRuleConfig {
+                pattern: "/api/(?P<name>[^/]+)".to_string(),
+                target: Some("/x/*".to_string()),
+                methods: Vec::new(),
+                regex: true,
+            },
+            RewriteRuleConfig {
+                pattern: String::new(),
+                target: None,
+                methods: Vec::new(),
+                regex: true,
+            },
+        ];
+        for config in invalid {
+            assert!(
+                RewriteRule::parse(config).is_err(),
+                "expected the regex rule to be rejected"
             );
         }
     }
@@ -2149,12 +2292,14 @@ mod tests {
                 pattern: "/api/*".to_string(),
                 target: Some("/first/*".to_string()),
                 methods: Vec::new(),
+                regex: false,
             })
             .unwrap(),
             RewriteRule::parse(RewriteRuleConfig {
                 pattern: "/api/{name}".to_string(),
                 target: Some("/second/{name}".to_string()),
                 methods: Vec::new(),
+                regex: false,
             })
             .unwrap(),
         ];

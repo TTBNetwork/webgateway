@@ -34,6 +34,7 @@ interface RewriteDraft {
   match: string
   target: string
   methods: string
+  regex: boolean
   extra: Record<string, unknown>
 }
 
@@ -396,11 +397,12 @@ function openEdit(item: Website): void {
   form.staticCacheControl = String(staticConfig.cache_control ?? 'public, max-age=60')
   form.rewrites = Array.isArray(config.rewrites)
     ? (config.rewrites as Array<Record<string, unknown>>).map((rule) => {
-        const { match, target, methods, ...rest } = rule
+        const { match, target, methods, regex, ...rest } = rule
         return {
           match: String(match ?? ''),
           target: String(target ?? ''),
           methods: Array.isArray(methods) ? methods.map(String).join(', ') : '',
+          regex: Boolean(regex),
           extra: rest,
         }
       })
@@ -664,7 +666,7 @@ function removeBackend(index: number): void {
 }
 
 function addRewrite(): void {
-  form.rewrites.push({ match: '', target: '', methods: '', extra: {} })
+  form.rewrites.push({ match: '', target: '', methods: '', regex: false, extra: {} })
 }
 
 function removeRewrite(index: number): void {
@@ -718,7 +720,8 @@ async function submit(): Promise<void> {
       }
       config.rewrites = form.rewrites.map((rule) => {
         const match = rule.match.trim()
-        if (!match.startsWith('/')) {
+        const regexMode = rule.regex || match.includes('(?P<') || match.includes('(?<')
+        if (!match || (!regexMode && !match.startsWith('/'))) {
           throw new Error(t('websites.rewriteMatchInvalid'))
         }
         const target = rule.target.trim()
@@ -729,6 +732,7 @@ async function submit(): Promise<void> {
         return {
           ...rule.extra,
           match,
+          ...(rule.regex ? { regex: true } : {}),
           ...(target ? { target } : {}),
           ...(methods.length > 0 ? { methods } : {}),
         }
@@ -1146,6 +1150,10 @@ usePolling(load)
             <label class="field">
               <span class="field-label">{{ t('websites.rewriteMethods') }}</span>
               <input v-model="rule.methods" class="input" placeholder="GET, POST" />
+            </label>
+            <label class="field rewrite-regex">
+              <span class="field-label">{{ t('websites.rewriteRegex') }}</span>
+              <ToggleSwitch v-model="rule.regex" :label="t('websites.rewriteRegexHint')" />
             </label>
             <button
               class="icon-btn backend-remove"

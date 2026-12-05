@@ -136,7 +136,15 @@ fn validate_rewrites(config: &Value, has_backends: bool) -> anyhow::Result<()> {
             .get("match")
             .and_then(Value::as_str)
             .context("each rewrite rule needs a string match")?;
-        let pattern_info = validate_rewrite_match(pattern)?;
+        let regex_flag = match object.get("regex") {
+            Some(value) => value.as_bool().context("rewrite regex must be a boolean")?,
+            None => false,
+        };
+        let pattern_info = if regex_flag || pattern.contains("(?P<") || pattern.contains("(?<") {
+            validate_rewrite_regex(pattern)?
+        } else {
+            validate_rewrite_match(pattern)?
+        };
         if let Some(target) = object.get("target") {
             let target = target.as_str().context("rewrite target must be a string")?;
             validate_rewrite_target(target, &pattern_info)?;
@@ -158,6 +166,21 @@ fn validate_rewrites(config: &Value, has_backends: bool) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn validate_rewrite_regex(pattern: &str) -> anyhow::Result<(Vec<String>, bool)> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        bail!("rewrite match must not be empty");
+    }
+    let regex = regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+        .with_context(|| format!("invalid rewrite regex: {pattern}"))?;
+    let params = regex
+        .capture_names()
+        .flatten()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    Ok((params, false))
 }
 
 fn validate_rewrite_match(pattern: &str) -> anyhow::Result<(Vec<String>, bool)> {
@@ -998,6 +1021,47 @@ mod tests {
         assert!(validate(&site).is_err());
 
         site.config = json!({ "rewrites": [{ "match": "/api/*", "methods": [1] }] });
+        assert!(validate(&site).is_err());
+    }
+
+    #[test]
+    fn validates_regex_rewrite_rules() {
+        let mut site = input(
+            vec!["example.com"],
+            vec![80],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+        );
+        site.config = json!({
+            "rewrites": [{
+                "match": "/api/(?P<name>[^/]+)/(?P<rest>.*)",
+                "target": "/api/method?name={name}&params={rest}"
+            }]
+        });
+        assert!(validate(&site).is_ok());
+
+        site.config = json!({
+            "rewrites": [{ "regex": true, "match": "/api/.*", "target": "/backend" }]
+        });
+        assert!(validate(&site).is_ok());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/(?P<name>", "regex": true }]
+        });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/(?P<name>[^/]+)", "target": "/x/{other}" }]
+        });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/(?P<name>[^/]+)", "target": "/x/*" }]
+        });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/.*", "regex": "yes" }]
+        });
         assert!(validate(&site).is_err());
     }
 

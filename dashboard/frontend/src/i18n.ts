@@ -211,12 +211,14 @@ const zh = {
   'websites.staticIndexInvalid': '默认首页路径必须以 / 开头。',
   'websites.rewrites': '路由重写',
   'websites.rewritesHint':
-    '匹配的请求先重写路径/查询再转发到后端，优先于静态资源与 SPA 回退；{name} 匹配单段，* 匹配剩余路径。',
+    '匹配的请求先重写路径/查询再转发到后端，优先于静态资源与 SPA 回退；支持 {name}/*，或正则命名组 (?P<name>...)（自动识别，也可勾选“正则”）。',
   'websites.rewritesEmpty': '未配置路由重写；未命中资源且无后端规则的路径按 SPA 或 404 处理。',
   'websites.addRewrite': '添加规则',
   'websites.rewriteMatch': '匹配路径',
   'websites.rewriteTarget': '目标路径（可留空）',
   'websites.rewriteMethods': '方法（逗号分隔，留空=全部）',
+  'websites.rewriteRegex': '正则',
+  'websites.rewriteRegexHint': '按正则表达式匹配（命名组 (?P<name>...) 自动识别）',
   'websites.rewriteMatchInvalid': '匹配路径必须以 / 开头。',
   'websites.rewriteTargetInvalid': '目标路径必须以 / 开头。',
   'websites.rewriteRequiresBackend': '路由重写至少需要一个后端。',
@@ -756,13 +758,16 @@ const en: Record<MessageKey, string> = {
   'websites.staticIndexInvalid': 'Index path must start with /.',
   'websites.rewrites': 'Path rewrites',
   'websites.rewritesHint':
-    'Matched requests are rewritten and proxied to a backend before static assets and SPA fallback; {name} captures one segment and * captures the rest.',
+    'Matched requests are rewritten and proxied before static assets and SPA fallback; use {name}/* or a regular expression with named groups (?P<name>...) (auto-detected, or toggle Regex).',
   'websites.rewritesEmpty':
     'No path rewrites; misses without a backend rule use SPA or 404 handling.',
   'websites.addRewrite': 'Add rule',
   'websites.rewriteMatch': 'Match path',
   'websites.rewriteTarget': 'Target path (optional)',
   'websites.rewriteMethods': 'Methods (comma separated; blank = all)',
+  'websites.rewriteRegex': 'Regex',
+  'websites.rewriteRegexHint':
+    'Match as a regular expression (named groups (?P<name>...) are auto-detected).',
   'websites.rewriteMatchInvalid': 'Match path must start with /.',
   'websites.rewriteTargetInvalid': 'Target path must start with /.',
   'websites.rewriteRequiresBackend': 'Path rewrites require at least one backend.',
