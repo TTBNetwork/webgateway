@@ -116,6 +116,46 @@ struct PersistedEntry {
     /// Base64-encoded body.
     body: String,
     etag: Option<String>,
+    /// Corrected upstream Age at store time; absent in older snapshots.
+    #[serde(default)]
+    initial_age: u64,
+    stored_unix: u64,
+    expires_unix: u64,
+    stale_expires_unix: u64,
+    /// Vary header name plus base64-encoded request header values.
+    vary: Vec<(String, Vec<String>)>,
+}
+
+impl PersistedEntry {
+    /// Decode a snapshot entry into raw body bytes. Malformed entries are
+    /// discarded instead of failing the whole snapshot load.
+    fn into_restored(self) -> Option<RestoredEntry> {
+        let body = BASE64.decode(self.body.as_bytes()).ok()?;
+        Some(RestoredEntry {
+            key: self.key,
+            status: self.status,
+            headers: self.headers,
+            body,
+            etag: self.etag,
+            initial_age: self.initial_age,
+            stored_unix: self.stored_unix,
+            expires_unix: self.expires_unix,
+            stale_expires_unix: self.stale_expires_unix,
+            vary: self.vary,
+        })
+    }
+}
+
+/// One decoded cache entry, with the body already in raw bytes. Snapshot files
+/// and the shared L2 cache both restore through this type.
+struct RestoredEntry {
+    key: String,
+    status: u16,
+    /// Header name plus base64-encoded value bytes.
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    etag: Option<String>,
+    initial_age: u64,
     stored_unix: u64,
     expires_unix: u64,
     stale_expires_unix: u64,
@@ -170,6 +210,8 @@ impl VaryKey {
 struct Entry {
     response: CachedResponse,
     stored: Instant,
+    /// Corrected age from upstream `Age`/`Date` when the response was stored.
+    initial_age: u64,
     expires: Instant,
     stale_expires: Instant,
     size: u64,
@@ -349,6 +391,7 @@ impl Cache {
                 hit = Some((
                     entry.response.clone(),
                     entry.stored,
+                    entry.initial_age,
                     entry.token,
                     entry.expires <= now,
                 ));
@@ -372,7 +415,7 @@ impl Cache {
             metrics::cache_miss();
             return None;
         }
-        let Some((response, stored, token, stale)) = hit else {
+        let Some((response, stored, initial_age, token, stale)) = hit else {
             metrics::cache_miss();
             return None;
         };
@@ -387,7 +430,7 @@ impl Cache {
         }
         inner.order.push_back((key.to_string(), token));
 
-        let age = now.saturating_duration_since(stored).as_secs();
+        let age = initial_age.saturating_add(now.saturating_duration_since(stored).as_secs());
         let mut response = response;
         if let Ok(value) = HeaderValue::from_str(&age.to_string()) {
             response.headers.insert(header::AGE, value);
@@ -412,6 +455,7 @@ impl Cache {
             metrics::cache_rejected();
             return;
         };
+        let initial_age = response_initial_age(&response.headers);
 
         let now = Instant::now();
         let mut guard = self.inner.write().expect("cache lock poisoned");
@@ -462,6 +506,7 @@ impl Cache {
         inner.entries.entry(key.clone()).or_default().push(Entry {
             response,
             stored: now,
+            initial_age,
             expires: now + ttl,
             stale_expires: now + ttl + stale_for,
             size,
@@ -627,7 +672,9 @@ impl Cache {
         Ok(apply.len())
     }
 
-    fn snapshot_key(&self, key: &str) -> Vec<PersistedEntry> {
+    /// Shared-L2 representation of every variant of one cache key, together
+    /// with the raw body bytes that go to the content-addressed object store.
+    fn l2_snapshot(&self, key: &str) -> Vec<(L2Entry, Bytes)> {
         let inner = self.inner.read().expect("cache lock poisoned");
         let now = Instant::now();
         let now_unix = unix_now();
@@ -637,7 +684,7 @@ impl Cache {
             .map(|variants| {
                 variants
                     .iter()
-                    .map(|entry| persisted_entry(key, entry, now, now_unix))
+                    .map(|entry| L2Entry::from_entry(key, entry, now, now_unix))
                     .collect()
             })
             .unwrap_or_default()
@@ -647,7 +694,7 @@ impl Cache {
         let Some(l2) = self.l2() else {
             return;
         };
-        let entries = self.snapshot_key(key);
+        let entries = self.l2_snapshot(key);
         if entries.is_empty() {
             return;
         }
@@ -675,10 +722,7 @@ impl Cache {
         }
         // Restoring inserts every variant; get_at_l1 then applies Vary and
         // freshness for the incoming request.
-        self.restore(PersistedCache {
-            version: PERSIST_VERSION,
-            entries,
-        }) > 0
+        self.restore(entries) > 0
     }
 
     /// Occupancy snapshot used by the metrics endpoint.
@@ -735,7 +779,13 @@ impl Cache {
                 PERSIST_VERSION
             );
         }
-        Ok(self.restore(persisted))
+        Ok(self.restore(
+            persisted
+                .entries
+                .into_iter()
+                .filter_map(PersistedEntry::into_restored)
+                .collect(),
+        ))
     }
 
     fn snapshot(&self) -> PersistedCache {
@@ -751,40 +801,7 @@ impl Cache {
             else {
                 continue;
             };
-            let stored_unix = now_unix.saturating_sub(now.duration_since(entry.stored).as_secs());
-            let fresh_for = entry.expires.duration_since(entry.stored).as_secs();
-            let stale_for = entry.stale_expires.duration_since(entry.stored).as_secs();
-            entries.push(PersistedEntry {
-                key: key.clone(),
-                status: entry.response.status.as_u16(),
-                headers: entry
-                    .response
-                    .headers
-                    .iter()
-                    .map(|(name, value)| {
-                        (name.as_str().to_string(), BASE64.encode(value.as_bytes()))
-                    })
-                    .collect(),
-                body: BASE64.encode(&entry.response.body),
-                etag: entry.response.etag.clone(),
-                stored_unix,
-                expires_unix: stored_unix.saturating_add(fresh_for),
-                stale_expires_unix: stored_unix.saturating_add(stale_for),
-                vary: entry
-                    .vary
-                    .0
-                    .iter()
-                    .map(|(name, values)| {
-                        (
-                            name.as_str().to_string(),
-                            values
-                                .iter()
-                                .map(|value| BASE64.encode(value.as_bytes()))
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-            });
+            entries.push(persisted_entry(key, entry, now, now_unix));
         }
         PersistedCache {
             version: PERSIST_VERSION,
@@ -792,25 +809,40 @@ impl Cache {
         }
     }
 
-    fn restore(&self, persisted: PersistedCache) -> usize {
+    fn restore(&self, entries: Vec<RestoredEntry>) -> usize {
         let now = Instant::now();
         let now_unix = unix_now();
         let mut guard = self.inner.write().expect("cache lock poisoned");
         let inner = &mut *guard;
         let mut restored = 0usize;
 
-        for entry in persisted.entries {
-            let stale_left = entry.stale_expires_unix.saturating_sub(now_unix);
+        for entry in entries {
+            let RestoredEntry {
+                key,
+                status,
+                headers,
+                body,
+                etag,
+                initial_age,
+                stored_unix,
+                expires_unix,
+                stale_expires_unix,
+                vary,
+            } = entry;
+            let stale_left = stale_expires_unix.saturating_sub(now_unix);
             if stale_left == 0 {
                 continue;
             }
-            let Some(response) = decode_response(&entry) else {
+            let Some(vary) = decode_vary(&vary) else {
                 continue;
             };
-            let Some(vary) = decode_vary(&entry) else {
+            let Some(headers) = decode_headers(&headers) else {
                 continue;
             };
-            let size = response.body.len() as u64;
+            let Ok(status) = StatusCode::from_u16(status) else {
+                continue;
+            };
+            let size = body.len() as u64;
             if size > self.max_size.load(Ordering::Relaxed) {
                 metrics::cache_rejected();
                 continue;
@@ -834,16 +866,22 @@ impl Cache {
                 }
             }
 
-            let age = now_unix.saturating_sub(entry.stored_unix);
+            let age = now_unix.saturating_sub(stored_unix);
             let stored = now.checked_sub(Duration::from_secs(age)).unwrap_or(now);
-            let fresh_left = entry.expires_unix.saturating_sub(now_unix);
+            let fresh_left = expires_unix.saturating_sub(now_unix);
             let token = inner.next_token;
             inner.next_token = inner.next_token.wrapping_add(1);
             inner.size = inner.size.saturating_add(size);
-            inner.order.push_back((entry.key.clone(), token));
-            inner.entries.entry(entry.key).or_default().push(Entry {
-                response,
+            inner.order.push_back((key.clone(), token));
+            inner.entries.entry(key).or_default().push(Entry {
+                response: CachedResponse {
+                    status,
+                    headers,
+                    body: Bytes::from(body),
+                    etag,
+                },
                 stored,
+                initial_age,
                 expires: now + Duration::from_secs(fresh_left),
                 stale_expires: now + Duration::from_secs(stale_left),
                 size,
@@ -856,6 +894,30 @@ impl Cache {
     }
 }
 
+/// Persisted form of a header map: name plus base64-encoded value bytes.
+fn persist_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_string(), BASE64.encode(value.as_bytes())))
+        .collect()
+}
+
+/// Persisted form of a Vary key: header names plus base64-encoded values.
+fn persist_vary(vary: &VaryKey) -> Vec<(String, Vec<String>)> {
+    vary.0
+        .iter()
+        .map(|(name, values)| {
+            (
+                name.as_str().to_string(),
+                values
+                    .iter()
+                    .map(|value| BASE64.encode(value.as_bytes()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn persisted_entry(key: &str, entry: &Entry, now: Instant, now_unix: u64) -> PersistedEntry {
     let stored_unix = now_unix.saturating_sub(now.duration_since(entry.stored).as_secs());
     let fresh_for = entry.expires.duration_since(entry.stored).as_secs();
@@ -863,46 +925,91 @@ fn persisted_entry(key: &str, entry: &Entry, now: Instant, now_unix: u64) -> Per
     PersistedEntry {
         key: key.to_string(),
         status: entry.response.status.as_u16(),
-        headers: entry
-            .response
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str().to_string(), BASE64.encode(value.as_bytes())))
-            .collect(),
+        headers: persist_headers(&entry.response.headers),
         body: BASE64.encode(&entry.response.body),
         etag: entry.response.etag.clone(),
+        initial_age: entry.initial_age,
         stored_unix,
         expires_unix: stored_unix.saturating_add(fresh_for),
         stale_expires_unix: stored_unix.saturating_add(stale_for),
-        vary: entry
-            .vary
-            .0
-            .iter()
-            .map(|(name, values)| {
-                (
-                    name.as_str().to_string(),
-                    values
-                        .iter()
-                        .map(|value| BASE64.encode(value.as_bytes()))
-                        .collect(),
-                )
-            })
-            .collect(),
+        vary: persist_vary(&entry.vary),
     }
 }
 
-/// One variant in the shared L2 cache. The file name is a hash of the Vary
-/// key, so concurrent gateways never overwrite a different variant.
+/// One variant in the shared L2 cache. The response body is not inlined: it
+/// lives once under [`OBJECTS_DIR`] keyed by its SHA-256, so identical bodies
+/// served under different cache keys or Vary variants share a single file. The
+/// file name is a hash of the Vary key, so concurrent gateways never overwrite
+/// a different variant.
 #[derive(Serialize, Deserialize)]
 struct L2Entry {
     version: u32,
-    entry: PersistedEntry,
+    /// SHA-256 of the raw body; the bytes live in the object store.
+    body_hash: String,
+    key: String,
+    status: u16,
+    /// Header name plus base64-encoded value bytes.
+    headers: Vec<(String, String)>,
+    etag: Option<String>,
+    /// Corrected upstream Age at store time; absent in version 1 entries.
+    #[serde(default)]
+    initial_age: u64,
+    stored_unix: u64,
+    expires_unix: u64,
+    stale_expires_unix: u64,
+    /// Vary header name plus base64-encoded request header values.
+    vary: Vec<(String, Vec<String>)>,
 }
 
-const L2_VERSION: u32 = 1;
+impl L2Entry {
+    /// Build the shared entry for one L1 variant, plus the raw body bytes to
+    /// store in the content-addressed object store.
+    fn from_entry(key: &str, entry: &Entry, now: Instant, now_unix: u64) -> (Self, Bytes) {
+        let stored_unix = now_unix.saturating_sub(now.duration_since(entry.stored).as_secs());
+        let fresh_for = entry.expires.duration_since(entry.stored).as_secs();
+        let stale_for = entry.stale_expires.duration_since(entry.stored).as_secs();
+        (
+            Self {
+                version: L2_VERSION,
+                body_hash: sha256_hex(&entry.response.body),
+                key: key.to_string(),
+                status: entry.response.status.as_u16(),
+                headers: persist_headers(&entry.response.headers),
+                etag: entry.response.etag.clone(),
+                initial_age: entry.initial_age,
+                stored_unix,
+                expires_unix: stored_unix.saturating_add(fresh_for),
+                stale_expires_unix: stored_unix.saturating_add(stale_for),
+                vary: persist_vary(&entry.vary),
+            },
+            entry.response.body.clone(),
+        )
+    }
+
+    /// Attach the body read from the object store to the entry metadata.
+    fn into_restored(self, body: Vec<u8>) -> RestoredEntry {
+        RestoredEntry {
+            key: self.key,
+            status: self.status,
+            headers: self.headers,
+            body,
+            etag: self.etag,
+            initial_age: self.initial_age,
+            stored_unix: self.stored_unix,
+            expires_unix: self.expires_unix,
+            stale_expires_unix: self.stale_expires_unix,
+            vary: self.vary,
+        }
+    }
+}
+
+const L2_VERSION: u32 = 2;
 /// Subdirectory holding the cross-instance invalidation tombstones. It is not
 /// an L2 entry and must never be scanned, counted, or deleted by the L2 code.
 const INVALIDATIONS_DIR: &str = ".invalidations";
+/// Subdirectory holding the content-addressed response bodies. Every index file
+/// references a body by SHA-256, so identical bodies are stored only once.
+const OBJECTS_DIR: &str = ".objects";
 
 /// A host invalidation shared through the L2 root.
 #[derive(Serialize, Deserialize)]
@@ -918,12 +1025,27 @@ struct L2Cache {
     max_bytes: AtomicU64,
 }
 
+/// One file considered by the L2 capacity limit.
+struct L2File {
+    modified: SystemTime,
+    path: PathBuf,
+    size: u64,
+}
+
 impl L2Cache {
     fn key_dir(&self, key: &str) -> PathBuf {
         self.root.join(sha256_hex(key.as_bytes()))
     }
 
-    fn store(&self, key: &str, entries: &[PersistedEntry]) -> anyhow::Result<()> {
+    fn objects_dir(&self) -> PathBuf {
+        self.root.join(OBJECTS_DIR)
+    }
+
+    fn object_path(&self, hash: &str) -> PathBuf {
+        self.objects_dir().join(hash)
+    }
+
+    fn store(&self, key: &str, entries: &[(L2Entry, Bytes)]) -> anyhow::Result<()> {
         let directory = self.key_dir(key);
         fs::create_dir_all(&directory).context("failed to create an L2 key directory")?;
         #[cfg(unix)]
@@ -932,13 +1054,11 @@ impl L2Cache {
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
                 .context("failed to restrict the L2 key directory")?;
         }
-        for entry in entries {
+        for (entry, body) in entries {
+            self.store_object(&entry.body_hash, body)?;
             let name = format!("{}.json", vary_digest(&entry.vary));
-            let data = serde_json::to_vec(&L2Entry {
-                version: L2_VERSION,
-                entry: entry.clone(),
-            })
-            .context("failed to serialize an L2 cache entry")?;
+            let data =
+                serde_json::to_vec(entry).context("failed to serialize an L2 cache entry")?;
             write_private_atomic(&directory.join(name), &data)?;
         }
         // Best effort: a GC failure must never fail the request that stored
@@ -947,18 +1067,38 @@ impl L2Cache {
         Ok(())
     }
 
-    /// Delete the oldest L2 entry files until the directory fits the cap.
+    /// Store one response body under its SHA-256. Identical bodies written by
+    /// any key, Vary variant or gateway instance share the same file.
+    fn store_object(&self, hash: &str, body: &[u8]) -> anyhow::Result<()> {
+        let path = self.object_path(hash);
+        if path.exists() {
+            return Ok(());
+        }
+        let directory = self.objects_dir();
+        fs::create_dir_all(&directory).context("failed to create the L2 object directory")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .context("failed to restrict the L2 object directory")?;
+        }
+        write_private_atomic(&path, body)
+    }
+
+    /// Keep the index files and the content-addressed bodies under the cap.
     ///
-    /// The scan is deliberately simple (sum every JSON entry file) and runs
-    /// after a store. Errors are logged and swallowed so request handling is
-    /// never affected. The invalidation directory is never considered.
+    /// The oldest files are evicted first, whichever kind they are. A body may
+    /// disappear while an index still points at it; that entry then misses and
+    /// removes its stale index on the next read. Errors are logged and swallowed
+    /// so request handling is never affected. The invalidation directory is
+    /// never considered.
     fn enforce_capacity(&self) {
         let max_bytes = self.max_bytes.load(Ordering::Relaxed);
         if max_bytes == 0 {
             return;
         }
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
+        let mut files = match self.scan_files() {
+            Ok(files) => files,
             Err(error) => {
                 tracing::debug!(
                     root = %self.root.display(),
@@ -968,12 +1108,27 @@ impl L2Cache {
                 return;
             }
         };
+        let mut total: u64 = files.iter().map(|file| file.size).sum();
+        if total <= max_bytes {
+            return;
+        }
+        evict_oldest(&mut files, &mut total, max_bytes);
+    }
 
-        let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
-        let mut total = 0u64;
+    /// Collect the key-directory index files and the content-addressed bodies.
+    fn scan_files(&self) -> anyhow::Result<Vec<L2File>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).context("failed to scan the shared L2 cache"),
+        };
+        let mut files = Vec::new();
         for item in entries.flatten() {
-            let path = item.path();
-            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == INVALIDATIONS_DIR {
                 continue;
             }
             let Ok(file_type) = item.file_type() else {
@@ -982,48 +1137,99 @@ impl L2Cache {
             if !file_type.is_dir() {
                 continue;
             }
-            let Ok(children) = fs::read_dir(&path) else {
+            let objects = name == OBJECTS_DIR;
+            let Ok(children) = fs::read_dir(item.path()) else {
                 continue;
             };
             for child in children.flatten() {
-                let child_path = child.path();
-                if child_path.extension().and_then(|value| value.to_str()) != Some("json") {
-                    continue;
-                }
-                let Ok(metadata) = child.metadata() else {
+                let child_name = child.file_name();
+                let Some(child_name) = child_name.to_str() else {
                     continue;
                 };
-                if !metadata.is_file() {
+                if objects {
+                    // Temporary files belong to a concurrent writer; only the
+                    // published SHA-256 names are cache data.
+                    if !is_sha256_hex(child_name) {
+                        continue;
+                    }
+                } else if child.path().extension().and_then(|value| value.to_str()) != Some("json")
+                {
                     continue;
                 }
-                total = total.saturating_add(metadata.len());
-                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-                files.push((modified, child_path, metadata.len()));
+                push_l2_file(&mut files, child);
             }
         }
-        if total <= max_bytes {
-            return;
-        }
+        Ok(files)
+    }
 
-        files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-        for (_, path, size) in files {
-            if total <= max_bytes {
-                break;
+    /// Delete bodies that no surviving index file references.
+    fn sweep_objects(&self) {
+        let Some(referenced) = self.referenced_objects() else {
+            return;
+        };
+        let entries = match fs::read_dir(self.objects_dir()) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for item in entries.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            // Only names produced by store_object are reclaimed; temporary
+            // files may belong to a concurrent writer.
+            if !is_sha256_hex(name) || referenced.contains(name) {
+                continue;
             }
-            match fs::remove_file(&path) {
-                Ok(()) => {
-                    total = total.saturating_sub(size);
-                    metrics::cache_l2_eviction();
+            let Ok(metadata) = item.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            if fs::remove_file(item.path()).is_ok() {
+                metrics::cache_l2_eviction();
+            }
+        }
+    }
+
+    /// Every body hash referenced by an index file. None when a directory could
+    /// not be scanned, so callers never delete bodies on partial data.
+    fn referenced_objects(&self) -> Option<HashSet<String>> {
+        let entries = fs::read_dir(&self.root).ok()?;
+        let mut referenced = HashSet::new();
+        for item in entries.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == INVALIDATIONS_DIR || name == OBJECTS_DIR {
+                continue;
+            }
+            let Ok(file_type) = item.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let children = fs::read_dir(item.path()).ok()?;
+            for child in children.flatten() {
+                let path = child.path();
+                if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                    continue;
                 }
-                Err(error) => {
-                    tracing::debug!(
-                        path = %path.display(),
-                        %error,
-                        "failed to evict an L2 cache file"
-                    );
+                let Ok(data) = fs::read(&path) else {
+                    continue;
+                };
+                let Ok(entry) = serde_json::from_slice::<L2Entry>(&data) else {
+                    continue;
+                };
+                if entry.version == L2_VERSION {
+                    referenced.insert(entry.body_hash);
                 }
             }
         }
+        Some(referenced)
     }
 
     fn invalidations_dir(&self) -> PathBuf {
@@ -1079,7 +1285,7 @@ impl L2Cache {
         Ok(tombstones)
     }
 
-    fn load(&self, key: &str) -> anyhow::Result<Vec<PersistedEntry>> {
+    fn load(&self, key: &str) -> anyhow::Result<Vec<RestoredEntry>> {
         let directory = self.key_dir(key);
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
@@ -1088,19 +1294,30 @@ impl L2Cache {
         };
         let mut found = Vec::new();
         for item in entries.flatten() {
-            if item.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            let path = item.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
                 continue;
             }
-            let data = match fs::read(item.path()) {
+            let data = match fs::read(&path) {
                 Ok(data) => data,
                 Err(_) => continue,
             };
             let Ok(entry) = serde_json::from_slice::<L2Entry>(&data) else {
                 continue;
             };
-            if entry.version == L2_VERSION && entry.entry.key == key {
-                found.push(entry.entry);
+            if entry.version != L2_VERSION || entry.key != key || !is_sha256_hex(&entry.body_hash) {
+                continue;
             }
+            let body = match fs::read(self.object_path(&entry.body_hash)) {
+                Ok(body) => body,
+                Err(_) => {
+                    // The body was evicted independently; drop the stale index
+                    // so it does not keep failing.
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+            };
+            found.push(entry.into_restored(body));
         }
         Ok(found)
     }
@@ -1111,9 +1328,14 @@ impl L2Cache {
             Ok(entries) => entries,
             Err(_) => return,
         };
+        let mut removed = false;
         for item in entries.flatten() {
             let path = item.path();
-            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == INVALIDATIONS_DIR || name == OBJECTS_DIR {
                 continue;
             }
             let Ok(file_type) = item.file_type() else {
@@ -1125,9 +1347,15 @@ impl L2Cache {
             let Some(key) = first_l2_key(&path) else {
                 continue;
             };
-            if host_matches(&key, &targets, &wildcard_suffixes) {
-                let _ = fs::remove_dir_all(&path);
+            if host_matches(&key, &targets, &wildcard_suffixes) && fs::remove_dir_all(&path).is_ok()
+            {
+                removed = true;
             }
+        }
+        if removed {
+            // Bodies still referenced by other keys survive; the rest is
+            // reclaimed now instead of waiting for the capacity sweep.
+            self.sweep_objects();
         }
     }
 
@@ -1158,13 +1386,62 @@ fn first_l2_key(directory: &Path) -> Option<String> {
         if item.path().extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let data = fs::read(item.path()).ok()?;
-        let entry = serde_json::from_slice::<L2Entry>(&data).ok()?;
+        let Ok(data) = fs::read(item.path()) else {
+            continue;
+        };
+        let Ok(entry) = serde_json::from_slice::<L2Entry>(&data) else {
+            continue;
+        };
         if entry.version == L2_VERSION {
-            return Some(entry.entry.key);
+            return Some(entry.key);
         }
     }
     None
+}
+
+/// Record one regular file for capacity accounting.
+fn push_l2_file(files: &mut Vec<L2File>, item: fs::DirEntry) {
+    let Ok(metadata) = item.metadata() else {
+        return;
+    };
+    if !metadata.is_file() {
+        return;
+    }
+    files.push(L2File {
+        modified: metadata.modified().unwrap_or(UNIX_EPOCH),
+        path: item.path(),
+        size: metadata.len(),
+    });
+}
+
+/// Delete the oldest files until the total fits the cap.
+fn evict_oldest(files: &mut Vec<L2File>, total: &mut u64, max_bytes: u64) {
+    files.sort_by(|left, right| {
+        left.modified
+            .cmp(&right.modified)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let mut kept = Vec::with_capacity(files.len());
+    for file in files.drain(..) {
+        if *total > max_bytes {
+            match fs::remove_file(&file.path) {
+                Ok(()) => {
+                    *total = total.saturating_sub(file.size);
+                    metrics::cache_l2_eviction();
+                    continue;
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        path = %file.path.display(),
+                        %error,
+                        "failed to evict an L2 cache file"
+                    );
+                }
+            }
+        }
+        kept.push(file);
+    }
+    *files = kept;
 }
 
 fn write_private_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
@@ -1319,26 +1596,38 @@ fn unix_now_nanos() -> u64 {
         .unwrap_or(0)
 }
 
-fn decode_response(entry: &PersistedEntry) -> Option<CachedResponse> {
-    let status = StatusCode::from_u16(entry.status).ok()?;
-    let body = BASE64.decode(entry.body.as_bytes()).ok()?;
-    let mut headers = HeaderMap::new();
-    for (name, value) in &entry.headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
-        let value = HeaderValue::from_bytes(&BASE64.decode(value.as_bytes()).ok()?).ok()?;
-        headers.append(name, value);
-    }
-    Some(CachedResponse {
-        status,
-        headers,
-        body: Bytes::from(body),
-        etag: entry.etag.clone(),
-    })
+/// RFC 9111 corrected age for a freshly received response: the larger of the
+/// upstream `Age` and the apparent age derived from `Date` (clock skew
+/// included). Responses without either header are treated as brand new.
+fn response_initial_age(headers: &HeaderMap) -> u64 {
+    let age_value = headers
+        .get(header::AGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let apparent_age = headers
+        .get(header::DATE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| httpdate::parse_http_date(value).ok())
+        .and_then(|date| SystemTime::now().duration_since(date).ok())
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    age_value.max(apparent_age)
 }
 
-fn decode_vary(entry: &PersistedEntry) -> Option<VaryKey> {
-    let mut fields = Vec::with_capacity(entry.vary.len());
-    for (name, values) in &entry.vary {
+fn decode_headers(headers: &[(String, String)]) -> Option<HeaderMap> {
+    let mut decoded = HeaderMap::new();
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let value = HeaderValue::from_bytes(&BASE64.decode(value.as_bytes()).ok()?).ok()?;
+        decoded.append(name, value);
+    }
+    Some(decoded)
+}
+
+fn decode_vary(vary: &[(String, Vec<String>)]) -> Option<VaryKey> {
+    let mut fields = Vec::with_capacity(vary.len());
+    for (name, values) in vary {
         let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
         let values = values
             .iter()
@@ -1560,6 +1849,62 @@ mod tests {
     }
 
     #[test]
+    fn age_header_includes_upstream_age_and_date_skew() {
+        let cache = Cache::new(1024);
+        let request = HeaderMap::new();
+
+        let mut aged = response(b"aged");
+        aged.headers
+            .insert(header::AGE, HeaderValue::from_static("30"));
+        cache.insert(
+            "aged".into(),
+            aged,
+            Duration::from_secs(60),
+            Duration::ZERO,
+            &request,
+        );
+        let after_insert = Instant::now();
+        let hit = cache
+            .get_at("aged", &request, after_insert + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            hit.response
+                .headers
+                .get(header::AGE)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "35",
+            "Age must add upstream Age and cached time"
+        );
+
+        // A Date in the past without an Age header is treated as apparent age.
+        let mut dated = response(b"dated");
+        let date = httpdate::fmt_http_date(SystemTime::now() - Duration::from_secs(20));
+        dated
+            .headers
+            .insert(header::DATE, HeaderValue::from_str(&date).unwrap());
+        cache.insert(
+            "dated".into(),
+            dated,
+            Duration::from_secs(60),
+            Duration::ZERO,
+            &request,
+        );
+        let hit = cache.get("dated", &request).unwrap();
+        let age: u64 = hit
+            .response
+            .headers
+            .get(header::AGE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((20..=21).contains(&age), "unexpected apparent age {age}");
+    }
+
+    #[test]
     fn snapshot_round_trips_entries() {
         let cache = Cache::new(1024);
         let gzip = headers(&[("accept-encoding", "gzip")]);
@@ -1712,35 +2057,174 @@ mod tests {
         cache.remove_hosts(&HashSet::from(["cap.example".to_string()]));
         assert_eq!(invalidation_file_count(&root), 1);
 
-        static BODY: [u8; 1024] = [7; 1024];
-        insert_for_host(&cache, "cap-one.example|/", &BODY);
-        let unit_size: u64 = l2_entry_files(&root)
-            .iter()
-            .map(|path| fs::metadata(path).unwrap().len())
-            .sum();
+        // Distinct bodies so each entry owns its index file and object.
+        static BODY_ONE: [u8; 1024] = [1; 1024];
+        static BODY_TWO: [u8; 1024] = [2; 1024];
+        static BODY_THREE: [u8; 1024] = [3; 1024];
+        insert_for_host(&cache, "cap-one.example|/", &BODY_ONE);
+        let unit_size = l2_total_size(&root);
         assert!(unit_size > 0);
         cache.set_l2_max_bytes(unit_size * 2 + unit_size / 2);
 
         std::thread::sleep(Duration::from_millis(20));
-        insert_for_host(&cache, "cap-two.example|/", &BODY);
+        insert_for_host(&cache, "cap-two.example|/", &BODY_TWO);
         std::thread::sleep(Duration::from_millis(20));
-        insert_for_host(&cache, "cap-three.example|/", &BODY);
+        insert_for_host(&cache, "cap-three.example|/", &BODY_THREE);
 
-        let keys = l2_entry_keys(&root);
-        assert_eq!(
-            keys.len(),
-            2,
-            "one oldest entry should be evicted: {keys:?}"
-        );
-        assert!(!keys.iter().any(|key| key.starts_with("cap-one.example")));
-        assert!(keys.iter().any(|key| key.starts_with("cap-two.example")));
-        assert!(keys.iter().any(|key| key.starts_with("cap-three.example")));
-        let total: u64 = l2_entry_files(&root)
-            .iter()
-            .map(|path| fs::metadata(path).unwrap().len())
-            .sum();
-        assert!(total <= unit_size * 2 + unit_size / 2);
+        assert!(l2_total_size(&root) <= unit_size * 2 + unit_size / 2);
+
+        // A fresh instance sees the oldest entry evicted and the newer ones
+        // intact; a stale index left pointing at a missing body is ignored.
+        let second = Cache::new(1 << 20);
+        second.enable_l2(root.clone(), 0).unwrap();
+        let request = HeaderMap::new();
+        assert!(second.get("cap-one.example|/", &request).is_none());
+        assert!(second.get("cap-two.example|/", &request).is_some());
+        assert!(second.get("cap-three.example|/", &request).is_some());
+        assert!(l2_total_size(&root) <= unit_size * 2 + unit_size / 2);
         assert_eq!(invalidation_file_count(&root), 1);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn l2_stores_identical_bodies_once() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-dedupe-{unique}"));
+
+        let cache = Cache::new(4096);
+        cache.enable_l2(root.clone(), 0).unwrap();
+        insert_for_host(&cache, "a.example|/", b"shared-body");
+
+        // A second instance sharing the root reuses the already stored body.
+        let second = Cache::new(4096);
+        second.enable_l2(root.clone(), 0).unwrap();
+        insert_for_host(&second, "b.example|/", b"shared-body");
+
+        assert_eq!(
+            l2_object_files(&root).len(),
+            1,
+            "identical bodies must share one object file"
+        );
+        assert_eq!(l2_entry_files(&root).len(), 2);
+
+        assert_eq!(
+            second
+                .get("a.example|/", &HeaderMap::new())
+                .expect("first host")
+                .response
+                .body,
+            Bytes::from_static(b"shared-body")
+        );
+        assert!(
+            second
+                .get("b.example|/", &HeaderMap::new())
+                .expect("second host")
+                .response
+                .body
+                == Bytes::from_static(b"shared-body")
+        );
+
+        // Invalidating one host keeps the body used by the other.
+        cache.remove_hosts(&HashSet::from(["a.example".to_string()]));
+        assert_eq!(l2_entry_files(&root).len(), 1);
+        assert_eq!(l2_object_files(&root).len(), 1);
+
+        // Invalidating the last user reclaims the body immediately.
+        cache.remove_hosts(&HashSet::from(["b.example".to_string()]));
+        assert!(l2_entry_files(&root).is_empty());
+        assert!(l2_object_files(&root).is_empty());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn l2_ignores_entries_whose_body_disappeared() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-missing-{unique}"));
+
+        let cache = Cache::new(4096);
+        cache.enable_l2(root.clone(), 0).unwrap();
+        insert_for_host(&cache, "gone.example|/", b"gone-body");
+
+        let objects = l2_object_files(&root);
+        assert_eq!(objects.len(), 1);
+        fs::remove_file(&objects[0]).unwrap();
+
+        let second = Cache::new(4096);
+        second.enable_l2(root.clone(), 0).unwrap();
+        assert!(second.get("gone.example|/", &HeaderMap::new()).is_none());
+        // The stale index is dropped instead of failing forever.
+        assert!(l2_entry_files(&root).is_empty());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn l2_ignores_previous_format_entries() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-legacy-{unique}"));
+
+        // A v1 entry inlined a base64 body next to its metadata.
+        let key = "old.example|/";
+        let directory = root.join(sha256_hex(key.as_bytes()));
+        fs::create_dir_all(&directory).unwrap();
+        let now = unix_now();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "entry": {
+                "key": key,
+                "status": 200,
+                "headers": [],
+                "body": BASE64.encode(b"legacy"),
+                "etag": null,
+                "stored_unix": now,
+                "expires_unix": now + 60,
+                "stale_expires_unix": now + 60,
+                "vary": [],
+            }
+        });
+        let path = directory.join(format!("{}.json", vary_digest(&[])));
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let cache = Cache::new(4096);
+        cache.enable_l2(root.clone(), 0).unwrap();
+        assert!(cache.get(key, &HeaderMap::new()).is_none());
+
+        // Storing the same key overwrites the legacy file with the v2 format.
+        insert_for_host(&cache, key, b"current");
+        let entry: L2Entry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(entry.version, L2_VERSION);
+        assert_eq!(entry.body_hash, sha256_hex(b"current"));
+        assert_eq!(l2_object_files(&root).len(), 1);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn l2_clear_removes_entries_and_bodies() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-clear-{unique}"));
+
+        let cache = Cache::new(4096);
+        cache.enable_l2(root.clone(), 0).unwrap();
+        insert_for_host(&cache, "clear.example|/", b"clear-body");
+        cache.clear();
+
+        assert!(l2_entry_files(&root).is_empty());
+        assert!(l2_object_files(&root).is_empty());
 
         let _ = fs::remove_dir_all(root);
     }
@@ -1757,7 +2241,11 @@ mod tests {
             return files;
         };
         for item in entries.flatten() {
-            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == INVALIDATIONS_DIR || name == OBJECTS_DIR {
                 continue;
             }
             if !item
@@ -1780,15 +2268,24 @@ mod tests {
         files
     }
 
-    fn l2_entry_keys(root: &Path) -> Vec<String> {
-        l2_entry_files(root)
-            .into_iter()
-            .filter_map(|path| {
-                let data = fs::read(path).ok()?;
-                let entry = serde_json::from_slice::<L2Entry>(&data).ok()?;
-                Some(entry.entry.key)
+    fn l2_object_files(root: &Path) -> Vec<PathBuf> {
+        fs::read_dir(root.join(OBJECTS_DIR))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|item| item.path())
+                    .filter(|path| path.is_file())
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
+    }
+
+    fn l2_total_size(root: &Path) -> u64 {
+        l2_entry_files(root)
+            .iter()
+            .chain(l2_object_files(root).iter())
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum()
     }
 
     #[test]

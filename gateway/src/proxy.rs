@@ -1997,11 +1997,19 @@ fn cache_ttl(config: &CacheConfig, headers: &HeaderMap) -> Duration {
 }
 
 fn weak_etag(body: &[u8]) -> String {
-    use std::hash::{Hash, Hasher};
+    use sha2::{Digest, Sha256};
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    body.hash(&mut hasher);
-    format!("W/\"{:016x}\"", hasher.finish())
+    // SHA-256 truncated to 128 bits: stable across restarts, unlike
+    // DefaultHasher, and not vulnerable to cheap collisions.
+    let digest = Sha256::digest(body);
+    let mut out = String::with_capacity(4 + 32);
+    out.push_str("W/\"");
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('"');
+    out
 }
 
 fn full_response(
@@ -2445,6 +2453,16 @@ mod tests {
                 .to_string(),
             "http://[::1]:9000/x"
         );
+    }
+
+    #[test]
+    fn weak_etags_are_stable_and_content_addressed() {
+        let first = weak_etag(b"same body");
+        assert_eq!(first, weak_etag(b"same body"));
+        assert_ne!(first, weak_etag(b"other body"));
+        assert!(first.starts_with("W/\""));
+        assert!(first.ends_with('"'));
+        assert_eq!(first.len(), 4 + 32);
     }
 
     #[test]
