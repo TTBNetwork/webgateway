@@ -348,7 +348,9 @@ async function submit(): Promise<void> {
     if (hosts.length === 0) {
       throw new Error(t('websites.hosts'))
     }
-    if (form.backends.length === 0) {
+    // Static-only sites (static hosting enabled) do not need an upstream;
+    // every other site still requires at least one backend.
+    if (form.backends.length === 0 && !form.staticEnabled) {
       throw new Error(t('websites.noBackends'))
     }
     const backends = form.backends.map((backend) => {
@@ -621,6 +623,9 @@ usePolling(load)
               <AppIcon name="close" :size="15" />
             </button>
           </div>
+        </div>
+        <div v-if="form.backends.length === 0" class="muted small-text">
+          {{ form.staticEnabled ? t('websites.staticOnlyHint') : t('websites.noBackends') }}
         </div>
       </div>
 

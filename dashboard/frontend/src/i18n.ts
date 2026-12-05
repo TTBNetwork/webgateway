@@ -191,6 +191,7 @@ const zh = {
   'websites.staticEnabled': '启用静态托管',
   'websites.staticHint':
     '命中站点资源的 GET/HEAD 直接由网关返回，支持 ETag/304；未命中按 SPA 或 404 处理。',
+  'websites.staticOnlyHint': '未配置后端时，站点仅由静态资源响应，静态托管需保持开启。',
   'websites.staticIndex': '默认首页',
   'websites.staticCacheControl': 'Cache-Control',
   'websites.staticSpa': 'SPA 回退',
@@ -219,7 +220,7 @@ const zh = {
   'websites.advancedHint':
     '保留 headers / get_request_ip 等未在表单暴露的字段；保存时与上方结构化配置合并。',
   'websites.invalidBackend': '请填写合法的 http(s) 后端 URL。',
-  'websites.noBackends': '至少需要一个后端。',
+  'websites.noBackends': '至少需要一个后端，除非启用静态托管。',
   'websites.autoRefresh': '每 15 秒自动刷新',
   'websites.editTitle': '编辑站点',
   'websites.createTitle': '添加站点',
@@ -665,6 +666,8 @@ const en: Record<MessageKey, string> = {
   'websites.staticEnabled': 'Enable static hosting',
   'websites.staticHint':
     'GET/HEAD requests matching a site asset are served by the gateway with ETag/304; misses use SPA or 404.',
+  'websites.staticOnlyHint':
+    'No backends configured: the site is served from static assets only, so static hosting must stay enabled.',
   'websites.staticIndex': 'Index path',
   'websites.staticCacheControl': 'Cache-Control',
   'websites.staticSpa': 'SPA fallback',
@@ -695,7 +698,7 @@ const en: Record<MessageKey, string> = {
   'websites.advancedHint':
     'Keeps fields such as headers / get_request_ip; merged with the structured fields on save.',
   'websites.invalidBackend': 'Enter a valid http(s) backend URL.',
-  'websites.noBackends': 'At least one backend is required.',
+  'websites.noBackends': 'At least one backend is required unless static hosting is enabled.',
   'websites.autoRefresh': 'Auto-refresh every 15s',
   'websites.editTitle': 'Edit site',
   'websites.createTitle': 'Add site',

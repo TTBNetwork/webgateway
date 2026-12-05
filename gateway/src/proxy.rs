@@ -1,6 +1,7 @@
 //! HTTP reverse proxy.
 
 use std::{
+    collections::HashMap,
     convert::Infallible,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -27,7 +28,7 @@ use crate::access;
 use crate::cache::{CacheConfig, CachedResponse};
 use crate::error_page::Presentation;
 use crate::state::{
-    AppState, Backend, BoxError, CacheFlightGuard, GatewayBody, MatchContext, Site,
+    AppState, Asset, Backend, BoxError, CacheFlightGuard, GatewayBody, MatchContext, Site,
 };
 
 pub type ProxyBody = GatewayBody;
@@ -627,6 +628,18 @@ pub async fn handle_h3(
         );
     }
 
+    if let Some(response) = static_response_parts(
+        &state,
+        &site,
+        &request_log,
+        &method,
+        &uri,
+        &headers,
+        version,
+    ) {
+        return response;
+    }
+
     // HTTP/3 uses the same cache as HTTP/1.1 and HTTP/2. The request body may
     // still be streaming from the client; cache hits can answer without
     // consuming it, while cache fills are bounded by the response limit.
@@ -998,6 +1011,259 @@ pub(crate) fn custom_error_response(
     Response::from_parts(parts, body)
 }
 
+const RANGE_NOT_SATISFIABLE_BODY: &str = "Range Not Satisfiable";
+
+/// A single HTTP byte range resolved against the selected representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeRequest {
+    /// No `Range` header, or `If-Range` no longer matches: send the full body.
+    None,
+    /// An inclusive range that fits the representation.
+    Satisfiable { start: u64, end: u64 },
+    /// Malformed, multi-part, or unsatisfiable: send 416.
+    Invalid,
+}
+
+/// Content coding of a precompressed site asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentCoding {
+    Br,
+    Gzip,
+}
+
+impl ContentCoding {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Br => ".br",
+            Self::Gzip => ".gz",
+        }
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::Br => "br",
+            Self::Gzip => "gzip",
+        }
+    }
+}
+
+/// The representation chosen for a static request.
+struct StaticSelection {
+    asset: Arc<Asset>,
+    content_type: String,
+    content_encoding: Option<&'static str>,
+    precompressed: bool,
+}
+
+impl StaticSelection {
+    fn identity(asset: Arc<Asset>) -> Self {
+        Self {
+            content_type: asset.content_type.clone(),
+            asset,
+            content_encoding: None,
+            precompressed: false,
+        }
+    }
+}
+
+/// Accept-Encoding qualities in thousandths. None means the coding was not
+/// mentioned, so a wildcard (or rejection) decides.
+#[derive(Debug, Clone, Copy, Default)]
+struct AcceptedEncodings {
+    br: Option<u16>,
+    gzip: Option<u16>,
+    any: Option<u16>,
+}
+
+impl AcceptedEncodings {
+    fn parse(headers: &HeaderMap) -> Self {
+        let mut accepted = Self::default();
+        for value in headers.get_all(header::ACCEPT_ENCODING) {
+            let Ok(value) = value.to_str() else {
+                continue;
+            };
+            for item in value.split(',') {
+                let mut parts = item.split(';');
+                let name = parts.next().unwrap_or_default().trim();
+                if name.is_empty() {
+                    continue;
+                }
+                // A missing q parameter means the default quality (1).
+                let quality = parts
+                    .filter_map(|parameter| {
+                        let (key, value) = parameter.split_once('=')?;
+                        key.trim()
+                            .eq_ignore_ascii_case("q")
+                            .then(|| parse_quality(value.trim()))
+                    })
+                    .next()
+                    .unwrap_or(1000);
+                if name.eq_ignore_ascii_case("br") {
+                    accepted.br = Some(quality);
+                } else if name.eq_ignore_ascii_case("gzip") {
+                    accepted.gzip = Some(quality);
+                } else if name == "*" {
+                    accepted.any = Some(quality);
+                }
+            }
+        }
+        accepted
+    }
+
+    fn allows(self, coding: ContentCoding) -> bool {
+        let explicit = match coding {
+            ContentCoding::Br => self.br,
+            ContentCoding::Gzip => self.gzip,
+        };
+        explicit.or(self.any).unwrap_or(0) > 0
+    }
+}
+
+/// Parse a `qvalue` into thousandths; malformed values are treated as
+/// unacceptable rather than silently enabling a coding.
+fn parse_quality(raw: &str) -> u16 {
+    raw.parse::<f64>()
+        .ok()
+        .map(|value| (value.clamp(0.0, 1.0) * 1000.0).round() as u16)
+        .unwrap_or(0)
+}
+
+/// Select the identity asset or, when the client accepts it, a precompressed
+/// sibling. Brotli is preferred over gzip. A path that already names a
+/// compressed asset is served verbatim without an extra `Content-Encoding`.
+fn select_static_asset(
+    assets: &HashMap<String, Arc<Asset>>,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<StaticSelection> {
+    if path.ends_with(".br") || path.ends_with(".gz") {
+        return assets.get(path).cloned().map(StaticSelection::identity);
+    }
+
+    let accepted = AcceptedEncodings::parse(headers);
+    for coding in [ContentCoding::Br, ContentCoding::Gzip] {
+        if !accepted.allows(coding) {
+            continue;
+        }
+        let variant_path = format!("{path}{}", coding.suffix());
+        if let Some(asset) = assets.get(&variant_path).cloned() {
+            // The variant is the same media type as the identity asset.
+            let content_type = assets.get(path).map_or_else(
+                || asset.content_type.clone(),
+                |original| original.content_type.clone(),
+            );
+            return Some(StaticSelection {
+                asset,
+                content_type,
+                content_encoding: Some(coding.token()),
+                precompressed: true,
+            });
+        }
+    }
+
+    assets.get(path).cloned().map(StaticSelection::identity)
+}
+
+/// Parse a single `Range` header value. Multi-range requests are rejected as
+/// invalid because only one part can be represented by a 206 response.
+fn parse_range(value: &str, total: u64) -> RangeRequest {
+    let value = value.trim();
+    let Some((unit, spec)) = value.split_once('=') else {
+        return RangeRequest::Invalid;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return RangeRequest::Invalid;
+    }
+    let Some((start_raw, end_raw)) = spec.trim().split_once('-') else {
+        return RangeRequest::Invalid;
+    };
+    let start_raw = start_raw.trim();
+    let end_raw = end_raw.trim();
+
+    if start_raw.is_empty() {
+        // Suffix form: the last N bytes.
+        let Some(suffix) = parse_decimal(end_raw) else {
+            return RangeRequest::Invalid;
+        };
+        if suffix == 0 || total == 0 {
+            return RangeRequest::Invalid;
+        }
+        let length = suffix.min(total);
+        return RangeRequest::Satisfiable {
+            start: total - length,
+            end: total - 1,
+        };
+    }
+
+    let Some(start) = parse_decimal(start_raw) else {
+        return RangeRequest::Invalid;
+    };
+    if total == 0 || start >= total {
+        return RangeRequest::Invalid;
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        let Some(end) = parse_decimal(end_raw) else {
+            return RangeRequest::Invalid;
+        };
+        if end < start {
+            return RangeRequest::Invalid;
+        }
+        end.min(total - 1)
+    };
+    RangeRequest::Satisfiable { start, end }
+}
+
+fn parse_decimal(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// Evaluate `Range` and its `If-Range` precondition for the selected ETag.
+fn requested_range(headers: &HeaderMap, etag: &str, total: u64) -> RangeRequest {
+    let mut values = headers.get_all(header::RANGE).iter();
+    let Some(first) = values.next() else {
+        return RangeRequest::None;
+    };
+    let multiple = values.next().is_some();
+    if !if_range_matches(headers, etag) {
+        return RangeRequest::None;
+    }
+    if multiple {
+        return RangeRequest::Invalid;
+    }
+    let Ok(value) = first.to_str() else {
+        return RangeRequest::Invalid;
+    };
+    parse_range(value, total)
+}
+
+/// `If-Range` only enables the range when it names the current strong ETag.
+/// Date validators are ignored because static assets carry no Last-Modified.
+fn if_range_matches(headers: &HeaderMap, etag: &str) -> bool {
+    match headers.get(header::IF_RANGE) {
+        None => true,
+        Some(value) => value
+            .to_str()
+            .ok()
+            .is_some_and(|value| value.trim() == etag),
+    }
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim() == etag || candidate.trim() == "*")
+        })
+}
+
 /// Serve a site asset for GET/HEAD when [static] is enabled. Returns None for
 /// other methods so proxies with a backend can still handle them.
 fn static_response(
@@ -1006,21 +1272,51 @@ fn static_response(
     request_log: &access::RequestLog,
     request: &Request<Incoming>,
 ) -> Option<Response<GatewayBody>> {
+    static_response_parts(
+        state,
+        site,
+        request_log,
+        request.method(),
+        request.uri(),
+        request.headers(),
+        request.version(),
+    )
+}
+
+pub(crate) fn static_response_parts(
+    state: &AppState,
+    site: &Site,
+    request_log: &access::RequestLog,
+    method: &http::Method,
+    uri: &Uri,
+    request_headers: &HeaderMap,
+    version: Version,
+) -> Option<Response<GatewayBody>> {
     let config = &site.static_config;
     if !config.enabled {
         return None;
     }
-    let method = request.method();
     if method != http::Method::GET && method != http::Method::HEAD {
+        // A static-only site has no upstream to fall back to.
+        if site.backends.is_empty() {
+            return Some(static_error(
+                state,
+                request_log,
+                request_headers,
+                version,
+                StatusCode::METHOD_NOT_ALLOWED,
+            ));
+        }
         return None;
     }
 
-    let decoded = percent_decode_str(request.uri().path()).decode_utf8_lossy();
+    let decoded = percent_decode_str(uri.path()).decode_utf8_lossy();
     let Some(mut asset_path) = normalize_static_path(&decoded) else {
         return Some(static_error(
             state,
             request_log,
-            request,
+            request_headers,
+            version,
             StatusCode::NOT_FOUND,
         ));
     };
@@ -1028,33 +1324,41 @@ fn static_response(
         asset_path.push_str(config.index.trim_start_matches('/'));
     }
 
-    let asset = match site.assets.get(&asset_path) {
-        Some(asset) => asset.clone(),
-        None if config.spa && !has_extension(&asset_path) => match site.assets.get(&config.index) {
-            Some(asset) => asset.clone(),
-            None => {
-                return Some(static_error(
-                    state,
-                    request_log,
-                    request,
-                    StatusCode::NOT_FOUND,
-                ));
+    // A matching precompressed sibling counts as the asset existing, so a
+    // deployment that stores only .br/.gz files still serves them.
+    let selection =
+        if let Some(selection) = select_static_asset(&site.assets, &asset_path, request_headers) {
+            selection
+        } else if config.spa && !has_extension(&asset_path) {
+            match select_static_asset(&site.assets, &config.index, request_headers) {
+                Some(selection) => selection,
+                None => {
+                    return Some(static_error(
+                        state,
+                        request_log,
+                        request_headers,
+                        version,
+                        StatusCode::NOT_FOUND,
+                    ));
+                }
             }
-        },
-        None => {
+        } else {
             return Some(static_error(
                 state,
                 request_log,
-                request,
+                request_headers,
+                version,
                 StatusCode::NOT_FOUND,
             ));
-        }
-    };
+        };
 
+    let asset = &selection.asset;
     let etag = format!("\"{}\"", asset.etag);
+    let total = asset.content.len() as u64;
     let is_head = method == http::Method::HEAD;
+
     let mut headers = HeaderMap::new();
-    if let Ok(value) = HeaderValue::from_str(&asset.content_type) {
+    if let Ok(value) = HeaderValue::from_str(&selection.content_type) {
         headers.insert(header::CONTENT_TYPE, value);
     }
     if let Ok(value) = HeaderValue::from_str(&etag) {
@@ -1065,17 +1369,18 @@ fn static_response(
     {
         headers.insert(header::CACHE_CONTROL, value);
     }
+    if let Some(coding) = selection.content_encoding {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-    let not_modified = request
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(',')
-                .any(|candidate| candidate.trim() == etag || candidate.trim() == "*")
-        });
-    if not_modified {
+    // The validator wins over Range, as required for conditional requests.
+    if if_none_match_matches(request_headers, &etag) {
+        crate::metrics::static_not_modified();
+        if selection.precompressed {
+            crate::metrics::static_precompressed();
+        }
         let mut response = Response::new(full_gateway_body(Bytes::new()));
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         *response.headers_mut() = headers;
@@ -1085,49 +1390,121 @@ fn static_response(
             StatusCode::NOT_MODIFIED,
             response.headers(),
             Some(0),
-            request.version(),
+            version,
         );
         return Some(response);
     }
 
-    if let Ok(value) = HeaderValue::from_str(&asset.content.len().to_string()) {
-        headers.insert(header::CONTENT_LENGTH, value);
+    match requested_range(request_headers, &etag, total) {
+        RangeRequest::None => {
+            crate::metrics::static_hit();
+            if selection.precompressed {
+                crate::metrics::static_precompressed();
+            }
+            if let Ok(value) = HeaderValue::from_str(&total.to_string()) {
+                headers.insert(header::CONTENT_LENGTH, value);
+            }
+            let body = if is_head {
+                full_gateway_body(Bytes::new())
+            } else {
+                full_gateway_body(asset.content.clone())
+            };
+            let mut response = Response::new(body);
+            *response.status_mut() = StatusCode::OK;
+            *response.headers_mut() = headers;
+            log_event(
+                state,
+                request_log,
+                StatusCode::OK,
+                response.headers(),
+                Some(if is_head { 0 } else { total }),
+                version,
+            );
+            Some(response)
+        }
+        RangeRequest::Satisfiable { start, end } => {
+            crate::metrics::static_range();
+            if selection.precompressed {
+                crate::metrics::static_precompressed();
+            }
+            let length = end - start + 1;
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                headers.insert(header::CONTENT_RANGE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+                headers.insert(header::CONTENT_LENGTH, value);
+            }
+            let body = if is_head {
+                full_gateway_body(Bytes::new())
+            } else {
+                // The parser clamps the range to the representation length.
+                full_gateway_body(asset.content.slice(start as usize..end as usize + 1))
+            };
+            let mut response = Response::new(body);
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            *response.headers_mut() = headers;
+            log_event(
+                state,
+                request_log,
+                StatusCode::PARTIAL_CONTENT,
+                response.headers(),
+                Some(if is_head { 0 } else { length }),
+                version,
+            );
+            Some(response)
+        }
+        RangeRequest::Invalid => {
+            let body = Bytes::from_static(RANGE_NOT_SATISFIABLE_BODY.as_bytes());
+            // The error body is not compressed, even when the selected
+            // representation is.
+            headers.remove(header::CONTENT_ENCODING);
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                headers.insert(header::CONTENT_RANGE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&body.len().to_string()) {
+                headers.insert(header::CONTENT_LENGTH, value);
+            }
+            let length = body.len() as u64;
+            let mut response = Response::new(if is_head {
+                full_gateway_body(Bytes::new())
+            } else {
+                full_gateway_body(body)
+            });
+            *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            *response.headers_mut() = headers;
+            log_event(
+                state,
+                request_log,
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                response.headers(),
+                Some(if is_head { 0 } else { length }),
+                version,
+            );
+            Some(response)
+        }
     }
-    let body = if is_head {
-        full_gateway_body(Bytes::new())
-    } else {
-        full_gateway_body(asset.content.clone())
-    };
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::OK;
-    *response.headers_mut() = headers;
-    log_event(
-        state,
-        request_log,
-        StatusCode::OK,
-        response.headers(),
-        Some(if is_head {
-            0
-        } else {
-            asset.content.len() as u64
-        }),
-        request.version(),
-    );
-    Some(response)
 }
 
 fn static_error(
     state: &AppState,
     request_log: &access::RequestLog,
-    request: &Request<Incoming>,
+    headers: &HeaderMap,
+    version: Version,
     status: StatusCode,
 ) -> Response<GatewayBody> {
+    if status == StatusCode::NOT_FOUND {
+        crate::metrics::static_not_found();
+    }
     let message = match status {
         StatusCode::NOT_FOUND => "Not Found",
         StatusCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
         _ => "Error",
     };
-    let presentation = Presentation::from_headers(request.headers());
+    let presentation = Presentation::from_headers(headers);
     let response = text_response(status, message, state, presentation);
     log_event(
         state,
@@ -1135,7 +1512,7 @@ fn static_error(
         status,
         response.headers(),
         Some(message.len() as u64),
-        request.version(),
+        version,
     );
     response
 }
@@ -2105,5 +2482,160 @@ mod tests {
         assert_eq!(normalize_static_path("/a/../b"), None);
         assert!(has_extension("/index.html"));
         assert!(!has_extension("/spa/route"));
+    }
+
+    fn asset(content: &'static [u8], content_type: &str, etag: &str) -> Arc<Asset> {
+        Arc::new(Asset {
+            content: Bytes::from_static(content),
+            content_type: content_type.to_string(),
+            etag: etag.to_string(),
+        })
+    }
+
+    fn static_assets() -> HashMap<String, Arc<Asset>> {
+        let mut assets = HashMap::new();
+        assets.insert(
+            "/app.js".to_string(),
+            asset(b"identity", "text/javascript", "plain"),
+        );
+        assets.insert(
+            "/app.js.br".to_string(),
+            asset(b"brotli", "application/octet-stream", "br"),
+        );
+        assets.insert(
+            "/app.js.gz".to_string(),
+            asset(b"gzip", "application/octet-stream", "gz"),
+        );
+        assets.insert(
+            "/only.js.br".to_string(),
+            asset(b"only-br", "application/octet-stream", "only-br"),
+        );
+        assets
+    }
+
+    fn encoding_headers(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn parses_single_byte_ranges() {
+        assert_eq!(
+            parse_range("bytes=0-4", 10),
+            RangeRequest::Satisfiable { start: 0, end: 4 }
+        );
+        assert_eq!(
+            parse_range("bytes=5-", 10),
+            RangeRequest::Satisfiable { start: 5, end: 9 }
+        );
+        assert_eq!(
+            parse_range("bytes=-3", 10),
+            RangeRequest::Satisfiable { start: 7, end: 9 }
+        );
+        assert_eq!(
+            parse_range("bytes=-99", 10),
+            RangeRequest::Satisfiable { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_range("bytes=0-99", 10),
+            RangeRequest::Satisfiable { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_range("  BYTES = 2 - 3 ", 10),
+            RangeRequest::Satisfiable { start: 2, end: 3 }
+        );
+        assert_eq!(
+            parse_range("bytes=0-0", 1),
+            RangeRequest::Satisfiable { start: 0, end: 0 }
+        );
+
+        // Unsatisfiable or malformed requests must become 416 responses.
+        assert_eq!(parse_range("bytes=10-", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=7-3", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=-0", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=-", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=abc-def", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=0-1,3-4", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("items=0-1", 10), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=0-1", 0), RangeRequest::Invalid);
+        assert_eq!(parse_range("bytes=0-", 0), RangeRequest::Invalid);
+    }
+
+    #[test]
+    fn range_respects_if_range_and_rejects_repeated_headers() {
+        let etag = "\"v1\"";
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        assert_eq!(
+            requested_range(&headers, etag, 8),
+            RangeRequest::Satisfiable { start: 0, end: 1 }
+        );
+
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("\"v2\""));
+        assert_eq!(requested_range(&headers, etag, 8), RangeRequest::None);
+
+        // Weak validators cannot be used with If-Range.
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("W/\"v1\""));
+        assert_eq!(requested_range(&headers, etag, 8), RangeRequest::None);
+
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("\"v1\""));
+        assert_eq!(
+            requested_range(&headers, etag, 8),
+            RangeRequest::Satisfiable { start: 0, end: 1 }
+        );
+
+        let mut repeated = HeaderMap::new();
+        repeated.append(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        repeated.append(header::RANGE, HeaderValue::from_static("bytes=2-3"));
+        assert_eq!(requested_range(&repeated, etag, 8), RangeRequest::Invalid);
+        assert_eq!(
+            requested_range(&HeaderMap::new(), etag, 8),
+            RangeRequest::None
+        );
+    }
+
+    #[test]
+    fn selects_brotli_then_gzip_precompressed_variants() {
+        let assets = static_assets();
+        let br = select_static_asset(&assets, "/app.js", &encoding_headers("gzip, br")).unwrap();
+        assert_eq!(br.content_encoding, Some("br"));
+        assert!(br.precompressed);
+        assert_eq!(br.asset.etag, "br");
+        assert_eq!(br.content_type, "text/javascript");
+
+        let gzip =
+            select_static_asset(&assets, "/app.js", &encoding_headers("br;q=0, gzip")).unwrap();
+        assert_eq!(gzip.content_encoding, Some("gzip"));
+        assert!(gzip.precompressed);
+        assert_eq!(gzip.asset.etag, "gz");
+
+        let identity = select_static_asset(&assets, "/app.js", &HeaderMap::new()).unwrap();
+        assert_eq!(identity.content_encoding, None);
+        assert!(!identity.precompressed);
+        assert_eq!(identity.asset.etag, "plain");
+        assert_eq!(identity.content_type, "text/javascript");
+
+        // The wildcard applies when a coding is not named explicitly.
+        let wildcard = select_static_asset(&assets, "/app.js", &encoding_headers("*")).unwrap();
+        assert_eq!(wildcard.content_encoding, Some("br"));
+    }
+
+    #[test]
+    fn serves_compressed_paths_verbatim_and_variant_only_assets() {
+        let assets = static_assets();
+        let direct = select_static_asset(&assets, "/app.js.br", &encoding_headers("br")).unwrap();
+        assert_eq!(direct.content_encoding, None);
+        assert!(!direct.precompressed);
+        assert_eq!(direct.asset.etag, "br");
+
+        let only = select_static_asset(&assets, "/only.js", &encoding_headers("br")).unwrap();
+        assert_eq!(only.content_encoding, Some("br"));
+        assert!(only.precompressed);
+        assert_eq!(only.asset.etag, "only-br");
+        // Falls back to the variant's content type without an identity asset.
+        assert_eq!(only.content_type, "application/octet-stream");
+
+        assert!(select_static_asset(&assets, "/only.js", &encoding_headers("gzip")).is_none());
     }
 }

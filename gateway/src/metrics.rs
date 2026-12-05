@@ -38,6 +38,12 @@ static CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 static CACHE_REJECTED: AtomicU64 = AtomicU64::new(0);
 static CACHE_CLEARS: AtomicU64 = AtomicU64::new(0);
 
+static STATIC_HITS: AtomicU64 = AtomicU64::new(0);
+static STATIC_NOT_MODIFIED: AtomicU64 = AtomicU64::new(0);
+static STATIC_NOT_FOUND: AtomicU64 = AtomicU64::new(0);
+static STATIC_RANGE: AtomicU64 = AtomicU64::new(0);
+static STATIC_PRECOMPRESSED: AtomicU64 = AtomicU64::new(0);
+
 static CONNECTIONS_ACTIVE: AtomicU64 = AtomicU64::new(0);
 static REQUESTS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static SYNC_SUCCESS: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +124,26 @@ pub fn cache_clear() {
     bump(&CACHE_CLEARS);
 }
 
+pub fn static_hit() {
+    bump(&STATIC_HITS);
+}
+
+pub fn static_not_modified() {
+    bump(&STATIC_NOT_MODIFIED);
+}
+
+pub fn static_not_found() {
+    bump(&STATIC_NOT_FOUND);
+}
+
+pub fn static_range() {
+    bump(&STATIC_RANGE);
+}
+
+pub fn static_precompressed() {
+    bump(&STATIC_PRECOMPRESSED);
+}
+
 pub fn connection_started() {
     bump(&CONNECTIONS_ACTIVE);
 }
@@ -165,6 +191,11 @@ pub(crate) struct Snapshot {
     cache_evictions: u64,
     cache_rejected: u64,
     cache_clears: u64,
+    static_hits: u64,
+    static_not_modified: u64,
+    static_not_found: u64,
+    static_range: u64,
+    static_precompressed: u64,
     cache_entries: u64,
     cache_bytes: u64,
     cache_max_bytes: u64,
@@ -275,6 +306,31 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
     );
     counter(
         &mut out,
+        "webgateway_static_hits_total",
+        snapshot.static_hits,
+    );
+    counter(
+        &mut out,
+        "webgateway_static_not_modified_total",
+        snapshot.static_not_modified,
+    );
+    counter(
+        &mut out,
+        "webgateway_static_not_found_total",
+        snapshot.static_not_found,
+    );
+    counter(
+        &mut out,
+        "webgateway_static_range_total",
+        snapshot.static_range,
+    );
+    counter(
+        &mut out,
+        "webgateway_static_precompressed_total",
+        snapshot.static_precompressed,
+    );
+    counter(
+        &mut out,
         "webgateway_access_log_dropped_total",
         snapshot.access_dropped,
     );
@@ -373,6 +429,11 @@ fn snapshot(state: &AppState) -> Snapshot {
         cache_evictions: CACHE_EVICTIONS.load(Ordering::Relaxed),
         cache_rejected: CACHE_REJECTED.load(Ordering::Relaxed),
         cache_clears: CACHE_CLEARS.load(Ordering::Relaxed),
+        static_hits: STATIC_HITS.load(Ordering::Relaxed),
+        static_not_modified: STATIC_NOT_MODIFIED.load(Ordering::Relaxed),
+        static_not_found: STATIC_NOT_FOUND.load(Ordering::Relaxed),
+        static_range: STATIC_RANGE.load(Ordering::Relaxed),
+        static_precompressed: STATIC_PRECOMPRESSED.load(Ordering::Relaxed),
         cache_entries: cache.entries as u64,
         cache_bytes: cache.bytes,
         cache_max_bytes: cache.max_bytes,
@@ -469,6 +530,11 @@ mod tests {
             cache_evictions: 2,
             cache_rejected: 1,
             cache_clears: 1,
+            static_hits: 5,
+            static_not_modified: 2,
+            static_not_found: 3,
+            static_range: 4,
+            static_precompressed: 6,
             cache_entries: 2,
             cache_bytes: 42,
             cache_max_bytes: 1024,
@@ -496,6 +562,12 @@ mod tests {
         assert!(text.contains("# TYPE webgateway_cache_hits_total counter"));
         assert!(text.contains("webgateway_cache_hits_total 3\n"));
         assert!(text.contains("webgateway_cache_bytes 42\n"));
+        assert!(text.contains("# TYPE webgateway_static_hits_total counter"));
+        assert!(text.contains("webgateway_static_hits_total 5\n"));
+        assert!(text.contains("webgateway_static_not_modified_total 2\n"));
+        assert!(text.contains("webgateway_static_not_found_total 3\n"));
+        assert!(text.contains("webgateway_static_range_total 4\n"));
+        assert!(text.contains("webgateway_static_precompressed_total 6\n"));
         assert!(text.contains("webgateway_access_log_failed_batches_total 1\n"));
         assert!(text.contains("webgateway_rate_limited_total 4\n"));
         assert!(text.contains("webgateway_rate_limit_tracked_ips 8\n"));
@@ -506,6 +578,35 @@ mod tests {
         assert!(text.contains(
             "webgateway_info{machine_id=\"abc-123\",node=\"CN-Shanghai\",version=\"0.1.0\"} 1"
         ));
+    }
+
+    #[test]
+    fn records_static_counters() {
+        let hits = STATIC_HITS.load(Ordering::Relaxed);
+        static_hit();
+        assert_eq!(STATIC_HITS.load(Ordering::Relaxed), hits + 1);
+
+        let not_modified = STATIC_NOT_MODIFIED.load(Ordering::Relaxed);
+        static_not_modified();
+        assert_eq!(
+            STATIC_NOT_MODIFIED.load(Ordering::Relaxed),
+            not_modified + 1
+        );
+
+        let not_found = STATIC_NOT_FOUND.load(Ordering::Relaxed);
+        static_not_found();
+        assert_eq!(STATIC_NOT_FOUND.load(Ordering::Relaxed), not_found + 1);
+
+        let ranges = STATIC_RANGE.load(Ordering::Relaxed);
+        static_range();
+        assert_eq!(STATIC_RANGE.load(Ordering::Relaxed), ranges + 1);
+
+        let precompressed = STATIC_PRECOMPRESSED.load(Ordering::Relaxed);
+        static_precompressed();
+        assert_eq!(
+            STATIC_PRECOMPRESSED.load(Ordering::Relaxed),
+            precompressed + 1
+        );
     }
 
     #[test]

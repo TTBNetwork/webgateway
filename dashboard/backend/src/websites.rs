@@ -46,13 +46,25 @@ pub fn validate(input: &WebsiteInput) -> anyhow::Result<()> {
         bail!("backends must be a JSON array");
     }
     let backends = input.backends.as_array().expect("checked above");
-    if backends.is_empty() {
-        bail!("at least one backend is required");
+    if backends.is_empty() && !static_hosting_enabled(&input.config) {
+        bail!("at least one backend is required unless static hosting is enabled");
     }
     for backend in backends {
         validate_backend(backend)?;
     }
     Ok(())
+}
+
+/// A site may serve static assets only (no upstreams) when its config enables
+/// static hosting: a `static` object with a boolean `enabled` set to true.
+fn static_hosting_enabled(config: &Value) -> bool {
+    config
+        .as_object()
+        .and_then(|config| config.get("static"))
+        .and_then(Value::as_object)
+        .and_then(|static_config| static_config.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn validate_host(host: &str) -> anyhow::Result<()> {
@@ -230,5 +242,62 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    fn static_only_input(config: Value) -> WebsiteInput {
+        let mut site = input(vec!["example.com"], vec![], json!([]));
+        site.config = config;
+        site
+    }
+
+    #[test]
+    fn accepts_empty_backends_when_static_hosting_is_enabled() {
+        let site = static_only_input(json!({ "static": { "enabled": true } }));
+        assert!(validate(&site).is_ok());
+
+        // Other config keys may sit next to the static block.
+        let site = static_only_input(json!({
+            "headers": { "x-frame-options": "DENY" },
+            "static": { "enabled": true, "spa": true }
+        }));
+        assert!(validate(&site).is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_backends_when_static_hosting_is_disabled() {
+        let error = validate(&static_only_input(
+            json!({ "static": { "enabled": false } }),
+        ))
+        .expect_err("empty backends must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("unless static hosting is enabled"),
+            "unexpected error: {error}"
+        );
+
+        assert!(validate(&static_only_input(json!({}))).is_err());
+        // A non-boolean or non-object static block does not count as enabled.
+        assert!(
+            validate(&static_only_input(
+                json!({ "static": { "enabled": "true" } })
+            ))
+            .is_err()
+        );
+        assert!(validate(&static_only_input(json!({ "static": true }))).is_err());
+    }
+
+    #[test]
+    fn rejects_non_object_config_even_when_backends_are_empty() {
+        let error =
+            validate(&static_only_input(json!(null))).expect_err("config must be an object");
+        assert_eq!(error.to_string(), "config must be a JSON object");
+    }
+
+    #[test]
+    fn still_validates_backends_when_present() {
+        let mut site = input(vec!["example.com"], vec![], json!([{ "url": "not-a-url" }]));
+        site.config = json!({ "static": { "enabled": true } });
+        assert!(validate(&site).is_err());
     }
 }

@@ -96,6 +96,7 @@ async fn run() -> anyhow::Result<()> {
             cache_max_size_bytes: config.server.cache_max_size_bytes,
             cache_persist_path: config.server.cache_persist_path.clone().map(PathBuf::from),
             cache_persist_interval_secs: config.server.cache_persist_interval_secs,
+            static_dir: config.server.static_dir.clone().map(PathBuf::from),
             max_request_body_bytes: config.server.max_request_body_bytes,
             max_response_body_bytes: config.server.max_response_body_bytes,
             max_header_bytes: config.server.max_header_bytes,

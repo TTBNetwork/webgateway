@@ -52,6 +52,9 @@ pub struct ServerConfig {
     pub cache_persist_path: Option<String>,
     /// How often the persistent cache snapshot is refreshed.
     pub cache_persist_interval_secs: u64,
+    /// Optional root for the versioned on-disk mirror of website assets.
+    /// Unset disables the disk mirror; assets are still served from memory.
+    pub static_dir: Option<String>,
     /// Maximum concurrently served TCP connections across all listeners.
     pub max_connections: usize,
     /// Maximum HTTP/1 header buffer and HTTP/2 header-list size.
@@ -82,6 +85,7 @@ impl Default for ServerConfig {
             cache_max_size_bytes: 16 * 1024 * 1024,
             cache_persist_path: None,
             cache_persist_interval_secs: 60,
+            static_dir: None,
             max_connections: 4096,
             max_header_bytes: 32 * 1024,
             max_request_body_bytes: 64 * 1024 * 1024,
@@ -194,6 +198,11 @@ impl Config {
         {
             config.server.cache_persist_path = Some(path);
         }
+        if let Ok(path) = std::env::var("GATEWAY_STATIC_DIR") {
+            // An empty value explicitly disables the disk mirror.
+            config.server.static_dir =
+                Some(path.trim().to_string()).filter(|path| !path.is_empty());
+        }
         if let Ok(raw) = std::env::var("GATEWAY_CACHE_PERSIST_INTERVAL")
             && let Ok(secs) = raw.trim().parse::<u64>()
         {
@@ -231,6 +240,11 @@ impl Config {
         config.server.max_response_body_bytes = config.server.max_response_body_bytes.max(1024);
         config.server.cache_persist_interval_secs =
             config.server.cache_persist_interval_secs.max(5);
+        config.server.static_dir = config
+            .server
+            .static_dir
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty());
 
         if config.database.url.trim().is_empty() {
             bail!(
@@ -261,5 +275,26 @@ fn overlay_u64(key: &str, target: &mut u64) {
         && let Ok(value) = raw.trim().parse::<u64>()
     {
         *target = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_static_dir_from_the_server_table() {
+        let config: Config =
+            toml::from_str("[server]\nstatic_dir = \"/var/lib/webgateway/static\"\n").unwrap();
+        assert_eq!(
+            config.server.static_dir.as_deref(),
+            Some("/var/lib/webgateway/static")
+        );
+    }
+
+    #[test]
+    fn static_dir_is_disabled_by_default() {
+        let config = ServerConfig::default();
+        assert!(config.static_dir.is_none());
     }
 }

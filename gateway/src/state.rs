@@ -198,6 +198,8 @@ pub struct StateLimits {
     pub cache_max_size_bytes: u64,
     pub cache_persist_path: Option<PathBuf>,
     pub cache_persist_interval_secs: u64,
+    /// Optional root for the versioned on-disk mirror of website assets.
+    pub static_dir: Option<PathBuf>,
     pub max_request_body_bytes: u64,
     pub max_response_body_bytes: u64,
     pub max_header_bytes: usize,
@@ -218,6 +220,9 @@ pub struct AppState {
     /// Optional path for a persistent cache snapshot.
     cache_persist_path: RwLock<Option<PathBuf>>,
     cache_persist_interval_secs: AtomicU64,
+    /// Optional root for the versioned on-disk mirror of website assets.
+    /// Fixed for the lifetime of the process; unset disables disk mirroring.
+    static_dir: Option<PathBuf>,
     /// In-flight cache fills, keyed by cache key, for request coalescing.
     cache_flights: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub logs: mpsc::Sender<AccessEvent>,
@@ -252,6 +257,7 @@ impl AppState {
             cache_max_size_bytes,
             cache_persist_path,
             cache_persist_interval_secs,
+            static_dir,
             max_request_body_bytes,
             max_response_body_bytes,
             max_header_bytes,
@@ -285,6 +291,7 @@ impl AppState {
             cache,
             cache_persist_path: RwLock::new(cache_persist_path),
             cache_persist_interval_secs: AtomicU64::new(cache_persist_interval_secs),
+            static_dir,
             cache_flights: Mutex::new(HashMap::new()),
             rate_limiter: RateLimiter::new(rate_limit),
             backend_health: Arc::new(BackendHealth::default()),
@@ -318,6 +325,11 @@ impl AppState {
         self.cache_persist_interval_secs
             .load(Ordering::Relaxed)
             .max(5)
+    }
+
+    /// Root of the versioned on-disk asset mirror, when configured.
+    pub fn static_dir(&self) -> Option<&Path> {
+        self.static_dir.as_deref()
     }
 
     pub fn set_cache_persistence(&self, path: Option<PathBuf>, interval_secs: u64) {
@@ -902,6 +914,9 @@ pub struct Site {
     pub error_pages: HashMap<u16, String>,
     /// Assets loaded from PostgreSQL for this site, keyed by normalized path.
     pub assets: HashMap<String, Arc<Asset>>,
+    /// Version directory of the last successful on-disk mirror publish.
+    /// Metadata only: serving still reads from the in-memory assets.
+    pub published_dir: Option<PathBuf>,
     pub static_config: StaticConfig,
     selector: AtomicUsize,
 }
@@ -935,6 +950,7 @@ impl Site {
             connect,
             error_pages: HashMap::new(),
             assets: HashMap::new(),
+            published_dir: None,
             static_config: StaticConfig::default(),
             selector: AtomicUsize::new(0),
         }
