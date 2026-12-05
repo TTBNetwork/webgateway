@@ -10,8 +10,7 @@ data/
 run/
 
 # Local deployment scratch
-.work/tmp/
-.work/.compose.lock
+.work/
 
 # Generated Docker release archive (scripts/package-release.sh)
 release/
