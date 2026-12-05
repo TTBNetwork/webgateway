@@ -50,6 +50,8 @@ ports = [80, 443]
 # error_page_attribution = true
 # Optional shared L2 disk cache; point several gateways at one directory.
 # cache_dir = "/var/lib/webgateway/cache-l2"
+# 512 MiB default; 0 = unlimited.
+# cache_dir_max_bytes = 536870912
 # Optional versioned on-disk mirror of website assets (0700 dirs / 0600 files).
 # The gateway still serves from memory; this is for ops / future disk serving.
 # static_dir = "/var/lib/webgateway/static"

@@ -2,7 +2,7 @@
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
 > 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v11）、本地 E2E、GitHub Actions  
+> 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions  
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 > 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
@@ -135,7 +135,7 @@
 ### 3.1 管理面 / 安全
 
 - U-02 JWT refresh token / 短期令牌、每用户 API Key 管理（用户管理、RBAC、撤销已完成）
-- U-05 审计日志、操作记录、配置回滚（审计/操作记录已实现 2026-12-04：`audit_logs` + 写请求/登录记录 + 面板；配置回滚未做）
+- U-05 审计日志、操作记录、配置回滚（已实现 2026-12-04：`audit_logs` + 站点 `website_versions` 快照/回滚 + 面板历史）
 - U-06 IP / User-Agent 拦截（按用户要求暂缓）
 - U-07 限流（每 IP 令牌桶已实现）；WAF/CC/UA 规则按用户要求暂缓，全局配额未实现
 - U-08 请求体/头大小限制、连接数限制
@@ -156,9 +156,10 @@
 - U-19 Prometheus /metrics（dashboard/gateway 已实现）；tracing 导出与告警后端未实现
 - U-20 配置热加载（已实现 2026-12-04：SIGHUP 应用 bind/ports/HTTP3/metrics、限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；仅 machine_id 与 env 文件修改需重启）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
-- U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃计数，未落盘/未暴露 /metrics）
+- U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃/失败计数并暴露 /metrics；未落盘文件）
 - U-23 多级缓存、跨实例共享缓存（已实现 2026-12-04：L1 内存 + 可选磁盘 L2 共享目录；
-  stale-while-revalidate、single-flight、单文件持久化已有；跨实例 L1 失效依赖 TTL/stale 窗口）
+  跨实例 Host tombstone 每 5s 失效 L1/L2；L2 容量上限/按 mtime GC；stale-while-revalidate、
+  single-flight、单文件持久化已有）
 - U-24 OpenAPI / API 文档
 
 ### 3.4 前端
@@ -166,7 +167,7 @@
 - U-26 高级筛选（服务端分页/排序与 status/host/IP/path/header/时间/invalid_host 筛选已实现，2026-12-04）
 - U-28 图表时间范围选择、导出
 - U-29 前端单测 / 组件测试 / 浏览器 E2E
-- U-30 面板深链部署（history fallback）文档/配置
+- U-30 面板深链部署（已实现：DASHBOARD_STATIC_DIR + SPA history fallback + 路径穿越防护，见 deployment.md）
 
 ### 3.5 工程
 
@@ -378,12 +379,28 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-41 站点配置历史与回滚（U-05，已实现 2026-12-04）
+- 迁移 0012 `website_versions`：完整站点快照、create/update/delete/rollback、每站点保留 50 条；
+  无 FK，删除站点/用户后历史仍保留。
+- `GET /api/websites/{id}/versions` 分页历史；`POST .../versions/{vid}/rollback` 从服务端快照
+  重新校验并更新站点，bump `websites.updated_at`，记录 rollback 版本；不信任客户端快照。
+- 面板站点卡片「历史」弹窗；恢复按钮对 admin/service/user 可见，view 隐藏。
+- 验证：创建→更新→回滚名称恢复；版本列表 rollback/update/create；删除站点历史保留。
+- 测试：dashboard 48（含真实 PG 集成）、shared 25。
+
+#### B-42 跨实例缓存失效与 L2 容量（U-23，已实现 2026-12-04）
+- `remove_hosts` 写 `.invalidations/<sha256(host)>` tombstone；各实例 5s 轮询，只失效对应 Host 的
+  L1/L2；自身 tombstone 不重复应用。
+- `cache_dir_max_bytes`（默认 512 MiB，0 不限）写入后按 mtime 回收最旧 L2 条目；SIGHUP 可更新上限。
+- 指标 `cache_l2_evictions_total`、`cache_l2_remote_invalidations_total`。
+- 验证：单测跨实例 tombstone、通配符、容量回收；gateway 108。
+
 #### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
 - 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
 - `cache_dir` / `GATEWAY_CACHE_DIR` 共享磁盘 L2：按 key SHA-256 目录、Vary 分文件、临时文件
   + rename、0600；L1 未命中回填；L2 失效本实例执行。
 - 指标 `cache_l2_hits_total` / `cache_l2_stores_total`。
-- 验证：磁盘 Range 读磁盘；L2 重启后首个请求 HIT；测试 gateway 103。
+- 验证：磁盘 Range 读磁盘；L2 重启后首个请求 HIT；测试 gateway 108。
 - 位置：gateway/src/{proxy,cache,config,state,main,metrics}.rs。
 
 #### B-39 精确缓存失效（PR-5，已实现 2026-12-04）
@@ -392,7 +409,7 @@
 - `Cache::remove_hosts` 支持 Host 大小写/端口/尾点归一化、通配符子域、所有 Vary 变体；
   同步维护 size/order 与 eviction 指标。
 - 验证：测试环境两个缓存站点 A/B 均 HIT，更新 A 后 A 变 MISS、B 仍 HIT。
-- 位置：gateway/src/{cache,state,sync}.rs；测试 gateway 103。
+- 位置：gateway/src/{cache,state,sync}.rs；测试 gateway 108。
 
 #### B-38 两步 TOTP 绑定 + 扫码确认（已实现 2026-12-04）
 - 迁移 0011 `users_totp_pending`（user_id PK、sealed secret、attempts、10 分钟 expires_at）。
@@ -403,7 +420,7 @@
 - 面板：二维码 + secret/otpauth + 验证码输入；确认前不显示“已绑定”；关闭/取消不再误报成功。
 - 验证：API bind→confirm→status→unbind；Playwright 验证 QR 存在、确认前未绑定、确认后已绑定。
 - 位置：crates/shared/migrations/0011_totp_pending.sql、dashboard/backend/src/{auth,router}.rs、
-  dashboard/frontend/src/views/SettingsView.vue；测试 dashboard 41、shared 24。
+  dashboard/frontend/src/views/SettingsView.vue；测试 dashboard 48、shared 25。
 
 #### B-37 静态托管完整版（S-1/S-2/S-3 + PR-1/PR-3，已实现 2026-12-04）
 - 站点 `config.static`：enabled/index/spa/cache_control；TCP/HTTP/2/HTTP/3 在站点解析后、
@@ -414,7 +431,7 @@
 - 纯静态站点允许空 backends；非 GET/HEAD 返回 405；可选 `static_dir` 磁盘镜像按版本目录 +
   原子 `current` symlink + 旧版本/已删除站点 GC（目录 0700/文件 0600）。
 - 验证：测试环境 Range 206/416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
-- 测试：dashboard 41、gateway 103、shared 24 + 3 集成；前端 type-check/lint/build 通过。
+- 测试：dashboard 48、gateway 108、shared 25 + 3 集成；前端 type-check/lint/build 通过。
 - 位置：gateway/src/{proxy,metrics,sync,state,config,main}.rs、dashboard/backend/src/websites.rs、
   dashboard/frontend/src/views/WebsitesView.vue。
 
@@ -496,8 +513,8 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 103、dashboard 41、shared 24 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
-- 数据库：schema v11（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending）；2026-12-04 测试环境使用生产数据副本验证；
+- 测试：网关 108、dashboard 48、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
 - 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；

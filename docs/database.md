@@ -164,6 +164,7 @@ loop:
 | `dns_providers` | DNS 服务商凭据与域名 | 是 | `dns_providers_updater` |
 | `certificates` | 证书（手动上传 / ACME 申请） | 是 | `certificates_updater` |
 | `websites` | 站点路由与后端配置 | 是 | `websites_updater` |
+| `website_versions` | 站点配置快照 / 回滚历史（U-05） | 否 | - |
 | `gateways` | 网关节点注册与在线/下线标记 | 是 | - |
 | `backend_health` | 各网关上报的后端健康快照（跨节点共享） | 是 | - |
 | `access_request_logs` | 请求主日志（周分区） | 否 | - |
@@ -352,6 +353,21 @@ FROM users;
 
 - 索引：`GIN (hosts)`、`GIN (name)`、`(created_at DESC)`。
 - 触发器：`websites_updated_at`、`websites_notify`。
+
+#### website_versions（迁移 0012）
+
+| 列 | 类型 | 约束/默认 | 说明 |
+|---|---|---|---|
+| `id` | `TEXT` | PK | ObjectId |
+| `website_id` | `TEXT` | NOT NULL | 站点 id；**无 FK**，删除站点后历史保留 |
+| `snapshot` | `JSONB` | NOT NULL | 完整站点快照（name/hosts/ports/backends/config） |
+| `action` | `TEXT` | NOT NULL，CHECK create/update/delete/rollback | |
+| `created_by` | `TEXT` | | 操作用户 id；service token 为 NULL |
+| `created_at` | `TIMESTAMPTZ` | NOT NULL `DEFAULT now()` | |
+
+- 索引：`(website_id, created_at DESC)`。
+- 每个站点保留最新 50 条；create/update/delete/rollback 与站点写入同事务记录。
+- 回滚从本表读取快照并重新走站点校验；不信任客户端提交内容；删除的站点不能回滚重建。
 
 #### gateways
 

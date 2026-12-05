@@ -1093,6 +1093,20 @@
 - 验证：L2 站点 MISS→HIT，重启网关后首个请求仍 HIT（L1 空、L2 命中）。
 - 测试：gateway 103。
 
+### 站点配置历史与回滚（U-05，2026-12-04）
+- 迁移 0012 `website_versions`：create/update/delete/rollback 完整快照，每站点保留 50 条；
+  无 FK，删除站点/用户后历史保留。
+- API 版本列表 + 回滚；回滚从服务端快照重新校验并 bump `websites.updated_at`，网关精确失效/同步。
+- 面板站点卡片「历史」弹窗、恢复确认；view 角色隐藏恢复。
+- 验证：创建→更新→回滚名称恢复；删除站点历史保留。
+- 测试：dashboard 48（含真实 PG 集成）、shared 25。
+
+### 跨实例缓存失效 + L2 容量（U-23，2026-12-04）
+- `remove_hosts` 写 Host tombstone；各实例每 5s 轮询，仅失效对应 Host 的 L1/L2。
+- `cache_dir_max_bytes`（默认 512 MiB，0 不限）写入后按 mtime 回收旧 L2 文件；SIGHUP 可更新上限。
+- 指标 `cache_l2_evictions_total` / `cache_l2_remote_invalidations_total`。
+- 验证：跨实例 tombstone、通配符、容量回收单测；gateway 108。
+
 ### 精确缓存失效（PR-5，2026-12-04）
 - `Site.updated_at` 来自 `websites.updated_at`；配置同步只失效 revision 变化站点、删除站点、
   Host 改绑/移除涉及的缓存；证书-only 同步不清缓存。
