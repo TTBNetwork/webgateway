@@ -54,6 +54,8 @@ pub struct ServerConfig {
     pub cache_persist_interval_secs: u64,
     /// Optional shared on-disk L2 cache directory; unset disables L2.
     pub cache_dir: Option<String>,
+    /// Maximum total size of the shared L2 cache in bytes; zero is unlimited.
+    pub cache_dir_max_bytes: u64,
     /// Optional root for the versioned on-disk mirror of website assets.
     /// Unset disables the disk mirror; assets are still served from memory.
     pub static_dir: Option<String>,
@@ -88,6 +90,7 @@ impl Default for ServerConfig {
             cache_persist_path: None,
             cache_persist_interval_secs: 60,
             cache_dir: None,
+            cache_dir_max_bytes: 512 * 1024 * 1024,
             static_dir: None,
             max_connections: 4096,
             max_header_bytes: 32 * 1024,
@@ -205,6 +208,11 @@ impl Config {
             // An empty value explicitly disables the shared L2 cache.
             config.server.cache_dir = Some(path.trim().to_string()).filter(|path| !path.is_empty());
         }
+        // Zero means unlimited and must be accepted, unlike the L1 limit.
+        overlay_u64(
+            "GATEWAY_CACHE_DIR_MAX_BYTES",
+            &mut config.server.cache_dir_max_bytes,
+        );
         if let Ok(path) = std::env::var("GATEWAY_STATIC_DIR") {
             // An empty value explicitly disables the disk mirror.
             config.server.static_dir =
@@ -303,5 +311,17 @@ mod tests {
     fn static_dir_is_disabled_by_default() {
         let config = ServerConfig::default();
         assert!(config.static_dir.is_none());
+    }
+
+    #[test]
+    fn l2_capacity_defaults_to_512_mib() {
+        let config = ServerConfig::default();
+        assert_eq!(config.cache_dir_max_bytes, 512 * 1024 * 1024);
+    }
+
+    #[test]
+    fn parses_the_l2_capacity_limit() {
+        let config: Config = toml::from_str("[server]\ncache_dir_max_bytes = 1048576\n").unwrap();
+        assert_eq!(config.server.cache_dir_max_bytes, 1_048_576);
     }
 }

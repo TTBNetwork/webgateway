@@ -97,6 +97,7 @@ async fn run() -> anyhow::Result<()> {
             cache_persist_path: config.server.cache_persist_path.clone().map(PathBuf::from),
             cache_persist_interval_secs: config.server.cache_persist_interval_secs,
             cache_dir: config.server.cache_dir.clone().map(PathBuf::from),
+            cache_dir_max_bytes: config.server.cache_dir_max_bytes,
             static_dir: config.server.static_dir.clone().map(PathBuf::from),
             max_request_body_bytes: config.server.max_request_body_bytes,
             max_response_body_bytes: config.server.max_response_body_bytes,
@@ -129,6 +130,37 @@ async fn run() -> anyhow::Result<()> {
                         %error,
                         "failed to write the persistent cache snapshot"
                     ),
+                }
+            }
+        })
+    };
+
+    // Share host invalidations with the other gateway instances using the same
+    // L2 root. Applying a tombstone is local-only, so this cannot loop. The
+    // task is aborted during shutdown; failures are logged once until a poll
+    // succeeds again.
+    let cache_invalidation_task = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut warned = false;
+            loop {
+                interval.tick().await;
+                match state.cache.poll_shared_invalidations() {
+                    Ok(0) => warned = false,
+                    Ok(applied) => {
+                        warned = false;
+                        event!(Level::DEBUG, applied, "applied shared cache invalidations");
+                    }
+                    Err(error) => {
+                        if warned {
+                            event!(Level::DEBUG, %error, "shared cache invalidation poll failed");
+                        } else {
+                            warned = true;
+                            event!(Level::WARN, %error, "shared cache invalidation poll failed");
+                        }
+                    }
                 }
             }
         })
@@ -309,6 +341,7 @@ async fn run() -> anyhow::Result<()> {
     log_writer.shutdown().await;
     heartbeat.abort();
     cache_persist_task.abort();
+    cache_invalidation_task.abort();
     match state.save_cache() {
         Ok(entries) => event!(
             Level::INFO,
@@ -420,6 +453,9 @@ async fn reload_config(
 
     state.set_error_page_attribution(next.server.error_page_attribution);
     state.cache.set_max_size(next.server.cache_max_size_bytes);
+    state
+        .cache
+        .set_l2_max_bytes(next.server.cache_dir_max_bytes);
     state.set_runtime_limits(
         next.server.max_header_bytes,
         next.server.max_request_body_bytes,
@@ -551,6 +587,7 @@ async fn reload_config(
     );
     config.server.cache_persist_path = next.server.cache_persist_path.clone();
     config.server.cache_persist_interval_secs = next.server.cache_persist_interval_secs;
+    config.server.cache_dir_max_bytes = next.server.cache_dir_max_bytes;
 
     event!(
         Level::INFO,

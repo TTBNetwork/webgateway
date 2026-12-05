@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -184,12 +184,23 @@ struct Inner {
     next_token: u64,
 }
 
+/// Per-instance bookkeeping for the shared invalidation tombstones.
+#[derive(Default)]
+struct InvalidationState {
+    /// Newest tombstone timestamp already observed (or published) per host.
+    seen: HashMap<String, u64>,
+    /// Logical clock guaranteeing strictly increasing publish timestamps.
+    clock: u64,
+}
+
 pub struct Cache {
     inner: RwLock<Inner>,
     /// Reloadable at runtime via SIGHUP (U-20).
     max_size: AtomicU64,
     /// Optional shared on-disk L2 cache (U-23).
     l2: RwLock<Option<Arc<L2Cache>>>,
+    /// Last tombstone timestamp seen per host, used by the poller.
+    invalidations: Mutex<InvalidationState>,
 }
 
 impl Cache {
@@ -203,23 +214,58 @@ impl Cache {
             }),
             max_size: AtomicU64::new(max_size),
             l2: RwLock::new(None),
+            invalidations: Mutex::new(InvalidationState::default()),
         }
+    }
+
+    /// The shared L2 cache, if enabled. The read lock is released before the
+    /// caller does any filesystem work.
+    fn l2(&self) -> Option<Arc<L2Cache>> {
+        self.l2.read().expect("cache L2 lock poisoned").clone()
     }
 
     /// Enable the shared on-disk L2 cache. The directory can be on a shared
     /// volume so multiple gateway instances see each other's entries.
-    pub fn enable_l2(&self, root: PathBuf) -> anyhow::Result<()> {
+    ///
+    /// `max_bytes` caps the total size of the L2 files; zero means unlimited.
+    pub fn enable_l2(&self, root: PathBuf, max_bytes: u64) -> anyhow::Result<()> {
         fs::create_dir_all(&root)
             .with_context(|| format!("failed to create the L2 cache root {}", root.display()))?;
+        let invalidations = root.join(INVALIDATIONS_DIR);
+        fs::create_dir_all(&invalidations).with_context(|| {
+            format!(
+                "failed to create the L2 invalidation directory {}",
+                invalidations.display()
+            )
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).with_context(|| {
                 format!("failed to restrict the L2 cache root {}", root.display())
             })?;
+            fs::set_permissions(&invalidations, fs::Permissions::from_mode(0o700)).with_context(
+                || {
+                    format!(
+                        "failed to restrict the L2 invalidation directory {}",
+                        invalidations.display()
+                    )
+                },
+            )?;
         }
-        *self.l2.write().expect("cache L2 lock poisoned") = Some(Arc::new(L2Cache { root }));
+        *self.l2.write().expect("cache L2 lock poisoned") = Some(Arc::new(L2Cache {
+            root,
+            max_bytes: AtomicU64::new(max_bytes),
+        }));
         Ok(())
+    }
+
+    /// Update the L2 capacity limit (SIGHUP reload). The cap is enforced by the
+    /// next L2 store, so this does not touch the filesystem here.
+    pub fn set_l2_max_bytes(&self, max_bytes: u64) {
+        if let Some(l2) = self.l2() {
+            l2.max_bytes.store(max_bytes, Ordering::Relaxed);
+        }
     }
 
     /// Replace the capacity at runtime and evict LRU entries immediately.
@@ -438,7 +484,7 @@ impl Cache {
         inner.size = 0;
         drop(guard);
         metrics::cache_clear();
-        if let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() {
+        if let Some(l2) = self.l2() {
             l2.clear();
         }
     }
@@ -458,21 +504,22 @@ impl Cache {
         if hosts.is_empty() {
             return;
         }
-        let mut targets = HashSet::new();
-        let mut wildcard_suffixes = Vec::new();
-        for host in hosts {
-            let host = strip_port(host.trim())
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            if let Some(suffix) = host.strip_prefix("*.") {
-                if !suffix.is_empty() {
-                    wildcard_suffixes.push(format!(".{suffix}"));
-                }
-            } else if !host.is_empty() {
-                targets.insert(host);
-            }
+        let normalized = normalized_hosts(hosts);
+        if normalized.is_empty() {
+            return;
         }
+        let (targets, wildcard_suffixes) = host_selector(&normalized);
 
+        self.invalidate_local(&targets, &wildcard_suffixes);
+        if let Some(l2) = self.l2() {
+            l2.remove_hosts(&normalized);
+        }
+        self.publish_invalidations(&normalized);
+    }
+
+    /// Drop matching L1 entries without publishing shared tombstones. Remote
+    /// invalidation and local [`Cache::remove_hosts`] both use this helper.
+    fn invalidate_local(&self, targets: &HashSet<String>, wildcard_suffixes: &[String]) {
         let mut guard = self.inner.write().expect("cache lock poisoned");
         let inner = &mut *guard;
 
@@ -506,10 +553,78 @@ impl Cache {
                 metrics::cache_eviction();
             }
         }
-        drop(guard);
-        if let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() {
-            l2.remove_hosts(hosts);
+    }
+
+    /// Publish one tombstone per normalized host so other instances sharing the
+    /// same L2 root can drop their L1 copies. Never called for remote
+    /// tombstones, which keeps instances from re-publishing each other's work.
+    fn publish_invalidations(&self, hosts: &HashSet<String>) {
+        let Some(l2) = self.l2() else {
+            return;
+        };
+        let mut hosts: Vec<&String> = hosts.iter().collect();
+        hosts.sort();
+
+        let mut published = Vec::with_capacity(hosts.len());
+        {
+            let mut state = self
+                .invalidations
+                .lock()
+                .expect("cache invalidation lock poisoned");
+            for host in hosts {
+                let at = unix_now_nanos().max(state.clock.saturating_add(1));
+                state.clock = at;
+                state.seen.insert(host.clone(), at);
+                published.push((host.clone(), at));
+            }
         }
+
+        for (host, at) in published {
+            if let Err(error) = l2.publish_invalidation(&host, at) {
+                event_l2_error(&error, "invalidation publish");
+            }
+        }
+    }
+
+    /// Apply tombstones published by other gateway instances sharing the L2
+    /// root. Returns the number of newly applied host invalidations.
+    pub fn poll_shared_invalidations(&self) -> anyhow::Result<usize> {
+        let Some(l2) = self.l2() else {
+            return Ok(0);
+        };
+        let tombstones = l2.read_invalidations()?;
+        if tombstones.is_empty() {
+            return Ok(0);
+        }
+
+        let mut apply = Vec::new();
+        {
+            let mut state = self
+                .invalidations
+                .lock()
+                .expect("cache invalidation lock poisoned");
+            for (host, at) in tombstones {
+                let seen = state.seen.get(&host).copied().unwrap_or(0);
+                if at > seen {
+                    state.seen.insert(host.clone(), at);
+                    apply.push(host);
+                }
+            }
+        }
+        if apply.is_empty() {
+            return Ok(0);
+        }
+
+        let hosts: HashSet<String> = apply.iter().cloned().collect();
+        let (targets, wildcard_suffixes) = host_selector(&hosts);
+        // Local-only invalidation: applying a remote tombstone must not
+        // publish a new one.
+        self.invalidate_local(&targets, &wildcard_suffixes);
+        l2.remove_hosts(&hosts);
+        for _ in 0..apply.len() {
+            metrics::cache_l2_remote_invalidation();
+        }
+        Ok(apply.len())
     }
 
     fn snapshot_key(&self, key: &str) -> Vec<PersistedEntry> {
@@ -529,7 +644,7 @@ impl Cache {
     }
 
     fn store_l2(&self, key: &str) {
-        let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() else {
+        let Some(l2) = self.l2() else {
             return;
         };
         let entries = self.snapshot_key(key);
@@ -545,7 +660,7 @@ impl Cache {
     }
 
     fn load_l2(&self, key: &str, _request_headers: &HeaderMap) -> bool {
-        let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() else {
+        let Some(l2) = self.l2() else {
             return false;
         };
         let entries = match l2.load(key) {
@@ -785,9 +900,22 @@ struct L2Entry {
 }
 
 const L2_VERSION: u32 = 1;
+/// Subdirectory holding the cross-instance invalidation tombstones. It is not
+/// an L2 entry and must never be scanned, counted, or deleted by the L2 code.
+const INVALIDATIONS_DIR: &str = ".invalidations";
+
+/// A host invalidation shared through the L2 root.
+#[derive(Serialize, Deserialize)]
+struct InvalidationTombstone {
+    host: String,
+    /// Unix nanoseconds; strictly increasing per publishing cache.
+    at: u64,
+}
 
 struct L2Cache {
     root: PathBuf,
+    /// Total size cap in bytes; zero disables enforcement.
+    max_bytes: AtomicU64,
 }
 
 impl L2Cache {
@@ -813,7 +941,142 @@ impl L2Cache {
             .context("failed to serialize an L2 cache entry")?;
             write_private_atomic(&directory.join(name), &data)?;
         }
+        // Best effort: a GC failure must never fail the request that stored
+        // the entry.
+        self.enforce_capacity();
         Ok(())
+    }
+
+    /// Delete the oldest L2 entry files until the directory fits the cap.
+    ///
+    /// The scan is deliberately simple (sum every JSON entry file) and runs
+    /// after a store. Errors are logged and swallowed so request handling is
+    /// never affected. The invalidation directory is never considered.
+    fn enforce_capacity(&self) {
+        let max_bytes = self.max_bytes.load(Ordering::Relaxed);
+        if max_bytes == 0 {
+            return;
+        }
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::debug!(
+                    root = %self.root.display(),
+                    %error,
+                    "failed to scan the shared L2 cache for capacity enforcement"
+                );
+                return;
+            }
+        };
+
+        let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
+        let mut total = 0u64;
+        for item in entries.flatten() {
+            let path = item.path();
+            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+                continue;
+            }
+            let Ok(file_type) = item.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let Ok(children) = fs::read_dir(&path) else {
+                continue;
+            };
+            for child in children.flatten() {
+                let child_path = child.path();
+                if child_path.extension().and_then(|value| value.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(metadata) = child.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                total = total.saturating_add(metadata.len());
+                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                files.push((modified, child_path, metadata.len()));
+            }
+        }
+        if total <= max_bytes {
+            return;
+        }
+
+        files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        for (_, path, size) in files {
+            if total <= max_bytes {
+                break;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    total = total.saturating_sub(size);
+                    metrics::cache_l2_eviction();
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        path = %path.display(),
+                        %error,
+                        "failed to evict an L2 cache file"
+                    );
+                }
+            }
+        }
+    }
+
+    fn invalidations_dir(&self) -> PathBuf {
+        self.root.join(INVALIDATIONS_DIR)
+    }
+
+    /// Write a host tombstone atomically with private permissions.
+    fn publish_invalidation(&self, host: &str, at: u64) -> anyhow::Result<()> {
+        let directory = self.invalidations_dir();
+        fs::create_dir_all(&directory).context("failed to create the L2 invalidation directory")?;
+        let data = serde_json::to_vec(&InvalidationTombstone {
+            host: host.to_string(),
+            at,
+        })
+        .context("failed to serialize an L2 invalidation tombstone")?;
+        write_private_atomic(&directory.join(sha256_hex(host.as_bytes())), &data)
+    }
+
+    /// Read all tombstones. Malformed or unknown files are ignored; a missing
+    /// directory simply means nothing has been invalidated yet.
+    fn read_invalidations(&self) -> anyhow::Result<Vec<(String, u64)>> {
+        let directory = self.invalidations_dir();
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).context("failed to read the L2 invalidation directory");
+            }
+        };
+        let mut tombstones = Vec::new();
+        for item in entries.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !is_sha256_hex(name) {
+                continue;
+            }
+            let Ok(data) = fs::read(item.path()) else {
+                continue;
+            };
+            let Ok(tombstone) = serde_json::from_slice::<InvalidationTombstone>(&data) else {
+                continue;
+            };
+            if tombstone.host.is_empty()
+                || tombstone.at == 0
+                || sha256_hex(tombstone.host.as_bytes()) != name
+            {
+                continue;
+            }
+            tombstones.push((tombstone.host, tombstone.at));
+        }
+        Ok(tombstones)
     }
 
     fn load(&self, key: &str) -> anyhow::Result<Vec<PersistedEntry>> {
@@ -850,6 +1113,9 @@ impl L2Cache {
         };
         for item in entries.flatten() {
             let path = item.path();
+            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+                continue;
+            }
             let Ok(file_type) = item.file_type() else {
                 continue;
             };
@@ -871,6 +1137,9 @@ impl L2Cache {
             Err(_) => return,
         };
         for item in entries.flatten() {
+            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+                continue;
+            }
             let Ok(file_type) = item.file_type() else {
                 continue;
             };
@@ -948,6 +1217,35 @@ fn vary_digest(vary: &[(String, Vec<String>)]) -> String {
     out
 }
 
+/// Normalize one configured/invalidated host: strip the port and a trailing
+/// dot, lowercase it, and keep a leading wildcard label as `*.suffix`.
+fn normalized_host(host: &str) -> Option<String> {
+    let host = strip_port(host.trim())
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if let Some(suffix) = host.strip_prefix("*.") {
+        if suffix.is_empty() {
+            return None;
+        }
+        return Some(format!("*.{suffix}"));
+    }
+    Some(host)
+}
+
+fn normalized_hosts(hosts: &HashSet<String>) -> HashSet<String> {
+    hosts
+        .iter()
+        .filter_map(|host| normalized_host(host))
+        .collect()
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn host_selector(hosts: &HashSet<String>) -> (HashSet<String>, Vec<String>) {
     let mut targets = HashSet::new();
     let mut wildcard_suffixes = Vec::new();
@@ -1011,6 +1309,13 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_now_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
         .unwrap_or(0)
 }
 
@@ -1294,12 +1599,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("webgateway-l2-{unique}"));
 
         let first = Cache::new(1024);
-        first.enable_l2(root.clone()).unwrap();
+        first.enable_l2(root.clone(), 0).unwrap();
         insert_for_host(&first, "l2.example|/", b"cross-instance");
 
         // A separate Cache instance reads through the shared L2 directory.
         let second = Cache::new(1024);
-        second.enable_l2(root.clone()).unwrap();
+        second.enable_l2(root.clone(), 0).unwrap();
         let hit = second
             .get("l2.example|/", &HeaderMap::new())
             .expect("shared L2 hit");
@@ -1308,10 +1613,182 @@ mod tests {
         // Removing the host in one instance removes the shared L2 entry too.
         first.remove_hosts(&HashSet::from(["l2.example".to_string()]));
         let third = Cache::new(1024);
-        third.enable_l2(root.clone()).unwrap();
+        third.enable_l2(root.clone(), 0).unwrap();
         assert!(third.get("l2.example|/", &HeaderMap::new()).is_none());
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_invalidation_tombstones_drop_remote_l1_entries() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-invalidate-{unique}"));
+
+        let first = Cache::new(4096);
+        let second = Cache::new(4096);
+        first.enable_l2(root.clone(), 0).unwrap();
+        second.enable_l2(root.clone(), 0).unwrap();
+
+        insert_for_host(&first, "l2.example|/", b"cross-instance");
+        insert_for_host(&first, "keep.example|/", b"keep");
+
+        // Reading through L2 populates the second instance's L1.
+        assert!(second.get("l2.example|/", &HeaderMap::new()).is_some());
+        assert!(second.get("keep.example|/", &HeaderMap::new()).is_some());
+
+        // The host is normalized (case, port and trailing dot) before publishing.
+        first.remove_hosts(&HashSet::from(["L2.Example.:443".to_string()]));
+        let tombstones = first.l2().unwrap().read_invalidations().unwrap();
+        assert_eq!(tombstones.len(), 1);
+        assert_eq!(tombstones[0].0, "l2.example");
+        let first_at = tombstones[0].1;
+        assert!(first_at > 0);
+
+        // A repeated invalidation of the same host is strictly newer.
+        first.remove_hosts(&HashSet::from(["l2.example".to_string()]));
+        let tombstones = first.l2().unwrap().read_invalidations().unwrap();
+        assert_eq!(tombstones.len(), 1);
+        assert!(tombstones[0].1 > first_at);
+
+        // The remote instance drops only the invalidated host from its L1.
+        assert!(second.poll_shared_invalidations().unwrap() >= 1);
+        assert!(second.get("l2.example|/", &HeaderMap::new()).is_none());
+        assert!(second.get("keep.example|/", &HeaderMap::new()).is_some());
+
+        // Applying a remote tombstone must not republish it.
+        let before = invalidation_file_count(&root);
+        assert_eq!(second.poll_shared_invalidations().unwrap(), 0);
+        assert_eq!(invalidation_file_count(&root), before);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_invalidation_wildcard_tombstone_matches_subdomains() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-wildcard-{unique}"));
+
+        let first = Cache::new(4096);
+        let second = Cache::new(4096);
+        first.enable_l2(root.clone(), 0).unwrap();
+        second.enable_l2(root.clone(), 0).unwrap();
+
+        insert_for_host(&first, "sub.example.com|/", b"sub");
+        insert_for_host(&first, "example.com|/", b"apex");
+        assert!(second.get("sub.example.com|/", &HeaderMap::new()).is_some());
+        assert!(second.get("example.com|/", &HeaderMap::new()).is_some());
+
+        first.remove_hosts(&HashSet::from(["*.Example.COM.".to_string()]));
+        let tombstones = first.l2().unwrap().read_invalidations().unwrap();
+        assert_eq!(tombstones.len(), 1);
+        assert_eq!(tombstones[0].0, "*.example.com");
+
+        // The wildcard applies to subdomains only, on both instances.
+        assert_eq!(second.poll_shared_invalidations().unwrap(), 1);
+        assert!(second.get("sub.example.com|/", &HeaderMap::new()).is_none());
+        assert!(second.get("example.com|/", &HeaderMap::new()).is_some());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn l2_capacity_evicts_the_oldest_entries_and_keeps_tombstones() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-capacity-{unique}"));
+
+        let cache = Cache::new(1 << 20);
+        cache.enable_l2(root.clone(), 0).unwrap();
+
+        // Tombstones live beside entries but must never be evicted.
+        cache.remove_hosts(&HashSet::from(["cap.example".to_string()]));
+        assert_eq!(invalidation_file_count(&root), 1);
+
+        static BODY: [u8; 1024] = [7; 1024];
+        insert_for_host(&cache, "cap-one.example|/", &BODY);
+        let unit_size: u64 = l2_entry_files(&root)
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum();
+        assert!(unit_size > 0);
+        cache.set_l2_max_bytes(unit_size * 2 + unit_size / 2);
+
+        std::thread::sleep(Duration::from_millis(20));
+        insert_for_host(&cache, "cap-two.example|/", &BODY);
+        std::thread::sleep(Duration::from_millis(20));
+        insert_for_host(&cache, "cap-three.example|/", &BODY);
+
+        let keys = l2_entry_keys(&root);
+        assert_eq!(
+            keys.len(),
+            2,
+            "one oldest entry should be evicted: {keys:?}"
+        );
+        assert!(!keys.iter().any(|key| key.starts_with("cap-one.example")));
+        assert!(keys.iter().any(|key| key.starts_with("cap-two.example")));
+        assert!(keys.iter().any(|key| key.starts_with("cap-three.example")));
+        let total: u64 = l2_entry_files(&root)
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum();
+        assert!(total <= unit_size * 2 + unit_size / 2);
+        assert_eq!(invalidation_file_count(&root), 1);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn invalidation_file_count(root: &Path) -> usize {
+        fs::read_dir(root.join(INVALIDATIONS_DIR))
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0)
+    }
+
+    fn l2_entry_files(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let Ok(entries) = fs::read_dir(root) else {
+            return files;
+        };
+        for item in entries.flatten() {
+            if item.file_name().to_str() == Some(INVALIDATIONS_DIR) {
+                continue;
+            }
+            if !item
+                .file_type()
+                .map(|file_type| file_type.is_dir())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(children) = fs::read_dir(item.path()) else {
+                continue;
+            };
+            for child in children.flatten() {
+                let path = child.path();
+                if path.extension().and_then(|value| value.to_str()) == Some("json") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    fn l2_entry_keys(root: &Path) -> Vec<String> {
+        l2_entry_files(root)
+            .into_iter()
+            .filter_map(|path| {
+                let data = fs::read(path).ok()?;
+                let entry = serde_json::from_slice::<L2Entry>(&data).ok()?;
+                Some(entry.entry.key)
+            })
+            .collect()
     }
 
     #[test]

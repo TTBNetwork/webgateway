@@ -5,9 +5,15 @@ import EmptyState from '../components/EmptyState.vue'
 import AppModal from '../components/AppModal.vue'
 import InfoTip from '../components/InfoTip.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
-import { api, type Website, type WebsiteAsset, type WebsiteInput } from '../api'
+import {
+  api,
+  type Website,
+  type WebsiteAsset,
+  type WebsiteInput,
+  type WebsiteVersion,
+} from '../api'
 import { usePolling } from '../composables/usePolling'
-import { errorMessage, formatBytes, formatNumber } from '../format'
+import { errorMessage, formatBytes, formatDateTime, formatNumber } from '../format'
 import { t } from '../i18n'
 import { session } from '../session'
 import { notifySuccess } from '../toast'
@@ -63,7 +69,23 @@ const uploadPath = ref('')
 const uploadFile = ref<File | null>(null)
 const assetUploading = ref(false)
 
+const showHistory = ref(false)
+const historySite = ref<Website | null>(null)
+const versionItems = ref<WebsiteVersion[]>([])
+const versionTotal = ref(0)
+const versionPage = ref(1)
+const versionPageSize = 10
+const versionLoading = ref(false)
+const versionError = ref('')
+const restoringId = ref('')
+
 const canAdmin = computed(() => ['admin', 'service'].includes(session.user?.role ?? ''))
+// Read-only roles may inspect history; restore needs the same write access as
+// the site_write routes (admin, service or user).
+const canWriteSites = computed(() =>
+  ['admin', 'service', 'user'].includes(session.user?.role ?? ''),
+)
+const versionPages = computed(() => Math.max(1, Math.ceil(versionTotal.value / versionPageSize)))
 const assetPercent = computed(() =>
   Math.min(100, Math.round((assetUsage.value / Math.max(1, assetQuota.value)) * 100)),
 )
@@ -85,9 +107,32 @@ function siteTitle(item: Website): string {
   return item.name || item.hosts[0] || item.id
 }
 
+function formatPorts(ports: number[]): string {
+  if (ports.length === 0) return '—'
+  return ports.map((port) => (port === 443 ? '443/HTTPS' : String(port))).join(' · ')
+}
+
 function portSummary(item: Website): string {
-  if (item.ports.length === 0) return '—'
-  return item.ports.map((port) => (port === 443 ? '443/HTTPS' : String(port))).join(' · ')
+  return formatPorts(item.ports)
+}
+
+function versionActionLabel(action: string): string {
+  switch (action) {
+    case 'create':
+      return t('websites.historyCreate')
+    case 'update':
+      return t('websites.historyUpdate')
+    case 'delete':
+      return t('websites.historyDelete')
+    case 'rollback':
+      return t('websites.historyRollback')
+    default:
+      return action
+  }
+}
+
+function versionActor(version: WebsiteVersion): string {
+  return version.created_by_username || version.created_by || '—'
 }
 
 function closeMenu(event: MouseEvent): void {
@@ -452,6 +497,73 @@ async function remove(item: Website): Promise<void> {
   }
 }
 
+function openHistory(item: Website): void {
+  historySite.value = item
+  versionPage.value = 1
+  versionItems.value = []
+  versionTotal.value = 0
+  versionError.value = ''
+  showHistory.value = true
+  void loadVersions()
+}
+
+async function loadVersions(): Promise<void> {
+  if (!historySite.value) return
+  versionLoading.value = true
+  versionError.value = ''
+  try {
+    const result = await api.websiteVersions(
+      historySite.value.id,
+      versionPage.value,
+      versionPageSize,
+    )
+    versionItems.value = result.items
+    versionTotal.value = result.total
+    versionPage.value = result.page
+  } catch (reason) {
+    versionError.value = errorMessage(reason)
+  } finally {
+    versionLoading.value = false
+  }
+}
+
+function goVersionPage(delta: number): void {
+  const next = versionPage.value + delta
+  if (next < 1 || next > versionPages.value || versionLoading.value) return
+  versionPage.value = next
+  void loadVersions()
+}
+
+async function restoreVersion(version: WebsiteVersion): Promise<void> {
+  if (!historySite.value) return
+  const label = version.created_at ? formatDateTime(version.created_at) : version.id
+  if (!window.confirm(t('websites.historyRestoreConfirm', { time: label }))) return
+  restoringId.value = version.id
+  versionError.value = ''
+  try {
+    const result = await api.rollbackWebsite(historySite.value.id, version.id)
+    notifySuccess(t('websites.historyRestored'))
+    // Keep the modal open and show the new rollback entry, but refresh the
+    // card data so the list reflects the restored configuration.
+    historySite.value = {
+      ...historySite.value,
+      name: result.website.name,
+      hosts: result.website.hosts,
+      ports: result.website.ports,
+      backends: result.website.backends,
+      config: result.website.config,
+      updated_at: result.website.updated_at,
+    }
+    versionPage.value = 1
+    await load()
+    await loadVersions()
+  } catch (reason) {
+    versionError.value = errorMessage(reason)
+  } finally {
+    restoringId.value = ''
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
@@ -513,6 +625,9 @@ usePolling(load)
             <div class="site-card-actions">
               <button class="site-detail" type="button" @click="openEdit(item)">
                 {{ t('common.details') }}
+              </button>
+              <button class="site-detail" type="button" @click="openHistory(item)">
+                {{ t('websites.history') }}
               </button>
               <details v-if="canAdmin" class="site-menu">
                 <summary class="site-menu-trigger" :aria-label="t('common.actions')">
@@ -865,6 +980,96 @@ usePolling(load)
         </button>
         <button class="btn primary" type="button" :disabled="submitting" @click="submit">
           {{ submitting ? t('websites.saving') : t('websites.save') }}
+        </button>
+      </template>
+    </AppModal>
+    <AppModal
+      v-if="showHistory"
+      :title="t('websites.historyTitle', { name: historySite ? siteTitle(historySite) : '' })"
+      wide
+      @close="showHistory = false"
+    >
+      <div class="form-section">
+        <div class="section-head">
+          <h4>{{ t('websites.history') }}</h4>
+          <button class="btn small" type="button" :disabled="versionLoading" @click="loadVersions">
+            <AppIcon name="refresh" :size="13" />
+            {{ t('common.refresh') }}
+          </button>
+        </div>
+        <p class="muted small-text">{{ t('websites.historyHint') }}</p>
+        <div v-if="versionError" class="form-error">{{ versionError }}</div>
+        <div v-if="versionLoading" class="muted small-text">{{ t('common.loading') }}…</div>
+        <div v-else-if="versionItems.length === 0" class="muted small-text">
+          {{ t('websites.historyEmpty') }}
+        </div>
+        <div v-else class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('websites.historyTime') }}</th>
+                <th>{{ t('websites.historyAction') }}</th>
+                <th>{{ t('websites.historyActor') }}</th>
+                <th>{{ t('websites.historySummary') }}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="version in versionItems" :key="version.id">
+                <td class="muted nowrap">{{ formatDateTime(version.created_at) }}</td>
+                <td>
+                  <span>{{ versionActionLabel(version.action) }}</span>
+                  <div class="muted small-text mono">{{ version.action }}</div>
+                </td>
+                <td class="muted mono small-text">{{ versionActor(version) }}</td>
+                <td>
+                  <strong>{{ version.name || '—' }}</strong>
+                  <div class="muted small-text">{{ version.hosts.join(', ') || '—' }}</div>
+                  <div class="muted small-text mono">{{ formatPorts(version.ports) }}</div>
+                </td>
+                <td>
+                  <button
+                    v-if="canWriteSites"
+                    class="btn small"
+                    type="button"
+                    :disabled="restoringId === version.id"
+                    @click="restoreVersion(version)"
+                  >
+                    {{
+                      restoringId === version.id
+                        ? t('websites.historyRestoring')
+                        : t('websites.historyRestore')
+                    }}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="versionPages > 1" class="pager">
+          <button
+            class="btn small"
+            type="button"
+            :disabled="versionPage <= 1 || versionLoading"
+            @click="goVersionPage(-1)"
+          >
+            ‹
+          </button>
+          <span>{{ t('websites.historyPage', { page: versionPage, pages: versionPages }) }}</span>
+          <button
+            class="btn small"
+            type="button"
+            :disabled="versionPage >= versionPages || versionLoading"
+            @click="goVersionPage(1)"
+          >
+            ›
+          </button>
+        </div>
+      </div>
+
+      <template #footer>
+        <button class="btn" type="button" @click="showHistory = false">
+          {{ t('common.close') }}
         </button>
       </template>
     </AppModal>

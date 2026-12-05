@@ -2,14 +2,24 @@
 //!
 //! The gateway reads the same table through LISTEN/NOTIFY; validation here is
 //! deliberately conservative so a bad row cannot take a listener down.
+//!
+//! Every mutation also stores a complete snapshot in website_versions (U-05) in
+//! the same transaction, which is what rollback restores from. Snapshots are
+//! never trusted from the client: rollback reloads the stored snapshot and runs
+//! it through the same validation/update path as a normal edit.
 
 use anyhow::{Context, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shared::database::Database;
+use sqlx::PgConnection;
 use url::Url;
 
 use crate::auth;
+
+/// How many snapshots are kept per website. Older rows are pruned whenever a
+/// new version is recorded.
+const MAX_VERSIONS_PER_WEBSITE: i64 = 50;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebsiteInput {
@@ -25,6 +35,55 @@ pub struct WebsiteInput {
 
 fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
+}
+
+/// A complete website record in the shape GET /api/websites returns, minus the
+/// per-request traffic counters (those are not configuration).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebsiteSnapshot {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub ports: Vec<i32>,
+    #[serde(default)]
+    pub backends: Value,
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// One row of the history list. The full snapshot stays in the database; the
+/// list only exposes fields an operator needs to pick a version.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebsiteVersion {
+    pub id: String,
+    pub action: String,
+    pub created_by: Option<String>,
+    pub created_by_username: Option<String>,
+    pub created_at: String,
+    pub name: Option<String>,
+    pub hosts: Vec<String>,
+    pub ports: Vec<i32>,
+}
+
+#[derive(Debug)]
+pub enum RollbackOutcome {
+    Applied(WebsiteSnapshot),
+    WebsiteMissing,
+    VersionMissing,
+    InvalidSnapshot(String),
+}
+
+/// The created_by value recorded for a request. Service tokens have no users
+/// row, so they are stored as NULL instead of a fake id.
+pub fn actor_id(user: &auth::User) -> Option<&str> {
+    (user.role != "service").then_some(user.id.as_str())
 }
 
 pub fn validate(input: &WebsiteInput) -> anyhow::Result<()> {
@@ -112,6 +171,14 @@ fn validate_backend(backend: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn normalized_hosts(input: &WebsiteInput) -> Vec<String> {
+    input
+        .hosts
+        .iter()
+        .map(|host| host.trim().to_ascii_lowercase())
+        .collect()
+}
+
 fn ports_as_i32(input: &WebsiteInput) -> Vec<i32> {
     let mut ports: Vec<i32> = input.ports.iter().map(|port| i32::from(*port)).collect();
     ports.sort_unstable();
@@ -119,19 +186,127 @@ fn ports_as_i32(input: &WebsiteInput) -> Vec<i32> {
     ports
 }
 
-pub async fn create(database: &Database, input: WebsiteInput) -> anyhow::Result<String> {
+impl WebsiteSnapshot {
+    /// Convert the persisted snapshot back into the normal update input so the
+    /// shared validation rules apply to a rollback exactly like an edit.
+    fn to_input(&self) -> anyhow::Result<WebsiteInput> {
+        let mut ports = Vec::with_capacity(self.ports.len());
+        for port in &self.ports {
+            let port = u16::try_from(*port)
+                .with_context(|| format!("invalid port in the website snapshot: {port}"))?;
+            ports.push(port);
+        }
+        Ok(WebsiteInput {
+            name: self.name.clone(),
+            hosts: self.hosts.clone(),
+            ports,
+            backends: self.backends.clone(),
+            config: self.config.clone(),
+        })
+    }
+}
+
+/// Snapshot + validation shared by rollback and the unit tests.
+fn validated_input(snapshot: &WebsiteSnapshot) -> anyhow::Result<WebsiteInput> {
+    let input = snapshot.to_input()?;
     validate(&input)?;
-    let id = auth::random_id()?;
-    let hosts: Vec<String> = input
-        .hosts
-        .iter()
-        .map(|host| host.trim().to_ascii_lowercase())
-        .collect();
+    Ok(input)
+}
+
+#[derive(sqlx::FromRow)]
+struct SnapshotRow {
+    id: String,
+    name: Option<String>,
+    hosts: Vec<String>,
+    ports: Vec<i32>,
+    backends: String,
+    config: String,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<SnapshotRow> for WebsiteSnapshot {
+    fn from(row: SnapshotRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            hosts: row.hosts,
+            ports: row.ports,
+            backends: parse_json(&row.backends),
+            config: parse_json(&row.config),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct VersionRow {
+    id: String,
+    action: String,
+    created_by: Option<String>,
+    created_by_username: Option<String>,
+    created_at: String,
+    name: Option<String>,
+    hosts: Vec<String>,
+    ports: Vec<i32>,
+    total_count: i64,
+}
+
+impl From<VersionRow> for WebsiteVersion {
+    fn from(row: VersionRow) -> Self {
+        Self {
+            id: row.id,
+            action: row.action,
+            created_by: row.created_by,
+            created_by_username: row.created_by_username,
+            created_at: row.created_at,
+            name: row.name,
+            hosts: row.hosts,
+            ports: row.ports,
+        }
+    }
+}
+
+fn parse_json(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or(Value::Null)
+}
+
+/// Read one website in the same shape the panel uses. Runs inside a caller's
+/// transaction so a mutation and its snapshot are consistent.
+async fn load_snapshot(
+    conn: &mut PgConnection,
+    id: &str,
+) -> anyhow::Result<Option<WebsiteSnapshot>> {
+    let row = sqlx::query_as::<_, SnapshotRow>(
+        r#"SELECT w.id,
+                  w.name,
+                  w.hosts,
+                  ARRAY(SELECT p::int FROM unnest(w.ports) AS p)::int[] AS ports,
+                  w.backends::text AS backends,
+                  w.config::text AS config,
+                  to_char(w.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+                  to_char(w.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+             FROM websites w
+            WHERE w.id = $1"#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .context("failed to read the website")?;
+    Ok(row.map(WebsiteSnapshot::from))
+}
+
+async fn insert_website(
+    conn: &mut PgConnection,
+    id: &str,
+    input: &WebsiteInput,
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO websites (id, name, hosts, ports, backends, config)
          VALUES ($1, $2, $3, $4::int[]::uint2[], $5::jsonb, $6::jsonb)",
     )
-    .bind(&id)
+    .bind(id)
     .bind(
         input
             .name
@@ -139,23 +314,21 @@ pub async fn create(database: &Database, input: WebsiteInput) -> anyhow::Result<
             .map(str::trim)
             .filter(|name| !name.is_empty()),
     )
-    .bind(&hosts)
-    .bind(ports_as_i32(&input))
+    .bind(normalized_hosts(input))
+    .bind(ports_as_i32(input))
     .bind(input.backends.to_string())
     .bind(input.config.to_string())
-    .execute(database.pool())
+    .execute(&mut *conn)
     .await
     .context("failed to create the website")?;
-    Ok(id)
+    Ok(())
 }
 
-pub async fn update(database: &Database, id: &str, input: WebsiteInput) -> anyhow::Result<bool> {
-    validate(&input)?;
-    let hosts: Vec<String> = input
-        .hosts
-        .iter()
-        .map(|host| host.trim().to_ascii_lowercase())
-        .collect();
+async fn apply_update(
+    conn: &mut PgConnection,
+    id: &str,
+    input: &WebsiteInput,
+) -> anyhow::Result<u64> {
     let result = sqlx::query(
         "UPDATE websites
             SET name = $2, hosts = $3, ports = $4::int[]::uint2[],
@@ -170,29 +343,296 @@ pub async fn update(database: &Database, id: &str, input: WebsiteInput) -> anyho
             .map(str::trim)
             .filter(|name| !name.is_empty()),
     )
-    .bind(&hosts)
-    .bind(ports_as_i32(&input))
+    .bind(normalized_hosts(input))
+    .bind(ports_as_i32(input))
     .bind(input.backends.to_string())
     .bind(input.config.to_string())
-    .execute(database.pool())
+    .execute(&mut *conn)
     .await
     .context("failed to update the website")?;
-    Ok(result.rows_affected() > 0)
+    Ok(result.rows_affected())
 }
 
-pub async fn delete(database: &Database, id: &str) -> anyhow::Result<bool> {
+async fn record_version(
+    conn: &mut PgConnection,
+    website_id: &str,
+    action: &str,
+    created_by: Option<&str>,
+    snapshot: &WebsiteSnapshot,
+) -> anyhow::Result<()> {
+    let id = auth::random_id()?;
+    let snapshot =
+        serde_json::to_string(snapshot).context("failed to serialize the website snapshot")?;
+    sqlx::query(
+        "INSERT INTO website_versions (id, website_id, snapshot, action, created_by)
+         VALUES ($1, $2, $3::jsonb, $4, $5)",
+    )
+    .bind(&id)
+    .bind(website_id)
+    .bind(snapshot)
+    .bind(action)
+    .bind(created_by)
+    .execute(&mut *conn)
+    .await
+    .context("failed to record the website version")?;
+    Ok(())
+}
+
+/// Keep the newest MAX_VERSIONS_PER_WEBSITE rows for this website. Pruning in
+/// the mutation transaction guarantees the cap also holds for rapid edits.
+async fn prune_versions(conn: &mut PgConnection, website_id: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "DELETE FROM website_versions
+          WHERE website_id = $1
+            AND id IN (
+                SELECT id
+                  FROM website_versions
+                 WHERE website_id = $1
+                 ORDER BY created_at DESC, id DESC
+                 OFFSET $2
+            )",
+    )
+    .bind(website_id)
+    .bind(MAX_VERSIONS_PER_WEBSITE)
+    .execute(&mut *conn)
+    .await
+    .context("failed to prune old website versions")?;
+    Ok(())
+}
+
+pub async fn create(
+    database: &Database,
+    input: WebsiteInput,
+    created_by: Option<&str>,
+) -> anyhow::Result<String> {
+    validate(&input)?;
+    let id = auth::random_id()?;
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the website transaction")?;
+    insert_website(&mut tx, &id, &input).await?;
+    let snapshot = load_snapshot(&mut tx, &id)
+        .await?
+        .context("the website disappeared while recording its first version")?;
+    record_version(&mut tx, &id, "create", created_by, &snapshot).await?;
+    prune_versions(&mut tx, &id).await?;
+    tx.commit()
+        .await
+        .context("failed to commit the website transaction")?;
+    Ok(id)
+}
+
+pub async fn update(
+    database: &Database,
+    id: &str,
+    input: WebsiteInput,
+    created_by: Option<&str>,
+) -> anyhow::Result<bool> {
+    validate(&input)?;
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the website transaction")?;
+    if apply_update(&mut tx, id, &input).await? == 0 {
+        tx.rollback()
+            .await
+            .context("failed to finish the website transaction")?;
+        return Ok(false);
+    }
+    let snapshot = load_snapshot(&mut tx, id)
+        .await?
+        .context("the website disappeared while recording its version")?;
+    record_version(&mut tx, id, "update", created_by, &snapshot).await?;
+    prune_versions(&mut tx, id).await?;
+    tx.commit()
+        .await
+        .context("failed to commit the website transaction")?;
+    Ok(true)
+}
+
+pub async fn delete(
+    database: &Database,
+    id: &str,
+    created_by: Option<&str>,
+) -> anyhow::Result<bool> {
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the website transaction")?;
+    // Lock the row first so the "before" snapshot matches the row that is
+    // actually deleted even when an edit commits concurrently.
+    let exists =
+        sqlx::query_scalar::<_, String>("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("failed to read the website")?;
+    if exists.is_none() {
+        tx.rollback()
+            .await
+            .context("failed to finish the website transaction")?;
+        return Ok(false);
+    }
+    let snapshot = load_snapshot(&mut tx, id)
+        .await?
+        .context("the website disappeared before it could be deleted")?;
     let result = sqlx::query("DELETE FROM websites WHERE id = $1")
         .bind(id)
-        .execute(database.pool())
+        .execute(&mut *tx)
         .await
         .context("failed to delete the website")?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        tx.rollback()
+            .await
+            .context("failed to finish the website transaction")?;
+        return Ok(false);
+    }
+    // Snapshot before deletion: the row is gone, but the history keeps the
+    // final configuration for inspection. It cannot be used to recreate a site.
+    record_version(&mut tx, id, "delete", created_by, &snapshot).await?;
+    prune_versions(&mut tx, id).await?;
+    tx.commit()
+        .await
+        .context("failed to commit the website transaction")?;
+    Ok(true)
+}
+
+/// Paginated history, newest first. A `page_size` of zero means "all rows" to
+/// match the other list endpoints.
+pub async fn list_versions(
+    database: &Database,
+    website_id: &str,
+    page_size: i64,
+    offset: i64,
+) -> anyhow::Result<(Vec<WebsiteVersion>, i64)> {
+    let limit = if page_size == 0 { i64::MAX } else { page_size };
+    let rows = sqlx::query_as::<_, VersionRow>(
+        r#"SELECT v.id,
+                  v.action,
+                  v.created_by,
+                  u.username AS created_by_username,
+                  to_char(v.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+                  v.snapshot ->> 'name' AS name,
+                  ARRAY(SELECT jsonb_array_elements_text(v.snapshot -> 'hosts')) AS hosts,
+                  ARRAY(SELECT (jsonb_array_elements_text(v.snapshot -> 'ports'))::int) AS ports,
+                  count(*) OVER () AS total_count
+             FROM website_versions v
+             LEFT JOIN users u ON u.id = v.created_by
+            WHERE v.website_id = $1
+            ORDER BY v.created_at DESC, v.id DESC
+            LIMIT $2 OFFSET $3"#,
+    )
+    .bind(website_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(database.pool())
+    .await
+    .context("failed to read the website versions")?;
+
+    let total = rows.first().map(|row| row.total_count).unwrap_or(0);
+    Ok((rows.into_iter().map(WebsiteVersion::from).collect(), total))
+}
+
+/// Restore a stored snapshot into an existing website.
+///
+/// The snapshot is loaded from website_versions inside the transaction (never
+/// from the request body), revalidated with the normal website rules, applied
+/// through the same UPDATE used by an edit, and recorded as a new "rollback"
+/// version. The website row's updated_at trigger fires, so the gateway picks
+/// the change up through its existing watermark.
+pub async fn rollback(
+    database: &Database,
+    website_id: &str,
+    version_id: &str,
+    created_by: Option<&str>,
+) -> anyhow::Result<RollbackOutcome> {
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the rollback transaction")?;
+
+    // Lock the site row so a concurrent delete/update cannot interleave between
+    // the existence check and the restore.
+    let exists =
+        sqlx::query_scalar::<_, String>("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+            .bind(website_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("failed to read the website")?;
+    if exists.is_none() {
+        tx.rollback()
+            .await
+            .context("failed to finish the rollback transaction")?;
+        return Ok(RollbackOutcome::WebsiteMissing);
+    }
+
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT snapshot::text
+           FROM website_versions
+          WHERE id = $1 AND website_id = $2",
+    )
+    .bind(version_id)
+    .bind(website_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("failed to read the website version")?;
+    let Some(stored) = stored else {
+        tx.rollback()
+            .await
+            .context("failed to finish the rollback transaction")?;
+        return Ok(RollbackOutcome::VersionMissing);
+    };
+
+    let snapshot: WebsiteSnapshot = match serde_json::from_str(&stored) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tx.rollback()
+                .await
+                .context("failed to finish the rollback transaction")?;
+            return Ok(RollbackOutcome::InvalidSnapshot(format!(
+                "stored website snapshot is invalid: {error}"
+            )));
+        }
+    };
+    let input = match validated_input(&snapshot) {
+        Ok(input) => input,
+        Err(error) => {
+            tx.rollback()
+                .await
+                .context("failed to finish the rollback transaction")?;
+            return Ok(RollbackOutcome::InvalidSnapshot(format!(
+                "stored website snapshot cannot be restored: {error:#}"
+            )));
+        }
+    };
+
+    if apply_update(&mut tx, website_id, &input).await? == 0 {
+        tx.rollback()
+            .await
+            .context("failed to finish the rollback transaction")?;
+        return Ok(RollbackOutcome::WebsiteMissing);
+    }
+    let applied = load_snapshot(&mut tx, website_id)
+        .await?
+        .context("the website disappeared while rolling back")?;
+    record_version(&mut tx, website_id, "rollback", created_by, &applied).await?;
+    prune_versions(&mut tx, website_id).await?;
+    tx.commit()
+        .await
+        .context("failed to commit the rollback transaction")?;
+    Ok(RollbackOutcome::Applied(applied))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::str::FromStr;
 
     fn input(hosts: Vec<&str>, ports: Vec<u16>, backends: Value) -> WebsiteInput {
         WebsiteInput {
@@ -299,5 +739,351 @@ mod tests {
         let mut site = input(vec!["example.com"], vec![], json!([{ "url": "not-a-url" }]));
         site.config = json!({ "static": { "enabled": true } });
         assert!(validate(&site).is_err());
+    }
+
+    fn snapshot(
+        hosts: Vec<&str>,
+        ports: Vec<i32>,
+        backends: Value,
+        config: Value,
+    ) -> WebsiteSnapshot {
+        WebsiteSnapshot {
+            id: "site-1".to_string(),
+            name: Some("Example".to_string()),
+            hosts: hosts.into_iter().map(str::to_string).collect(),
+            ports,
+            backends,
+            config,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-02T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn snapshot_round_trips_in_the_panel_shape() {
+        let original = snapshot(
+            vec!["example.com", "*.example.com"],
+            vec![80, 443],
+            json!([{ "url": "http://127.0.0.1:9000", "weight": 2, "match": { "path": "/api" } }]),
+            json!({ "static": { "enabled": true } }),
+        );
+        let raw = serde_json::to_string(&original).expect("snapshots must serialize");
+        let restored: WebsiteSnapshot =
+            serde_json::from_str(&raw).expect("snapshots must deserialize");
+
+        assert_eq!(restored, original);
+        assert_eq!(restored.id, "site-1");
+        assert_eq!(restored.ports, vec![80, 443]);
+        assert_eq!(restored.created_at, "2026-01-01T00:00:00Z");
+        assert_eq!(restored.updated_at, "2026-01-02T00:00:00Z");
+
+        let input = validated_input(&restored).expect("stored snapshot must validate");
+        assert_eq!(input.hosts, vec!["example.com", "*.example.com"]);
+        assert_eq!(input.ports, vec![80, 443]);
+        assert_eq!(input.name.as_deref(), Some("Example"));
+    }
+
+    #[test]
+    fn static_only_snapshots_remain_restorable() {
+        let site = snapshot(
+            vec!["static.example.com"],
+            vec![443],
+            json!([]),
+            json!({ "static": { "enabled": true, "spa": true } }),
+        );
+        assert!(validated_input(&site).is_ok());
+    }
+
+    #[test]
+    fn rollback_rejects_snapshots_that_no_longer_validate() {
+        let bad = snapshot(
+            vec!["http://example.com"],
+            vec![],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+            json!({}),
+        );
+        assert!(validated_input(&bad).is_err(), "invalid hosts must fail");
+
+        let bad = snapshot(
+            vec!["example.com"],
+            vec![],
+            json!([]),
+            json!({ "static": { "enabled": false } }),
+        );
+        assert!(validated_input(&bad).is_err(), "missing backends must fail");
+
+        let bad = snapshot(
+            vec!["example.com"],
+            vec![],
+            json!([{ "url": "ftp://example.com" }]),
+            json!({}),
+        );
+        assert!(
+            validated_input(&bad).is_err(),
+            "non-http backends must fail"
+        );
+
+        let bad = snapshot(
+            vec!["example.com"],
+            vec![0],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+            json!({}),
+        );
+        assert!(validated_input(&bad).is_err(), "port 0 must fail");
+
+        let bad = snapshot(
+            vec!["example.com"],
+            vec![70_000],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+            json!({}),
+        );
+        assert!(
+            bad.to_input().is_err(),
+            "out-of-range ports must not be coerced"
+        );
+    }
+
+    #[test]
+    fn partial_snapshots_fall_back_to_defaults() {
+        let partial: WebsiteSnapshot = serde_json::from_str(
+            r#"{"id":"site-1","hosts":["example.com"],"ports":[80],
+                "backends":[{"url":"http://127.0.0.1:9000"}],
+                "config":{"static":{"enabled":true}}}"#,
+        )
+        .expect("missing optional fields must be accepted");
+        assert_eq!(partial.name, None);
+        assert_eq!(partial.created_at, "");
+        assert_eq!(partial.updated_at, "");
+        assert!(validated_input(&partial).is_ok());
+    }
+
+    #[test]
+    fn service_tokens_do_not_record_a_user_id() {
+        let admin = auth::User {
+            id: "admin-1".to_string(),
+            username: "admin".to_string(),
+            role: "admin".to_string(),
+        };
+        assert_eq!(actor_id(&admin), Some("admin-1"));
+
+        let user = auth::User {
+            id: "user-1".to_string(),
+            username: "operator".to_string(),
+            role: "user".to_string(),
+        };
+        assert_eq!(actor_id(&user), Some("user-1"));
+
+        let service = auth::User {
+            id: "service".to_string(),
+            username: "service".to_string(),
+            role: "service".to_string(),
+        };
+        assert_eq!(actor_id(&service), None);
+    }
+
+    #[tokio::test]
+    async fn records_and_restores_versions_against_a_database() -> anyhow::Result<()> {
+        let Some(base_url) = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+        else {
+            eprintln!("skipping website version integration test: DATABASE_URL is not set");
+            return Ok(());
+        };
+
+        let admin = admin_pool(&base_url).await?;
+        let database_name = format!(
+            "webgateway_versions_it_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_micros()
+        );
+        if let Err(error) = sqlx::query(&format!("CREATE DATABASE \"{database_name}\""))
+            .execute(&admin)
+            .await
+        {
+            eprintln!("skipping website version integration test: {error}");
+            admin.close().await;
+            return Ok(());
+        }
+
+        let config = shared::database::DatabaseConfig {
+            url: replace_database(&base_url, &database_name),
+            max_connections: 2,
+            connect_timeout_secs: 5,
+            init_lock_timeout_secs: 15,
+            wait_timeout_secs: 2,
+        };
+        let database = Database::connect(&config).await?;
+        let result = async {
+            database.initialize_master(&config).await?;
+            run_version_scenario(&database).await
+        }
+        .await;
+        database.pool().close().await;
+
+        sqlx::query(&format!(
+            "DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)"
+        ))
+        .execute(&admin)
+        .await
+        .context("failed to drop the temporary test database")?;
+        admin.close().await;
+        result
+    }
+
+    async fn run_version_scenario(database: &Database) -> anyhow::Result<()> {
+        let create_input = WebsiteInput {
+            name: Some("V1".to_string()),
+            hosts: vec!["v1.example.com".to_string()],
+            ports: vec![80],
+            backends: json!([{ "url": "http://127.0.0.1:9000" }]),
+            config: json!({}),
+        };
+        let id = create(database, create_input, Some("user-1")).await?;
+
+        let (items, total) = list_versions(database, &id, 0, 0).await?;
+        assert_eq!(total, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].action, "create");
+        assert_eq!(items[0].name.as_deref(), Some("V1"));
+        assert_eq!(items[0].hosts, vec!["v1.example.com"]);
+        assert_eq!(items[0].ports, vec![80]);
+        assert_eq!(items[0].created_by.as_deref(), Some("user-1"));
+        assert!(items[0].created_by_username.is_none());
+        assert!(!items[0].created_at.is_empty());
+        let create_version = items[0].id.clone();
+
+        let update_input = WebsiteInput {
+            name: Some("V2".to_string()),
+            hosts: vec!["v2.example.com".to_string()],
+            ports: vec![443],
+            backends: json!([]),
+            config: json!({ "static": { "enabled": true } }),
+        };
+        assert!(update(database, &id, update_input, Some("user-1")).await?);
+
+        let (items, total) = list_versions(database, &id, 0, 0).await?;
+        assert_eq!(total, 2);
+        assert_eq!(items[0].action, "update");
+        assert_eq!(items[0].hosts, vec!["v2.example.com"]);
+        assert_eq!(items[0].ports, vec![443]);
+        let update_version = items[0].id.clone();
+        // Newest first.
+        assert_eq!(items[1].action, "create");
+
+        let before_updated: String =
+            sqlx::query_scalar("SELECT updated_at::text FROM websites WHERE id = $1")
+                .bind(&id)
+                .fetch_one(database.pool())
+                .await?;
+
+        match rollback(database, &id, &create_version, Some("user-2")).await? {
+            RollbackOutcome::Applied(snapshot) => {
+                assert_eq!(snapshot.name.as_deref(), Some("V1"));
+                assert_eq!(snapshot.hosts, vec!["v1.example.com"]);
+                assert_eq!(snapshot.ports, vec![80]);
+                assert_eq!(snapshot.config, json!({}));
+            }
+            other => panic!("unexpected rollback outcome: {other:?}"),
+        }
+
+        let after_updated: String =
+            sqlx::query_scalar("SELECT updated_at::text FROM websites WHERE id = $1")
+                .bind(&id)
+                .fetch_one(database.pool())
+                .await?;
+        assert_ne!(
+            before_updated, after_updated,
+            "rollback must bump websites.updated_at"
+        );
+
+        let (items, total) = list_versions(database, &id, 0, 0).await?;
+        assert_eq!(total, 3);
+        assert_eq!(items[0].action, "rollback");
+        assert_eq!(items[0].created_by.as_deref(), Some("user-2"));
+        assert_eq!(items[0].hosts, vec!["v1.example.com"]);
+
+        // A version can only be restored through the website it belongs to.
+        let other_input = WebsiteInput {
+            name: Some("Other".to_string()),
+            hosts: vec!["other.example.com".to_string()],
+            ports: vec![8080],
+            backends: json!([{ "url": "http://127.0.0.1:9001" }]),
+            config: json!({}),
+        };
+        let other_id = create(database, other_input, None).await?;
+        match rollback(database, &other_id, &update_version, Some("user-1")).await? {
+            RollbackOutcome::VersionMissing => {}
+            other => panic!("a version must not leak across websites: {other:?}"),
+        }
+
+        // The cap is enforced inside the same transaction as the insert.
+        let snapshot = {
+            let mut conn = database.pool().acquire().await?;
+            load_snapshot(&mut conn, &other_id)
+                .await?
+                .context("the created website must be readable")?
+        };
+        let mut tx = database.pool().begin().await?;
+        for _ in 0..60 {
+            record_version(&mut tx, &other_id, "update", Some("user-1"), &snapshot).await?;
+        }
+        prune_versions(&mut tx, &other_id).await?;
+        tx.commit().await?;
+        let kept: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM website_versions WHERE website_id = $1")
+                .bind(&other_id)
+                .fetch_one(database.pool())
+                .await?;
+        assert_eq!(kept, MAX_VERSIONS_PER_WEBSITE);
+
+        // Pagination orders by created_at DESC and reports the full total.
+        let (page, total) = list_versions(database, &other_id, 10, 0).await?;
+        assert_eq!(page.len(), 10);
+        assert_eq!(total, MAX_VERSIONS_PER_WEBSITE);
+
+        // Deleting keeps the final snapshot, but rollback refuses to recreate
+        // the site.
+        assert!(delete(database, &id, Some("user-1")).await?);
+        let (items, total) = list_versions(database, &id, 0, 0).await?;
+        assert_eq!(total, 4);
+        assert_eq!(items[0].action, "delete");
+        match rollback(database, &id, &create_version, Some("user-1")).await? {
+            RollbackOutcome::WebsiteMissing => {}
+            other => panic!("a deleted site must not be recreated: {other:?}"),
+        }
+        Ok(())
+    }
+
+    async fn admin_pool(url: &str) -> anyhow::Result<sqlx::PgPool> {
+        let options = sqlx::postgres::PgConnectOptions::from_str(url)?.database("postgres");
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .context("failed to connect to the postgres maintenance database")
+    }
+
+    fn replace_database(url: &str, database: &str) -> String {
+        let (base, query) = match url.split_once('?') {
+            Some((base, query)) => (base, Some(query)),
+            None => (url, None),
+        };
+
+        let scheme_end = base.find("://").map(|index| index + 3).unwrap_or(0);
+        let path_start = base[scheme_end..].find('/').map(|index| scheme_end + index);
+
+        let mut result = match path_start {
+            Some(index) => base[..index].to_string(),
+            None => base.to_string(),
+        };
+        result.push('/');
+        result.push_str(database);
+        if let Some(query) = query {
+            result.push('?');
+            result.push_str(query);
+        }
+        result
     }
 }

@@ -83,12 +83,17 @@ pub fn router(
         .route(
             "/api/websites/{id}/assets/{*path}",
             get(download_website_asset),
-        );
+        )
+        .route("/api/websites/{id}/versions", get(website_versions));
 
     let site_write = Router::new()
         .route(
             "/api/websites/{id}/assets/{*path}",
             put(upload_website_asset).delete(delete_website_asset),
+        )
+        .route(
+            "/api/websites/{id}/versions/{version_id}/rollback",
+            post(rollback_website),
         )
         .layer(DefaultBodyLimit::max(assets::MAX_ASSET_BYTES + 1))
         .route_layer(middleware::from_fn(require_site_writer));
@@ -951,9 +956,10 @@ async fn revoke_user(
 
 async fn create_website(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Json(input): Json<websites::WebsiteInput>,
 ) -> Result<Json<Value>, ApiError> {
-    let id = websites::create(&state.database, input)
+    let id = websites::create(&state.database, input, websites::actor_id(&user))
         .await
         .map_err(bad_request)?;
     Ok(Json(json!({ "id": id })))
@@ -961,10 +967,11 @@ async fn create_website(
 
 async fn update_website(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
     Json(input): Json<websites::WebsiteInput>,
 ) -> Result<Json<Value>, ApiError> {
-    match websites::update(&state.database, &id, input)
+    match websites::update(&state.database, &id, input, websites::actor_id(&user))
         .await
         .map_err(bad_request)?
     {
@@ -975,14 +982,56 @@ async fn update_website(
 
 async fn delete_website(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    match websites::delete(&state.database, &id)
+    match websites::delete(&state.database, &id, websites::actor_id(&user))
         .await
         .map_err(internal)?
     {
         true => Ok(Json(json!({ "deleted": true }))),
         false => Err(not_found("website")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WebsiteVersionQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+}
+
+/// Snapshot history for one website. Reading is allowed for every authenticated
+/// role (and service tokens); only the rollback route requires write access.
+async fn website_versions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<WebsiteVersionQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, page_size, offset) = page_window(query.page, query.page_size);
+    let (items, total) = websites::list_versions(&state.database, &id, page_size, offset)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
+}
+
+async fn rollback_website(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((id, version_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    match websites::rollback(&state.database, &id, &version_id, websites::actor_id(&user))
+        .await
+        .map_err(internal)?
+    {
+        websites::RollbackOutcome::Applied(website) => Ok(Json(json!({ "website": website }))),
+        websites::RollbackOutcome::WebsiteMissing => Err(not_found("website")),
+        websites::RollbackOutcome::VersionMissing => Err(not_found("website version")),
+        websites::RollbackOutcome::InvalidSnapshot(message) => Err(bad_request(message)),
     }
 }
 
@@ -2358,5 +2407,32 @@ mod tests {
         let (status, body) = auth_error(database);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!body.0.to_string().contains("failed to load"));
+    }
+
+    /// Build the real router once so axum rejects conflicting routes at test
+    /// time. Requires only a reachable database, no schema.
+    #[tokio::test]
+    async fn builds_the_router_with_version_history_routes() -> anyhow::Result<()> {
+        let Some(url) = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+        else {
+            eprintln!("skipping router construction test: DATABASE_URL is not set");
+            return Ok(());
+        };
+        let database = Database::connect(&shared::database::DatabaseConfig {
+            url,
+            ..Default::default()
+        })
+        .await?;
+        let _router = router(
+            database.clone(),
+            vec!["service-token".to_string()],
+            600,
+            7,
+            None,
+        );
+        database.pool().close().await;
+        Ok(())
     }
 }

@@ -59,6 +59,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "stats_state",
     "audit_logs",
     "website_assets",
+    "website_versions",
 ];
 
 const REQUIRED_COLUMNS: &[(&str, &str)] = &[
@@ -504,6 +505,7 @@ mod tests {
     const MIGRATION_SQL_9: &str = include_str!("../migrations/0009_audit_logs.sql");
     const MIGRATION_SQL_10: &str = include_str!("../migrations/0010_website_assets.sql");
     const MIGRATION_SQL_11: &str = include_str!("../migrations/0011_totp_pending.sql");
+    const MIGRATION_SQL_12: &str = include_str!("../migrations/0012_website_versions.sql");
 
     #[test]
     fn schema_version_is_positive() {
@@ -575,6 +577,11 @@ mod tests {
                 .trim_end()
                 .ends_with("SELECT wg_mark_schema_version(11);")
         );
+        assert!(
+            MIGRATION_SQL_12
+                .trim_end()
+                .ends_with("SELECT wg_mark_schema_version(12);")
+        );
     }
 
     #[test]
@@ -585,6 +592,22 @@ mod tests {
         assert!(MIGRATION_SQL_11.contains("attempts   INTEGER NOT NULL DEFAULT 0"));
         assert!(MIGRATION_SQL_11.contains("expires_at TIMESTAMPTZ NOT NULL"));
         assert!(schema_version() >= 11);
+    }
+
+    #[test]
+    fn website_versions_migration_is_ready() {
+        assert!(MIGRATION_SQL_12.contains("CREATE TABLE website_versions"));
+        assert!(MIGRATION_SQL_12.contains("id         TEXT PRIMARY KEY"));
+        // No foreign key: history must survive website (and user) deletion.
+        assert!(!MIGRATION_SQL_12.contains("REFERENCES"));
+        assert!(MIGRATION_SQL_12.contains("snapshot   JSONB NOT NULL"));
+        assert!(MIGRATION_SQL_12.contains("action     TEXT NOT NULL"));
+        assert!(MIGRATION_SQL_12.contains("created_by TEXT"));
+        assert!(MIGRATION_SQL_12.contains("created_at TIMESTAMPTZ NOT NULL DEFAULT now()"));
+        assert!(MIGRATION_SQL_12.contains("website_versions_website_time_idx"));
+        assert!(MIGRATION_SQL_12.contains("(website_id, created_at DESC)"));
+        assert!(MIGRATION_SQL_12.contains("'create', 'update', 'delete', 'rollback'"));
+        assert!(schema_version() >= 12);
     }
 
     #[test]

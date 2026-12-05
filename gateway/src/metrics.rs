@@ -39,6 +39,8 @@ static CACHE_REJECTED: AtomicU64 = AtomicU64::new(0);
 static CACHE_CLEARS: AtomicU64 = AtomicU64::new(0);
 static CACHE_L2_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_L2_STORES: AtomicU64 = AtomicU64::new(0);
+static CACHE_L2_EVICTIONS: AtomicU64 = AtomicU64::new(0);
+static CACHE_L2_REMOTE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
 
 static STATIC_HITS: AtomicU64 = AtomicU64::new(0);
 static STATIC_NOT_MODIFIED: AtomicU64 = AtomicU64::new(0);
@@ -134,6 +136,14 @@ pub fn cache_l2_store(entries: u64) {
     CACHE_L2_STORES.fetch_add(entries, Ordering::Relaxed);
 }
 
+pub fn cache_l2_eviction() {
+    bump(&CACHE_L2_EVICTIONS);
+}
+
+pub fn cache_l2_remote_invalidation() {
+    bump(&CACHE_L2_REMOTE_INVALIDATIONS);
+}
+
 pub fn static_hit() {
     bump(&STATIC_HITS);
 }
@@ -203,6 +213,8 @@ pub(crate) struct Snapshot {
     cache_clears: u64,
     cache_l2_hits: u64,
     cache_l2_stores: u64,
+    cache_l2_evictions: u64,
+    cache_l2_remote_invalidations: u64,
     static_hits: u64,
     static_not_modified: u64,
     static_not_found: u64,
@@ -325,6 +337,16 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
         &mut out,
         "webgateway_cache_l2_stores_total",
         snapshot.cache_l2_stores,
+    );
+    counter(
+        &mut out,
+        "webgateway_cache_l2_evictions_total",
+        snapshot.cache_l2_evictions,
+    );
+    counter(
+        &mut out,
+        "webgateway_cache_l2_remote_invalidations_total",
+        snapshot.cache_l2_remote_invalidations,
     );
     counter(
         &mut out,
@@ -453,6 +475,8 @@ fn snapshot(state: &AppState) -> Snapshot {
         cache_clears: CACHE_CLEARS.load(Ordering::Relaxed),
         cache_l2_hits: CACHE_L2_HITS.load(Ordering::Relaxed),
         cache_l2_stores: CACHE_L2_STORES.load(Ordering::Relaxed),
+        cache_l2_evictions: CACHE_L2_EVICTIONS.load(Ordering::Relaxed),
+        cache_l2_remote_invalidations: CACHE_L2_REMOTE_INVALIDATIONS.load(Ordering::Relaxed),
         static_hits: STATIC_HITS.load(Ordering::Relaxed),
         static_not_modified: STATIC_NOT_MODIFIED.load(Ordering::Relaxed),
         static_not_found: STATIC_NOT_FOUND.load(Ordering::Relaxed),
@@ -556,6 +580,8 @@ mod tests {
             cache_clears: 1,
             cache_l2_hits: 2,
             cache_l2_stores: 3,
+            cache_l2_evictions: 4,
+            cache_l2_remote_invalidations: 5,
             static_hits: 5,
             static_not_modified: 2,
             static_not_found: 3,
@@ -587,6 +613,8 @@ mod tests {
         let text = format_metrics(&sample());
         assert!(text.contains("# TYPE webgateway_cache_hits_total counter"));
         assert!(text.contains("webgateway_cache_hits_total 3\n"));
+        assert!(text.contains("webgateway_cache_l2_evictions_total 4\n"));
+        assert!(text.contains("webgateway_cache_l2_remote_invalidations_total 5\n"));
         assert!(text.contains("webgateway_cache_bytes 42\n"));
         assert!(text.contains("# TYPE webgateway_static_hits_total counter"));
         assert!(text.contains("webgateway_static_hits_total 5\n"));

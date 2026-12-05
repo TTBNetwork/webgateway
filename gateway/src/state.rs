@@ -200,6 +200,8 @@ pub struct StateLimits {
     pub cache_persist_interval_secs: u64,
     /// Optional shared on-disk L2 cache directory.
     pub cache_dir: Option<PathBuf>,
+    /// Maximum total size of the shared L2 cache in bytes; zero is unlimited.
+    pub cache_dir_max_bytes: u64,
     /// Optional root for the versioned on-disk mirror of website assets.
     pub static_dir: Option<PathBuf>,
     pub max_request_body_bytes: u64,
@@ -260,6 +262,7 @@ impl AppState {
             cache_persist_path,
             cache_persist_interval_secs,
             cache_dir,
+            cache_dir_max_bytes,
             static_dir,
             max_request_body_bytes,
             max_response_body_bytes,
@@ -285,7 +288,7 @@ impl AppState {
         let cache = Cache::new(cache_max_size_bytes);
         if let Some(directory) = cache_dir {
             cache
-                .enable_l2(directory)
+                .enable_l2(directory, cache_dir_max_bytes)
                 .context("failed to enable the shared L2 cache")?;
         }
 

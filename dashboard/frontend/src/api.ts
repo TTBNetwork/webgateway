@@ -72,6 +72,40 @@ export interface Website {
   updated_at: string
 }
 
+/** One stored configuration snapshot in website_versions. */
+export interface WebsiteSnapshot {
+  id: string
+  name: string | null
+  hosts: string[]
+  ports: number[]
+  backends: unknown
+  config: unknown
+  created_at: string
+  updated_at: string
+}
+
+export type WebsiteVersionAction = 'create' | 'update' | 'delete' | 'rollback'
+
+export interface WebsiteVersion {
+  id: string
+  action: WebsiteVersionAction | string
+  created_by: string | null
+  /** Resolved users.username; null for service tokens and deleted users. */
+  created_by_username: string | null
+  created_at: string
+  /** Compact summary copied out of the snapshot. */
+  name: string | null
+  hosts: string[]
+  ports: number[]
+}
+
+export interface WebsiteVersionList {
+  items: WebsiteVersion[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export type CertificateStatus = 'pending' | 'valid' | 'expiring' | 'expired'
 
 export interface Certificate {
@@ -378,6 +412,24 @@ export const api = {
     send<{ updated: boolean }>('websites/' + encodeURIComponent(id), 'PUT', payload),
   deleteWebsite: (id: string) =>
     send<{ deleted: boolean }>('websites/' + encodeURIComponent(id), 'DELETE'),
+  websiteVersions: (id: string, page = 1, pageSize = 20) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    })
+    return request<WebsiteVersionList>(
+      'websites/' + encodeURIComponent(id) + '/versions?' + params.toString(),
+    )
+  },
+  rollbackWebsite: (id: string, versionId: string) =>
+    send<{ website: WebsiteSnapshot }>(
+      'websites/' +
+        encodeURIComponent(id) +
+        '/versions/' +
+        encodeURIComponent(versionId) +
+        '/rollback',
+      'POST',
+    ),
   websiteAssets: (id: string) =>
     request<WebsiteAssetList>('websites/' + encodeURIComponent(id) + '/assets'),
   uploadWebsiteAsset: async (id: string, path: string, file: File): Promise<WebsiteAsset> => {
