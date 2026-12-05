@@ -277,7 +277,9 @@ env 文件热加载依赖 `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（可�
 ```
 
 - 资源来自 `website_assets`，由面板/API 上传，每站点 16 MiB；网关在配置同步时加载到内存。
-- 路径按 URL 解码后归一化；`/` 和目录请求使用 `index`；`spa=true` 时无扩展名未命中返回首页。
+- 路径按 URL 解码后归一化；`/` 和目录请求使用 `index`。
+- `spa=true` 时只有“无扩展名、未命中资源、未命中 rewrite、也未命中显式后端规则”的路径
+  才回退首页；命中显式后端规则的路径交给代理，不再被 SPA 吞掉。
 - 响应带 `content-type`、`etag`、`content-length`、`cache-control`、`accept-ranges: bytes`；
   支持 `If-None-Match` → 304、HEAD 只发头。
 - Range：单区间 `bytes=start-end` / `start-` / `-suffix` → 206 + `Content-Range`；
@@ -288,6 +290,26 @@ env 文件热加载依赖 `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（可�
   有后端时继续交给代理/上游。HTTP/1.1、HTTP/2 与 HTTP/3 共用同一静态处理器。
 - 指标：`webgateway_static_hits_total`、`static_not_modified_total`、`static_not_found_total`、
   `static_range_total`、`static_precompressed_total`。
+- 路径重写（rewrites）在静态查找之前执行，命中后按重写后的路径/查询转发到后端；
+  规则形如：
+  ```json
+  {
+    "rewrites": [
+      {
+        "match": "/api/{name}/*",
+        "target": "/api/method?name={name}&params=*",
+        "methods": ["GET", "POST"]
+      }
+    ]
+  }
+  ```
+  - `match` 必须以 `/` 开头；`{name}` 捕获一段路径（不含 `/`），`*` 捕获剩余路径且只能
+    出现在末尾；`methods` 为空表示全部方法。
+  - `target` 可省略（只保留原路径）；省略 `?` 时保留原始查询串。查询值中的占位符会做
+    percent-encode，路径部分的占位符保留原始编码。
+  - 后端选择使用重写后的路径/查询；缓存键仍使用客户端原始 URL。rewrite 至少需要一个后端
+    （面板/API 校验）。
+  - WebSocket/CONNECT 升级连接不使用 rewrite（仍按原路径选后端）。
 - 纯静态站点允许 `backends: []`（面板/API 校验）。
 - 可选磁盘镜像：`[server].static_dir` / `GATEWAY_STATIC_DIR`；配置同步时把每个站点的资源写入
   `<root>/<site_id>/<sha256>/`，原子切换 `current` symlink 并 GC 旧版本/已删除站点。

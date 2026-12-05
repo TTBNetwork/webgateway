@@ -1145,3 +1145,11 @@
 - 验证（preview 192.168.2.8，commit 4f19219）：access.log 写入 JSON 行并 0600；SIGHUP 修改
   `GATEWAY_ACCESS_LOG_FILE` 后立即切换、恢复后切回；L2 `.objects/<sha256>` 与 ETag 一致，
   临时启用缓存站点验证 HIT 与配置回滚后的条目/body 回收（站点配置已还原）。
+
+### 静态站点路由判存与路径重写（2026-12-05）
+- SPA 回退不再吞掉后端路由：只有无扩展名、未命中资源、未命中 rewrite、未命中显式后端规则的
+  路径才返回首页；命中显式后端规则的请求交给代理。
+- 新增站点 `rewrites`：`/api/{name}/*` → `/api/method?name={name}&params=*` 这类路径/查询重写，
+  支持方法过滤、单段/剩余路径捕获，在静态查找前执行（缓存键仍用原始 URL）。
+- 面板站点表单新增“路由重写”编辑；API 校验非法规则与无后端配置。
+- 测试：gateway 126、dashboard 52；前端 format/type-check/lint/build。

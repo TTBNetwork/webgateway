@@ -81,7 +81,6 @@ pub async fn handle(
         .map(|value| value.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
     let method_label = request.method().as_str().to_string();
-    let query = request.uri().query().map(str::to_string);
     let user_agent = request
         .headers()
         .get(header::USER_AGENT)
@@ -168,7 +167,28 @@ pub async fn handle(
         );
     }
 
-    if let Some(response) = static_response(&state, &site, &request_log, &request).await {
+    // Explicit rewrites take precedence over static assets; otherwise a
+    // request that matches a backend rule is routed upstream instead of being
+    // masked by the SPA index.
+    let rewritten_uri = site.rewrite_uri(request.method().as_str(), request.uri());
+    let effective_uri = rewritten_uri
+        .clone()
+        .unwrap_or_else(|| request.uri().clone());
+    let effective_path = effective_uri.path().to_string();
+    let effective_query = effective_uri.query().map(str::to_string);
+    let backend_context = crate::state::MatchContext {
+        path: &effective_path,
+        query: effective_query.as_deref(),
+        method: &method_label,
+        user_agent: user_agent.as_deref(),
+    };
+    let backend_route =
+        rewritten_uri.is_some() || site.has_explicit_backend_route(&backend_context);
+
+    if rewritten_uri.is_none()
+        && let Some(response) =
+            static_response(&state, &site, &request_log, &request, backend_route).await
+    {
         return response;
     }
 
@@ -242,13 +262,7 @@ pub async fn handle(
     }
     let _cache_flight_guard = cache_flight_guard;
 
-    let match_context = crate::state::MatchContext {
-        path: &path,
-        query: query.as_deref(),
-        method: &method_label,
-        user_agent: user_agent.as_deref(),
-    };
-    let Some(backend) = site.next_backend(&match_context, Some(&state.backend_health)) else {
+    let Some(backend) = site.next_backend(&backend_context, Some(&state.backend_health)) else {
         log_event(
             &state,
             &request_log,
@@ -265,7 +279,7 @@ pub async fn handle(
         );
     };
 
-    let upstream_uri = match build_upstream_uri(backend, request.uri()) {
+    let upstream_uri = match build_upstream_uri(backend, &effective_uri) {
         Ok(uri) => uri,
         Err(error) => {
             event!(Level::ERROR, %error, "failed to build the upstream uri");
@@ -555,7 +569,6 @@ pub async fn handle_h3(
         .path_and_query()
         .map(|value| value.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
-    let query = uri.query().map(str::to_string);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
@@ -629,16 +642,31 @@ pub async fn handle_h3(
         );
     }
 
-    if let Some(response) = static_response_parts(
-        &state,
-        &site,
-        &request_log,
-        &method,
-        &uri,
-        &headers,
-        version,
-    )
-    .await
+    let rewritten_uri = site.rewrite_uri(method.as_str(), &uri);
+    let effective_uri = rewritten_uri.clone().unwrap_or_else(|| uri.clone());
+    let effective_path = effective_uri.path().to_string();
+    let effective_query = effective_uri.query().map(str::to_string);
+    let backend_context = MatchContext {
+        path: &effective_path,
+        query: effective_query.as_deref(),
+        method: method.as_str(),
+        user_agent: user_agent.as_deref(),
+    };
+    let backend_route =
+        rewritten_uri.is_some() || site.has_explicit_backend_route(&backend_context);
+
+    if rewritten_uri.is_none()
+        && let Some(response) = static_response_parts(
+            &state,
+            &site,
+            &request_log,
+            &method,
+            &uri,
+            &headers,
+            version,
+            backend_route,
+        )
+        .await
     {
         return response;
     }
@@ -708,14 +736,8 @@ pub async fn handle_h3(
     }
     let _cache_flight_guard = cache_flight_guard;
 
-    let context = MatchContext {
-        path: &path,
-        query: query.as_deref(),
-        method: method.as_str(),
-        user_agent: user_agent.as_deref(),
-    };
     let Some(backend) = site
-        .next_backend(&context, Some(&state.backend_health))
+        .next_backend(&backend_context, Some(&state.backend_health))
         .cloned()
     else {
         return h3_error(
@@ -728,7 +750,7 @@ pub async fn handle_h3(
         );
     };
 
-    let upstream_uri = match build_upstream_uri(&backend, &uri) {
+    let upstream_uri = match build_upstream_uri(&backend, &effective_uri) {
         Ok(uri) => uri,
         Err(error) => {
             event!(Level::ERROR, %error, "failed to build the HTTP/3 upstream uri");
@@ -1284,6 +1306,7 @@ async fn static_response(
     site: &Site,
     request_log: &access::RequestLog,
     request: &Request<Incoming>,
+    backend_route: bool,
 ) -> Option<Response<GatewayBody>> {
     static_response_parts(
         state,
@@ -1293,10 +1316,12 @@ async fn static_response(
         request.uri(),
         request.headers(),
         request.version(),
+        backend_route,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn static_response_parts(
     state: &AppState,
     site: &Site,
@@ -1305,6 +1330,7 @@ pub(crate) async fn static_response_parts(
     uri: &Uri,
     request_headers: &HeaderMap,
     version: Version,
+    backend_route: bool,
 ) -> Option<Response<GatewayBody>> {
     let config = &site.static_config;
     if !config.enabled {
@@ -1343,6 +1369,10 @@ pub(crate) async fn static_response_parts(
     let selection =
         if let Some(selection) = select_static_asset(&site.assets, &asset_path, request_headers) {
             selection
+        } else if backend_route {
+            // The path matches a configured backend rule: proxy it instead of
+            // masking the route with the SPA index.
+            return None;
         } else if config.spa && !has_extension(&asset_path) {
             match select_static_asset(&site.assets, &config.index, request_headers) {
                 Some(selection) => selection,
@@ -1749,11 +1779,12 @@ async fn refresh_cache_entry(
     scheme: &'static str,
     client_ip: IpAddr,
 ) -> anyhow::Result<()> {
-    let path = uri
+    let effective_uri = site.rewrite_uri("GET", uri).unwrap_or_else(|| uri.clone());
+    let path = effective_uri
         .path_and_query()
         .map(|value| value.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
-    let query = uri.query().map(str::to_string);
+    let query = effective_uri.query().map(str::to_string);
     let user_agent = request_headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
@@ -1770,7 +1801,7 @@ async fn refresh_cache_entry(
     else {
         anyhow::bail!("no backend available for cache revalidation");
     };
-    let upstream_uri = build_upstream_uri(&backend, uri)?;
+    let upstream_uri = build_upstream_uri(&backend, &effective_uri)?;
 
     let mut headers = request_headers.clone();
     remove_hop_by_hop(&mut headers);

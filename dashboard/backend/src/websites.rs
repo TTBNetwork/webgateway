@@ -111,6 +111,139 @@ pub fn validate(input: &WebsiteInput) -> anyhow::Result<()> {
     for backend in backends {
         validate_backend(backend)?;
     }
+    validate_rewrites(&input.config, !backends.is_empty())?;
+    Ok(())
+}
+
+/// Validate optional site-level path rewrites. The gateway applies the first
+/// matching rule before static lookup; invalid rules would silently fall back
+/// to SPA handling, so reject them at the API boundary instead.
+fn validate_rewrites(config: &Value, has_backends: bool) -> anyhow::Result<()> {
+    let Some(rewrites) = config.get("rewrites") else {
+        return Ok(());
+    };
+    let rewrites = rewrites
+        .as_array()
+        .context("config.rewrites must be a JSON array")?;
+    if !rewrites.is_empty() && !has_backends {
+        bail!("rewrite rules require at least one backend");
+    }
+    for rule in rewrites {
+        let object = rule
+            .as_object()
+            .context("each rewrite rule must be a JSON object")?;
+        let pattern = object
+            .get("match")
+            .and_then(Value::as_str)
+            .context("each rewrite rule needs a string match")?;
+        let pattern_info = validate_rewrite_match(pattern)?;
+        if let Some(target) = object.get("target") {
+            let target = target.as_str().context("rewrite target must be a string")?;
+            validate_rewrite_target(target, &pattern_info)?;
+        }
+        if let Some(methods) = object.get("methods") {
+            let methods = methods
+                .as_array()
+                .context("rewrite methods must be an array")?;
+            for method in methods {
+                let method = method.as_str().context("rewrite methods must be strings")?;
+                if method.trim().is_empty()
+                    || !method
+                        .chars()
+                        .all(|character| character.is_ascii_alphabetic())
+                {
+                    bail!("invalid rewrite method: {method}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_rewrite_match(pattern: &str) -> anyhow::Result<(Vec<String>, bool)> {
+    let pattern = pattern.trim();
+    if !pattern.starts_with('/') {
+        bail!("rewrite match must start with '/'");
+    }
+    if pattern.contains('?') || pattern.contains('#') {
+        bail!("rewrite match must not contain '?' or '#'");
+    }
+    let mut params = Vec::new();
+    let mut has_rest = false;
+    let mut previous_was_param = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if !closed
+                    || name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                {
+                    bail!("invalid rewrite placeholder; use {{name}}");
+                }
+                if previous_was_param {
+                    bail!("rewrite placeholders must be separated by text");
+                }
+                params.push(name);
+                previous_was_param = true;
+            }
+            '*' => {
+                if has_rest || chars.peek().is_some() {
+                    bail!("rewrite '*' must be the final character");
+                }
+                has_rest = true;
+                previous_was_param = false;
+            }
+            '}' => bail!("unmatched '}}' in rewrite match"),
+            _ => previous_was_param = false,
+        }
+    }
+    Ok((params, has_rest))
+}
+
+fn validate_rewrite_target(target: &str, pattern: &(Vec<String>, bool)) -> anyhow::Result<()> {
+    let target = target.trim();
+    if !target.starts_with('/') {
+        bail!("rewrite target must start with '/'");
+    }
+    let (params, has_rest) = pattern;
+    let mut chars = target.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if !closed {
+                    bail!("unterminated placeholder in rewrite target");
+                }
+                if !params.contains(&name) {
+                    bail!("rewrite target uses unknown placeholder {name}");
+                }
+            }
+            '*' if !*has_rest => {
+                bail!("rewrite target uses '*' but the match has no '*'");
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -831,6 +964,51 @@ mod tests {
         let mut site = input(vec!["example.com"], vec![], json!([{ "url": "not-a-url" }]));
         site.config = json!({ "static": { "enabled": true } });
         assert!(validate(&site).is_err());
+    }
+
+    #[test]
+    fn validates_rewrite_rules() {
+        let mut site = input(
+            vec!["example.com"],
+            vec![80],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+        );
+        site.config = json!({
+            "rewrites": [
+                {
+                    "match": "/api/{name}/*",
+                    "target": "/api/method?name={name}&params=*",
+                    "methods": ["GET", "POST"]
+                }
+            ]
+        });
+        assert!(validate(&site).is_ok());
+
+        site.config = json!({ "rewrites": [{ "match": "api/*" }] });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/{name}", "target": "/x/{other}" }]
+        });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({
+            "rewrites": [{ "match": "/api/{name}", "target": "/x/*" }]
+        });
+        assert!(validate(&site).is_err());
+
+        site.config = json!({ "rewrites": [{ "match": "/api/*", "methods": [1] }] });
+        assert!(validate(&site).is_err());
+    }
+
+    #[test]
+    fn rewrite_rules_require_a_backend() {
+        let site = static_only_input(json!({
+            "static": { "enabled": true },
+            "rewrites": [{ "match": "/api/*", "target": "/backend/*" }]
+        }));
+        let error = validate(&site).expect_err("rewrites without a backend must be rejected");
+        assert!(error.to_string().contains("at least one backend"));
     }
 
     fn snapshot(

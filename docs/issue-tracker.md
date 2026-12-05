@@ -423,6 +423,16 @@
 - 验证：env 文件解析/覆盖、machine_id 替换单测；SIGHUP 后 `webgateway_info` 的 machine_id 更新。
 - 测试：gateway 120。
 
+#### B-46 静态 SPA 路由判存与路径重写（2026-12-05）
+- SPA 回退改为“判存后回退”：无扩展名、未命中资源、未命中 rewrite、未命中显式后端规则才返回
+  `index`；命中显式后端规则（path/query/method/UA）的请求交给代理，不再被首页吞掉。
+- 新增站点 `config.rewrites`：`{match, target, methods}`；`{name}` 捕获一段路径、`*`
+  捕获剩余路径（只能在末尾）；`target` 可省略，省略查询时保留原查询串；查询占位符
+  percent-encode；rewrite 在静态查找前执行，缓存键仍用客户端原始 URL。
+- 面板站点表单新增“路由重写”编辑行；API 校验非法规则、未知占位符、无后端时的 rewrite。
+- 限制：WebSocket/CONNECT 升级连接不应用 rewrite。
+- 测试：gateway 126、dashboard 52；前端 format/type-check/lint/build。
+
 #### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
 - 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
 - `cache_dir` / `GATEWAY_CACHE_DIR` 共享磁盘 L2：按 key SHA-256 目录、Vary 分文件、临时文件
@@ -541,7 +551,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 120、dashboard 48、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 126、dashboard 52、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）

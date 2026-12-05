@@ -85,8 +85,8 @@ cargo test --workspace
 
 当前 master（4f19219 + 本文档提交）：
 
-- gateway **120** tests
-- dashboard **48** tests（含 DB-gated 集成测试）
+- gateway **126** tests
+- dashboard **52** tests（含 DB-gated 集成测试）
 - shared **25** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 
@@ -128,6 +128,9 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 - S-1/S-2/S-3：
   - `config.static`（enabled/index/spa/cache_control）；
+  - SPA 回退顺序：无扩展名 → 未命中资源 → 未命中 rewrite → 未命中显式后端规则，才返回首页；
+  - 站点 `config.rewrites`：`{match, target, methods}`，`{name}` 单段 / `*` 剩余路径，
+    命中后按重写路径/查询转发后端（缓存键仍用原始 URL）；
   - ETag/304、HEAD、index/SPA、自定义错误页；
   - Range/206 + If-Range + 416；
   - `.br`/`.gz` 预压缩；
@@ -189,9 +192,9 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 网关：
 
-- `gateway/src/proxy.rs`：静态/Range/预压缩/错误页/代理主路径。
+- `gateway/src/proxy.rs`：静态/Range/预压缩/错误页/SPA/rewrite/代理主路径。
 - `gateway/src/cache.rs`：L1/L2（索引 + 内容寻址 body）、tombstone、容量 GC、持久化。
-- `gateway/src/state.rs`：站点/路由/缓存/运行限制。
+- `gateway/src/state.rs`：站点/路由/缓存/运行限制、rewrite 规则解析与匹配。
 - `gateway/src/sync.rs`：DB -> 站点/资源/证书同步、磁盘镜像、精确失效数据。
 - `gateway/src/access.rs`：访问日志 writer、JSON-lines 文件 sink 与轮转。
 - `gateway/src/node.rs`：节点身份、注册/心跳、machine_id 热更新。
@@ -211,7 +214,7 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 前端：
 
 - `dashboard/frontend/src/views/SettingsView.vue`：TOTP 两步绑定/二维码。
-- `dashboard/frontend/src/views/WebsitesView.vue`：站点、静态、资源、历史/回滚。
+- `dashboard/frontend/src/views/WebsitesView.vue`：站点、静态/路由重写、资源、历史/回滚。
 - `dashboard/frontend/src/api.ts`、`i18n.ts`。
 
 迁移：
@@ -257,6 +260,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - 访问日志文件：轮转只按大小（不按天，也不压缩）；同一路径只应由一个进程写。
 - 热加载：env 文件只影响 `GATEWAY_*`（`DATABASE_*` 需重启）；文件值优先于进程环境；
   machine_id 变化会重写 gateways 行，旧行标记 offline。
+- 静态/SPA：SPA 仍只对“无扩展名且无显式路由”的未命中生效；catch-all 后端不抑制 SPA。
+  rewrite 只作用于普通 HTTP 代理请求，WebSocket/CONNECT 升级连接仍按原路径选后端。
 - 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
 - TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
 

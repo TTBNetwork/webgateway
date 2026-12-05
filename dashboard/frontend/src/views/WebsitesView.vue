@@ -30,6 +30,13 @@ interface BackendDraft {
   extra: Record<string, unknown>
 }
 
+interface RewriteDraft {
+  match: string
+  target: string
+  methods: string
+  extra: Record<string, unknown>
+}
+
 const items = ref<Website[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -68,6 +75,7 @@ const form = reactive({
   unhealthyThreshold: 2,
   healthyThreshold: 2,
   healthExtra: {} as Record<string, unknown>,
+  rewrites: [] as RewriteDraft[],
   staticEnabled: false,
   staticIndex: '/index.html',
   staticSpa: false,
@@ -292,6 +300,7 @@ function resetForm(): void {
   form.unhealthyThreshold = 2
   form.healthyThreshold = 2
   form.healthExtra = {}
+  form.rewrites = []
   form.staticEnabled = false
   form.staticIndex = '/index.html'
   form.staticSpa = false
@@ -385,6 +394,17 @@ function openEdit(item: Website): void {
   form.staticIndex = String(staticConfig.index ?? '/index.html')
   form.staticSpa = Boolean(staticConfig.spa)
   form.staticCacheControl = String(staticConfig.cache_control ?? 'public, max-age=60')
+  form.rewrites = Array.isArray(config.rewrites)
+    ? (config.rewrites as Array<Record<string, unknown>>).map((rule) => {
+        const { match, target, methods, ...rest } = rule
+        return {
+          match: String(match ?? ''),
+          target: String(target ?? ''),
+          methods: Array.isArray(methods) ? methods.map(String).join(', ') : '',
+          extra: rest,
+        }
+      })
+    : []
 
   const errorPages = (config.error_pages ?? {}) as Record<string, unknown>
   form.errorPages = Object.entries(errorPages)
@@ -395,6 +415,7 @@ function openEdit(item: Website): void {
   delete extra.health_check
   delete extra.error_pages
   delete extra.static
+  delete extra.rewrites
   form.extraConfig = extra
   void loadAssets(item.id)
   showForm.value = true
@@ -642,6 +663,14 @@ function removeBackend(index: number): void {
   form.backends.splice(index, 1)
 }
 
+function addRewrite(): void {
+  form.rewrites.push({ match: '', target: '', methods: '', extra: {} })
+}
+
+function removeRewrite(index: number): void {
+  form.rewrites.splice(index, 1)
+}
+
 async function submit(): Promise<void> {
   formError.value = ''
   submitting.value = true
@@ -683,6 +712,30 @@ async function submit(): Promise<void> {
     })
 
     const config = { ...form.extraConfig }
+    if (form.rewrites.length > 0) {
+      if (backends.length === 0) {
+        throw new Error(t('websites.rewriteRequiresBackend'))
+      }
+      config.rewrites = form.rewrites.map((rule) => {
+        const match = rule.match.trim()
+        if (!match.startsWith('/')) {
+          throw new Error(t('websites.rewriteMatchInvalid'))
+        }
+        const target = rule.target.trim()
+        if (target && !target.startsWith('/')) {
+          throw new Error(t('websites.rewriteTargetInvalid'))
+        }
+        const methods = parseMatchMethods(rule.methods)
+        return {
+          ...rule.extra,
+          match,
+          ...(target ? { target } : {}),
+          ...(methods.length > 0 ? { methods } : {}),
+        }
+      })
+    } else {
+      delete config.rewrites
+    }
     const errorPages: Record<string, string> = {}
     for (const row of form.errorPages) {
       const status = Math.round(row.status)
@@ -1059,6 +1112,50 @@ usePolling(load)
         </div>
         <div v-if="form.backends.length === 0" class="muted small-text">
           {{ form.staticEnabled ? t('websites.staticOnlyHint') : t('websites.noBackends') }}
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <h4 class="label-with-tip">
+            {{ t('websites.rewrites') }}
+            <InfoTip :text="t('websites.rewritesHint')" />
+          </h4>
+          <button class="btn small" type="button" @click="addRewrite">
+            <AppIcon name="plus" :size="13" />
+            {{ t('websites.addRewrite') }}
+          </button>
+        </div>
+        <div v-if="form.rewrites.length === 0" class="muted small-text">
+          {{ t('websites.rewritesEmpty') }}
+        </div>
+        <div v-for="(rule, index) in form.rewrites" :key="index" class="backend-card">
+          <div class="backend-row">
+            <label class="field">
+              <span class="field-label">{{ t('websites.rewriteMatch') }}</span>
+              <input v-model="rule.match" class="input mono" placeholder="/api/{name}/*" />
+            </label>
+            <label class="field">
+              <span class="field-label">{{ t('websites.rewriteTarget') }}</span>
+              <input
+                v-model="rule.target"
+                class="input mono"
+                placeholder="/api/method?name={name}&params=*"
+              />
+            </label>
+            <label class="field">
+              <span class="field-label">{{ t('websites.rewriteMethods') }}</span>
+              <input v-model="rule.methods" class="input" placeholder="GET, POST" />
+            </label>
+            <button
+              class="icon-btn backend-remove"
+              type="button"
+              :aria-label="t('websites.delete')"
+              @click="removeRewrite(index)"
+            >
+              <AppIcon name="close" :size="15" />
+            </button>
+          </div>
         </div>
       </div>
 

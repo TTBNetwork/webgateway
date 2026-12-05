@@ -18,7 +18,7 @@ use crate::cache::CacheConfig;
 use crate::health::HealthCheckConfig;
 use crate::state::{
     AppState, Asset, Backend, CertStore, ClientIpMode, ConnectConfig, MatchRules, ProxyHeaders,
-    Routing, Site, StaticConfig, UpstreamTlsProfile,
+    RewriteRule, RewriteRuleConfig, Routing, Site, StaticConfig, UpstreamTlsProfile,
 };
 use shared::database::Database;
 
@@ -78,6 +78,8 @@ struct WebsiteConfigRow {
     error_pages: HashMap<String, String>,
     #[serde(default)]
     r#static: StaticConfig,
+    #[serde(default)]
+    rewrites: Vec<RewriteRuleConfig>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -249,6 +251,19 @@ pub async fn sync_once(
             }
         }
 
+        let mut rewrites = Vec::new();
+        for spec in config.rewrites {
+            match RewriteRule::parse(spec) {
+                Ok(rule) => rewrites.push(rule),
+                Err(error) => event!(
+                    Level::WARN,
+                    website = %row.id,
+                    %error,
+                    "ignoring invalid rewrite rule"
+                ),
+            }
+        }
+
         let ports: Vec<u16> = row
             .ports
             .iter()
@@ -294,6 +309,7 @@ pub async fn sync_once(
             config.connect,
         );
         site.updated_at = row.updated_at;
+        site.rewrites = rewrites;
         site.error_pages = error_pages;
         site.assets = assets_by_site.remove(&site.id).unwrap_or_default();
         site.static_config = config.r#static.sanitized();

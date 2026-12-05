@@ -12,11 +12,12 @@ use std::{
 
 use anyhow::Context;
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use http_body_util::{Full, combinators::BoxBody};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
+use percent_encoding::percent_decode_str;
 use rustls::pki_types::pem::PemObject;
 use rustls::sign::CertifiedKey;
 use tokio::sync::{mpsc, watch};
@@ -604,6 +605,15 @@ pub struct MatchRules {
 }
 
 impl MatchRules {
+    /// True when the backend has any explicit rule; a rule-less backend is a
+    /// catch-all and must not suppress SPA fallback.
+    pub fn has_conditions(&self) -> bool {
+        self.path.is_some()
+            || self.user_agent.is_some()
+            || !self.query.is_empty()
+            || !self.method.is_empty()
+    }
+
     pub fn matches(&self, context: &MatchContext<'_>) -> bool {
         if let Some(pattern) = &self.path
             && !glob_match(pattern, context.path)
@@ -915,6 +925,270 @@ impl StaticConfig {
     }
 }
 
+/// One site-level request rewrite from websites.config.rewrites.
+///
+/// The match pattern supports static text, {name} placeholders that capture one
+/// path segment, and a trailing * that captures the rest of the path. Matched
+/// requests are proxied with the rewritten path/query before static lookup.
+#[derive(Debug, Clone)]
+pub struct RewriteRule {
+    tokens: Vec<RewriteToken>,
+    target_path: Option<String>,
+    target_query: Option<String>,
+    methods: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RewriteToken {
+    Literal(String),
+    Param(String),
+    Rest,
+}
+
+/// Raw rewrite rule as stored in websites.config.rewrites.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct RewriteRuleConfig {
+    #[serde(rename = "match")]
+    pub pattern: String,
+    pub target: Option<String>,
+    pub methods: Vec<String>,
+}
+
+impl RewriteRule {
+    pub fn parse(config: RewriteRuleConfig) -> Result<Self, String> {
+        let pattern = config.pattern.trim();
+        if !pattern.starts_with('/') {
+            return Err("rewrite match must start with '/'".to_string());
+        }
+        if pattern.contains('?') || pattern.contains('#') {
+            return Err("rewrite match must not contain '?' or '#'".to_string());
+        }
+
+        let mut tokens = Vec::new();
+        let mut literal = String::new();
+        let mut rest_seen = false;
+        let mut previous_was_param = false;
+        let mut chars = pattern.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' => {
+                    let mut name = String::new();
+                    let mut closed = false;
+                    for next in chars.by_ref() {
+                        if next == '}' {
+                            closed = true;
+                            break;
+                        }
+                        name.push(next);
+                    }
+                    if !closed
+                        || name.is_empty()
+                        || !name
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                    {
+                        return Err("invalid rewrite placeholder; use {name}".to_string());
+                    }
+                    if previous_was_param {
+                        return Err("rewrite placeholders must be separated by text".to_string());
+                    }
+                    push_literal(&mut tokens, &mut literal);
+                    tokens.push(RewriteToken::Param(name));
+                    previous_was_param = true;
+                }
+                '*' => {
+                    if rest_seen || chars.peek().is_some() {
+                        return Err("rewrite '*' must be the final character".to_string());
+                    }
+                    push_literal(&mut tokens, &mut literal);
+                    tokens.push(RewriteToken::Rest);
+                    rest_seen = true;
+                    previous_was_param = false;
+                }
+                '}' => return Err("unmatched '}' in rewrite match".to_string()),
+                other => {
+                    literal.push(other);
+                    previous_was_param = false;
+                }
+            }
+        }
+        push_literal(&mut tokens, &mut literal);
+
+        let mut methods = Vec::with_capacity(config.methods.len());
+        for method in config.methods {
+            let method = method.trim().to_ascii_uppercase();
+            if method.is_empty()
+                || !method
+                    .chars()
+                    .all(|character| character.is_ascii_alphabetic())
+            {
+                return Err(format!("invalid rewrite method: {method}"));
+            }
+            methods.push(method);
+        }
+
+        let target = config
+            .target
+            .as_deref()
+            .map(str::trim)
+            .filter(|target| !target.is_empty());
+        let (target_path, target_query) = match target {
+            Some(target) => {
+                if !target.starts_with('/') {
+                    return Err("rewrite target must start with '/'".to_string());
+                }
+                match target.split_once('?') {
+                    Some((path, query)) => (Some(path.to_string()), Some(query.to_string())),
+                    None => (Some(target.to_string()), None),
+                }
+            }
+            None => (None, None),
+        };
+        for template in target_path.iter().chain(target_query.iter()) {
+            validate_rewrite_template(template, &tokens)?;
+        }
+
+        Ok(Self {
+            tokens,
+            target_path,
+            target_query,
+            methods,
+        })
+    }
+
+    /// Match one raw request path and return the rewritten path and query.
+    pub fn rewrite(
+        &self,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+    ) -> Option<(String, Option<String>)> {
+        if !self.methods.is_empty()
+            && !self
+                .methods
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(method))
+        {
+            return None;
+        }
+        let captures = self.captures(path)?;
+        let path = match &self.target_path {
+            Some(target) => substitute_rewrite(target, &captures, false),
+            None => path.to_string(),
+        };
+        let query = match &self.target_query {
+            Some(template) => Some(substitute_rewrite(template, &captures, true)),
+            None => query.map(str::to_string),
+        };
+        Some((path, query))
+    }
+
+    fn captures(&self, path: &str) -> Option<Vec<(String, String)>> {
+        let mut rest = path;
+        let mut captures = Vec::new();
+        for token in &self.tokens {
+            match token {
+                RewriteToken::Literal(literal) => {
+                    rest = rest.strip_prefix(literal.as_str())?;
+                }
+                RewriteToken::Param(name) => {
+                    let end = rest.find('/').unwrap_or(rest.len());
+                    if end == 0 {
+                        return None;
+                    }
+                    captures.push((name.clone(), rest[..end].to_string()));
+                    rest = &rest[end..];
+                }
+                RewriteToken::Rest => {
+                    captures.push(("*".to_string(), rest.to_string()));
+                    rest = "";
+                }
+            }
+        }
+        rest.is_empty().then_some(captures)
+    }
+}
+
+fn push_literal(tokens: &mut Vec<RewriteToken>, literal: &mut String) {
+    if !literal.is_empty() {
+        tokens.push(RewriteToken::Literal(std::mem::take(literal)));
+    }
+}
+
+fn validate_rewrite_template(template: &str, tokens: &[RewriteToken]) -> Result<(), String> {
+    let has_rest = tokens
+        .iter()
+        .any(|token| matches!(token, RewriteToken::Rest));
+    let mut chars = template.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if !closed {
+                    return Err("unterminated placeholder in rewrite target".to_string());
+                }
+                if !tokens
+                    .iter()
+                    .any(|token| matches!(token, RewriteToken::Param(param) if param == &name))
+                {
+                    return Err(format!("rewrite target uses unknown placeholder {name}"));
+                }
+            }
+            '*' if !has_rest => {
+                return Err("rewrite target uses '*' but the match has no '*'".to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn substitute_rewrite(template: &str, captures: &[(String, String)], query_value: bool) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                let mut name = String::new();
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        break;
+                    }
+                    name.push(next);
+                }
+                if let Some((_, value)) = captures.iter().find(|(key, _)| key == &name) {
+                    push_rewrite_value(&mut out, value, query_value);
+                }
+            }
+            '*' => {
+                if let Some((_, value)) = captures.iter().find(|(key, _)| key == "*") {
+                    push_rewrite_value(&mut out, value, query_value);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn push_rewrite_value(out: &mut String, value: &str, query_value: bool) {
+    if query_value {
+        let decoded = percent_decode_str(value).decode_utf8_lossy();
+        out.push_str(&url::form_urlencoded::byte_serialize(decoded.as_bytes()).collect::<String>());
+    } else {
+        out.push_str(value);
+    }
+}
+
 #[derive(Debug)]
 pub struct Site {
     pub id: String,
@@ -934,6 +1208,8 @@ pub struct Site {
     pub upstream_tls: Option<UpstreamTlsProfile>,
     /// Optional per-site CONNECT policy; None inherits the global allowlist.
     pub connect: Option<ConnectConfig>,
+    /// Site-level path rewrites applied before static lookup.
+    pub rewrites: Vec<RewriteRule>,
     /// Status code -> asset path for site-level custom error pages.
     pub error_pages: HashMap<u16, String>,
     /// Assets loaded from PostgreSQL for this site, keyed by normalized path.
@@ -973,12 +1249,48 @@ impl Site {
             health_check,
             upstream_tls,
             connect,
+            rewrites: Vec::new(),
             error_pages: HashMap::new(),
             assets: HashMap::new(),
             published_dir: None,
             static_config: StaticConfig::default(),
             selector: AtomicUsize::new(0),
         }
+    }
+
+    /// Apply the first matching rewrite rule. None means the request keeps its
+    /// original path/query and continues through static/backend handling.
+    pub fn rewrite_uri(&self, method: &str, uri: &Uri) -> Option<Uri> {
+        for rule in &self.rewrites {
+            let Some((path, query)) = rule.rewrite(method, uri.path(), uri.query()) else {
+                continue;
+            };
+            let target = match query {
+                Some(query) => format!("{path}?{query}"),
+                None => path,
+            };
+            let Ok(path_and_query) = target.parse() else {
+                continue;
+            };
+            let mut parts = uri.clone().into_parts();
+            parts.path_and_query = Some(path_and_query);
+            if let Ok(uri) = Uri::from_parts(parts) {
+                return Some(uri);
+            }
+        }
+        None
+    }
+
+    /// True when any backend explicitly matches this request. Catch-all
+    /// backends without rules do not count, so SPA routing keeps working.
+    pub fn has_explicit_backend_route(&self, context: &MatchContext<'_>) -> bool {
+        self.backends.iter().any(|backend| {
+            let path_matches = match backend.match_path.as_deref() {
+                Some(prefix) if !prefix.is_empty() => context.path.starts_with(prefix),
+                _ => true,
+            };
+            path_matches && backend.rules.has_conditions() && backend.rules.matches(context)
+        })
     }
 
     pub fn error_asset(&self, status: u16) -> Option<Arc<Asset>> {
@@ -1727,5 +2039,148 @@ mod tests {
     fn upstream_tls_config_accepts_the_native_roots_flag() {
         assert!(upstream_tls_config(None, false, false).is_ok());
         assert!(upstream_tls_config(None, false, true).is_ok());
+    }
+
+    #[test]
+    fn rewrite_rule_maps_path_and_query() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/api/{name}/*".to_string(),
+            target: Some("/api/method?name={name}&params=*".to_string()),
+            methods: Vec::new(),
+        })
+        .unwrap();
+        let (path, query) = rule
+            .rewrite("GET", "/api/users/42/profile", None)
+            .expect("rule matches");
+        assert_eq!(path, "/api/method");
+        assert_eq!(query.as_deref(), Some("name=users&params=42%2Fprofile"));
+        assert!(rule.rewrite("GET", "/api/users", None).is_none());
+    }
+
+    #[test]
+    fn rewrite_rule_keeps_the_original_query_without_a_target_query() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/old/{name}".to_string(),
+            target: Some("/new/{name}".to_string()),
+            methods: Vec::new(),
+        })
+        .unwrap();
+        let (path, query) = rule
+            .rewrite("GET", "/old/item", Some("keep=1"))
+            .expect("rule matches");
+        assert_eq!(path, "/new/item");
+        assert_eq!(query.as_deref(), Some("keep=1"));
+    }
+
+    #[test]
+    fn rewrite_rule_honors_method_filters() {
+        let rule = RewriteRule::parse(RewriteRuleConfig {
+            pattern: "/api/*".to_string(),
+            target: Some("/backend/*".to_string()),
+            methods: vec!["post".to_string()],
+        })
+        .unwrap();
+        assert!(rule.rewrite("GET", "/api/x", None).is_none());
+        assert_eq!(
+            rule.rewrite("POST", "/api/x", None),
+            Some(("/backend/x".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn rewrite_rule_rejects_invalid_patterns() {
+        let invalid = [
+            RewriteRuleConfig {
+                pattern: "api/*".to_string(),
+                target: None,
+                methods: Vec::new(),
+            },
+            RewriteRuleConfig {
+                pattern: "/api/*/x".to_string(),
+                target: None,
+                methods: Vec::new(),
+            },
+            RewriteRuleConfig {
+                pattern: "/api/{name".to_string(),
+                target: None,
+                methods: Vec::new(),
+            },
+            RewriteRuleConfig {
+                pattern: "/api/{name}".to_string(),
+                target: Some("no-leading-slash".to_string()),
+                methods: Vec::new(),
+            },
+            RewriteRuleConfig {
+                pattern: "/api/{name}".to_string(),
+                target: Some("/x/{other}".to_string()),
+                methods: Vec::new(),
+            },
+            RewriteRuleConfig {
+                pattern: "/api/{name}".to_string(),
+                target: Some("/x/*".to_string()),
+                methods: Vec::new(),
+            },
+        ];
+        for config in invalid {
+            assert!(
+                RewriteRule::parse(config).is_err(),
+                "expected the rule to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rewrite_uri_prefers_the_first_matching_rule() {
+        let mut site = Site::new(
+            "site".to_string(),
+            None,
+            vec!["example.com".to_string()],
+            vec![80],
+            vec![backend("http://127.0.0.1:9001", None)],
+            ProxyHeaders::defaults(),
+            ClientIpMode::Raw,
+            CacheConfig::default(),
+            HealthCheckConfig::default(),
+            None,
+            None,
+        );
+        site.rewrites = vec![
+            RewriteRule::parse(RewriteRuleConfig {
+                pattern: "/api/*".to_string(),
+                target: Some("/first/*".to_string()),
+                methods: Vec::new(),
+            })
+            .unwrap(),
+            RewriteRule::parse(RewriteRuleConfig {
+                pattern: "/api/{name}".to_string(),
+                target: Some("/second/{name}".to_string()),
+                methods: Vec::new(),
+            })
+            .unwrap(),
+        ];
+
+        let uri: Uri = "/api/users?x=1".parse().unwrap();
+        assert_eq!(
+            site.rewrite_uri("GET", &uri).unwrap().to_string(),
+            "/first/users?x=1"
+        );
+    }
+
+    #[test]
+    fn explicit_backend_routes_exclude_catch_all_backends() {
+        let mut api_backend = backend("http://127.0.0.1:9001", None);
+        api_backend.rules = MatchRules {
+            path: Some("/api/*".to_string()),
+            ..MatchRules::default()
+        };
+        let api_site = site(&["example.com"], vec![api_backend]);
+        assert!(api_site.has_explicit_backend_route(&context("/api/users")));
+        assert!(!api_site.has_explicit_backend_route(&context("/web")));
+
+        let catch_all = site(
+            &["example.com"],
+            vec![backend("http://127.0.0.1:9001", None)],
+        );
+        assert!(!catch_all.has_explicit_backend_route(&context("/api/users")));
     }
 }
