@@ -1162,6 +1162,8 @@
 - 验证（preview 192.168.2.8，commit cec0295）：`/rx/(?P<name>[^/]+)/(?P<rest>.*)` 命名组
   重写返回 manifest JSON、`regex:true` 的 `/plain/.*` 命中 robots、可选组 `/opt/a` 生效，
   `/rx/a`/`/missing` 静态 404；测试后配置已还原。
+- 验证（preview 192.168.2.8，commit 9e942da）：`{file_path:path}` 捕获多段路径、
+  `{id:int}` 过滤非数字、`{id:uuid}` 校验 UUID，非法值均静态 404；测试后配置已还原。
 - 验证（preview 192.168.2.8，commit 9c0ce1d）：临时给 storage 站点启用 static+spa，并配置
   后端 rule `/robots.txt` 与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：
   `/robots.txt` 200 走后端、`/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json`

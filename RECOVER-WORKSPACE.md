@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `cec0295`。
+> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `9e942da`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -8,10 +8,11 @@
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
 - 当前分支：`master`（`feat/panel-issues` 已 fast-forward 合并）
-- 工作树：**干净**（`cec0295`）
+- 工作树：**干净**（`9e942da`）
 - 最新提交：
 
 ```text
+9e942da feat: match rewrites with FastAPI path converters
 cec0295 feat: support regex rewrites with named-group reuse
 9c0ce1d feat: route static sites by backend rules and add path rewrites
 9d016c0 fix(dashboard): remove advanced JSON and stop truncating values
@@ -64,7 +65,11 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   - systemd drop-in `access-log.conf`：`ReadWritePaths=/var/log/webgateway`
 - 最后检查：dashboard/gateway active；health `{"database":"up","schema_version":12,"status":"ok"}`；
   admin 的 `users_client_secrets=0`、`users_totp_pending=0`（TOTP 测试已清理）。
-- 2026-12-05 部署（commit `cec0295`，备份 `/opt/webgateway/backup/20261205T172147Z/`）：
+- 2026-12-05 部署（commit `9e942da`，备份 `/opt/webgateway/backup/20261205T174345Z/`）：
+  面板 asset `index-CSAlgM3P.js`；FastAPI 转换器实测（storage 站点临时配置）：
+  `{file_path:path}` 捕获多段、`{id:int}` 只匹配数字、`{id:uuid}` 校验 UUID，
+  `/items/abc` 与非法 UUID 均 404；测试后站点配置/后端已还原。
+- 先前部署（commit `cec0295`，备份 `/opt/webgateway/backup/20261205T172147Z/`）：
   面板 asset `index-08z18B64.js`；正则 rewrite 实测（storage 站点临时配置）：
   `/rx/(?P<name>[^/]+)/(?P<rest>.*)` → `/manifest.json?name={name}&rest={rest}` 返回 manifest JSON、
   `regex:true` 的 `/plain/.*` → `/robots.txt` 返回文本、可选组 `/opt/a` 生效；`/rx/a` 与
@@ -94,7 +99,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前 master（cec0295 + 本文档提交）：
+当前 master（9e942da + 本文档提交）：
 
 - gateway **130** tests
 - dashboard **53** tests（含 DB-gated 集成测试）
