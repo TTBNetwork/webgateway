@@ -1,38 +1,31 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `feat/panel-issues` 的 `c78eae6`。
-> 本恢复文档本身在该基线之后新增。
+> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `7b628af`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
 
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
-- 当前分支：`feat/panel-issues`
-- 工作树：**有未提交改动**（2026-12-05：L2 内容寻址去重、弱 ETag/Age 校正、面板 API 基址；
-  代码基线仍为 c78eae6）
+- 当前分支：`master`（`feat/panel-issues` 已 fast-forward 合并）
+- 工作树：**干净**（`7b628af`）
 - 最新提交：
 
 ```text
+7b628af docs: record cache dedupe, access log and hot reload
+9bc821b feat: add access log file sink and hot-reload env/machine id
+7c3cdbc feat: dedupe L2 cache bodies and correct cache age
+052f7f5 docs: add workspace recovery summary
 c78eae6 docs: record website rollback and cross-instance cache invalidation
 64d02d9 feat: add website version rollback and shared cache invalidation
 53ec1b1 docs: record disk serving and shared L2 cache
 00be80c feat: serve static assets from disk and add shared L2 cache
 70e4dca docs: record two-phase TOTP and precise cache invalidation
 1f50854 fix: require TOTP confirmation and invalidate cache precisely
-7d26b47 docs: record complete static hosting and disk asset mirror
-9cbca6e feat: complete static hosting and node asset mirror (S-1/S-2/S-3, PR-1/PR-3)
-426d41f docs: record static hosting minimum (S-1/S-2)
-aaf357c feat: serve site assets with static hosting (S-1/S-2)
-9ee42c7 docs: record E-01 custom error pages and site assets
-44d46a3 feat: add site assets and custom error pages (E-01)
 ```
 
-- 已 push 到 `origin/feat/panel-issues`。
-- 最近 CI 成功（c78eae6）：
-  <https://github.com/TTBNetwork/webgateway/actions/runs/47488384170>
-
-> 注意：仓库还有约 10 个早期 `feat/*` 分支未合并进 `master`；当前工作集中在 `feat/panel-issues`，尚未合并 master。
+- 已 push 到 `origin/master`（同时保留 `origin/feat/panel-issues` 指向同一提交）。
+- 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
 
@@ -81,7 +74,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前工作树（c78eae6 + 未提交改动）：
+当前 master（7b628af）：
 
 - gateway **120** tests
 - dashboard **48** tests（含 DB-gated 集成测试）
