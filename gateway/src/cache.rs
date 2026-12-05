@@ -3,9 +3,9 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        RwLock,
+        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -16,6 +16,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::metrics;
 
@@ -106,7 +107,7 @@ struct PersistedCache {
     entries: Vec<PersistedEntry>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct PersistedEntry {
     key: String,
     status: u16,
@@ -187,6 +188,8 @@ pub struct Cache {
     inner: RwLock<Inner>,
     /// Reloadable at runtime via SIGHUP (U-20).
     max_size: AtomicU64,
+    /// Optional shared on-disk L2 cache (U-23).
+    l2: RwLock<Option<Arc<L2Cache>>>,
 }
 
 impl Cache {
@@ -199,7 +202,24 @@ impl Cache {
                 next_token: 0,
             }),
             max_size: AtomicU64::new(max_size),
+            l2: RwLock::new(None),
         }
+    }
+
+    /// Enable the shared on-disk L2 cache. The directory can be on a shared
+    /// volume so multiple gateway instances see each other's entries.
+    pub fn enable_l2(&self, root: PathBuf) -> anyhow::Result<()> {
+        fs::create_dir_all(&root)
+            .with_context(|| format!("failed to create the L2 cache root {}", root.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).with_context(|| {
+                format!("failed to restrict the L2 cache root {}", root.display())
+            })?;
+        }
+        *self.l2.write().expect("cache L2 lock poisoned") = Some(Arc::new(L2Cache { root }));
+        Ok(())
     }
 
     /// Replace the capacity at runtime and evict LRU entries immediately.
@@ -231,6 +251,22 @@ impl Cache {
     }
 
     pub fn get_at(
+        &self,
+        key: &str,
+        request_headers: &HeaderMap,
+        now: Instant,
+    ) -> Option<CacheLookup> {
+        if let Some(lookup) = self.get_at_l1(key, request_headers, now) {
+            return Some(lookup);
+        }
+        if self.load_l2(key, request_headers) {
+            metrics::cache_l2_hit();
+            return self.get_at_l1(key, request_headers, now);
+        }
+        None
+    }
+
+    fn get_at_l1(
         &self,
         key: &str,
         request_headers: &HeaderMap,
@@ -377,7 +413,7 @@ impl Cache {
         inner.next_token = inner.next_token.wrapping_add(1);
         inner.size = inner.size.saturating_add(size);
         inner.order.push_back((key.clone(), token));
-        inner.entries.entry(key).or_default().push(Entry {
+        inner.entries.entry(key.clone()).or_default().push(Entry {
             response,
             stored: now,
             expires: now + ttl,
@@ -386,7 +422,9 @@ impl Cache {
             vary,
             token,
         });
+        drop(guard);
         metrics::cache_store();
+        self.store_l2(&key);
     }
 
     /// Drop the whole cache. Configuration reloads use [Cache::remove_hosts]
@@ -398,7 +436,11 @@ impl Cache {
         inner.entries.clear();
         inner.order.clear();
         inner.size = 0;
+        drop(guard);
         metrics::cache_clear();
+        if let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() {
+            l2.clear();
+        }
     }
 
     /// Drop every cached response whose key host belongs to `hosts`.
@@ -449,23 +491,79 @@ impl Cache {
                 removed_entries = removed_entries.saturating_add(variants.len() as u64);
             }
         }
-        if removed_keys.is_empty() {
-            return;
-        }
-
-        for key in &removed_keys {
-            if let Some(variants) = inner.entries.remove(key) {
-                for entry in variants {
-                    inner.size = inner.size.saturating_sub(entry.size);
+        if !removed_keys.is_empty() {
+            for key in &removed_keys {
+                if let Some(variants) = inner.entries.remove(key) {
+                    for entry in variants {
+                        inner.size = inner.size.saturating_sub(entry.size);
+                    }
                 }
             }
+            inner
+                .order
+                .retain(|(key, _)| !removed_keys.contains(key.as_str()));
+            for _ in 0..removed_entries {
+                metrics::cache_eviction();
+            }
         }
+        drop(guard);
+        if let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() {
+            l2.remove_hosts(hosts);
+        }
+    }
+
+    fn snapshot_key(&self, key: &str) -> Vec<PersistedEntry> {
+        let inner = self.inner.read().expect("cache lock poisoned");
+        let now = Instant::now();
+        let now_unix = unix_now();
         inner
-            .order
-            .retain(|(key, _)| !removed_keys.contains(key.as_str()));
-        for _ in 0..removed_entries {
-            metrics::cache_eviction();
+            .entries
+            .get(key)
+            .map(|variants| {
+                variants
+                    .iter()
+                    .map(|entry| persisted_entry(key, entry, now, now_unix))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn store_l2(&self, key: &str) {
+        let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() else {
+            return;
+        };
+        let entries = self.snapshot_key(key);
+        if entries.is_empty() {
+            return;
         }
+        let count = entries.len() as u64;
+        if let Err(error) = l2.store(key, &entries) {
+            event_l2_error(&error, "store");
+            return;
+        }
+        metrics::cache_l2_store(count);
+    }
+
+    fn load_l2(&self, key: &str, _request_headers: &HeaderMap) -> bool {
+        let Some(l2) = self.l2.read().expect("cache L2 lock poisoned").clone() else {
+            return false;
+        };
+        let entries = match l2.load(key) {
+            Ok(entries) => entries,
+            Err(error) => {
+                event_l2_error(&error, "load");
+                return false;
+            }
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        // Restoring inserts every variant; get_at_l1 then applies Vary and
+        // freshness for the incoming request.
+        self.restore(PersistedCache {
+            version: PERSIST_VERSION,
+            entries,
+        }) > 0
     }
 
     /// Occupancy snapshot used by the metrics endpoint.
@@ -641,6 +739,249 @@ impl Cache {
         }
         restored
     }
+}
+
+fn persisted_entry(key: &str, entry: &Entry, now: Instant, now_unix: u64) -> PersistedEntry {
+    let stored_unix = now_unix.saturating_sub(now.duration_since(entry.stored).as_secs());
+    let fresh_for = entry.expires.duration_since(entry.stored).as_secs();
+    let stale_for = entry.stale_expires.duration_since(entry.stored).as_secs();
+    PersistedEntry {
+        key: key.to_string(),
+        status: entry.response.status.as_u16(),
+        headers: entry
+            .response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str().to_string(), BASE64.encode(value.as_bytes())))
+            .collect(),
+        body: BASE64.encode(&entry.response.body),
+        etag: entry.response.etag.clone(),
+        stored_unix,
+        expires_unix: stored_unix.saturating_add(fresh_for),
+        stale_expires_unix: stored_unix.saturating_add(stale_for),
+        vary: entry
+            .vary
+            .0
+            .iter()
+            .map(|(name, values)| {
+                (
+                    name.as_str().to_string(),
+                    values
+                        .iter()
+                        .map(|value| BASE64.encode(value.as_bytes()))
+                        .collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// One variant in the shared L2 cache. The file name is a hash of the Vary
+/// key, so concurrent gateways never overwrite a different variant.
+#[derive(Serialize, Deserialize)]
+struct L2Entry {
+    version: u32,
+    entry: PersistedEntry,
+}
+
+const L2_VERSION: u32 = 1;
+
+struct L2Cache {
+    root: PathBuf,
+}
+
+impl L2Cache {
+    fn key_dir(&self, key: &str) -> PathBuf {
+        self.root.join(sha256_hex(key.as_bytes()))
+    }
+
+    fn store(&self, key: &str, entries: &[PersistedEntry]) -> anyhow::Result<()> {
+        let directory = self.key_dir(key);
+        fs::create_dir_all(&directory).context("failed to create an L2 key directory")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .context("failed to restrict the L2 key directory")?;
+        }
+        for entry in entries {
+            let name = format!("{}.json", vary_digest(&entry.vary));
+            let data = serde_json::to_vec(&L2Entry {
+                version: L2_VERSION,
+                entry: entry.clone(),
+            })
+            .context("failed to serialize an L2 cache entry")?;
+            write_private_atomic(&directory.join(name), &data)?;
+        }
+        Ok(())
+    }
+
+    fn load(&self, key: &str) -> anyhow::Result<Vec<PersistedEntry>> {
+        let directory = self.key_dir(key);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).context("failed to read the L2 key directory"),
+        };
+        let mut found = Vec::new();
+        for item in entries.flatten() {
+            if item.path().extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let data = match fs::read(item.path()) {
+                Ok(data) => data,
+                Err(_) => continue,
+            };
+            let Ok(entry) = serde_json::from_slice::<L2Entry>(&data) else {
+                continue;
+            };
+            if entry.version == L2_VERSION && entry.entry.key == key {
+                found.push(entry.entry);
+            }
+        }
+        Ok(found)
+    }
+
+    fn remove_hosts(&self, hosts: &HashSet<String>) {
+        let (targets, wildcard_suffixes) = host_selector(hosts);
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for item in entries.flatten() {
+            let path = item.path();
+            let Ok(file_type) = item.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let Some(key) = first_l2_key(&path) else {
+                continue;
+            };
+            if host_matches(&key, &targets, &wildcard_suffixes) {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+
+    fn clear(&self) {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for item in entries.flatten() {
+            let Ok(file_type) = item.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                let _ = fs::remove_dir_all(item.path());
+            } else {
+                let _ = fs::remove_file(item.path());
+            }
+        }
+    }
+}
+
+fn first_l2_key(directory: &Path) -> Option<String> {
+    let entries = fs::read_dir(directory).ok()?;
+    for item in entries.flatten() {
+        if item.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let data = fs::read(item.path()).ok()?;
+        let entry = serde_json::from_slice::<L2Entry>(&data).ok()?;
+        if entry.version == L2_VERSION {
+            return Some(entry.entry.key);
+        }
+    }
+    None
+}
+
+fn write_private_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+    let temporary = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&temporary, data).context("failed to write the L2 cache entry")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+            .context("failed to restrict the L2 cache entry")?;
+    }
+    fs::rename(&temporary, path).context("failed to publish the L2 cache entry")?;
+    Ok(())
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn vary_digest(vary: &[(String, Vec<String>)]) -> String {
+    let mut hasher = Sha256::new();
+    for (name, values) in vary {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        for value in values {
+            hasher.update(value.as_bytes());
+            hasher.update([0]);
+        }
+        hasher.update([1]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn host_selector(hosts: &HashSet<String>) -> (HashSet<String>, Vec<String>) {
+    let mut targets = HashSet::new();
+    let mut wildcard_suffixes = Vec::new();
+    for host in hosts {
+        let host = strip_port(host.trim())
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if let Some(suffix) = host.strip_prefix("*.") {
+            if !suffix.is_empty() {
+                wildcard_suffixes.push(format!(".{suffix}"));
+            }
+        } else if !host.is_empty() {
+            targets.insert(host);
+        }
+    }
+    (targets, wildcard_suffixes)
+}
+
+fn host_matches(key: &str, targets: &HashSet<String>, wildcard_suffixes: &[String]) -> bool {
+    let host = cache_key_host(key)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    targets.contains(&host)
+        || wildcard_suffixes
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+}
+
+fn event_l2_error(error: &anyhow::Error, action: &str) {
+    tracing::warn!(
+        action,
+        error = %format!("{error:#}"),
+        "shared L2 cache operation failed"
+    );
 }
 
 /// The host part of a `"host|path?query"` cache key, with any port removed.
@@ -944,6 +1285,35 @@ mod tests {
 
         let _ = fs::remove_file(path);
     }
+    #[test]
+    fn l2_cache_serves_cross_instance_entries_and_purges_hosts() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("webgateway-l2-{unique}"));
+
+        let first = Cache::new(1024);
+        first.enable_l2(root.clone()).unwrap();
+        insert_for_host(&first, "l2.example|/", b"cross-instance");
+
+        // A separate Cache instance reads through the shared L2 directory.
+        let second = Cache::new(1024);
+        second.enable_l2(root.clone()).unwrap();
+        let hit = second
+            .get("l2.example|/", &HeaderMap::new())
+            .expect("shared L2 hit");
+        assert_eq!(hit.response.body, Bytes::from_static(b"cross-instance"));
+
+        // Removing the host in one instance removes the shared L2 entry too.
+        first.remove_hosts(&HashSet::from(["l2.example".to_string()]));
+        let third = Cache::new(1024);
+        third.enable_l2(root.clone()).unwrap();
+        assert!(third.get("l2.example|/", &HeaderMap::new()).is_none());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn clear_removes_everything() {
         let cache = Cache::new(1024);

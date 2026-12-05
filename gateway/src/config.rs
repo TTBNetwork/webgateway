@@ -52,6 +52,8 @@ pub struct ServerConfig {
     pub cache_persist_path: Option<String>,
     /// How often the persistent cache snapshot is refreshed.
     pub cache_persist_interval_secs: u64,
+    /// Optional shared on-disk L2 cache directory; unset disables L2.
+    pub cache_dir: Option<String>,
     /// Optional root for the versioned on-disk mirror of website assets.
     /// Unset disables the disk mirror; assets are still served from memory.
     pub static_dir: Option<String>,
@@ -85,6 +87,7 @@ impl Default for ServerConfig {
             cache_max_size_bytes: 16 * 1024 * 1024,
             cache_persist_path: None,
             cache_persist_interval_secs: 60,
+            cache_dir: None,
             static_dir: None,
             max_connections: 4096,
             max_header_bytes: 32 * 1024,
@@ -197,6 +200,10 @@ impl Config {
             && !path.trim().is_empty()
         {
             config.server.cache_persist_path = Some(path);
+        }
+        if let Ok(path) = std::env::var("GATEWAY_CACHE_DIR") {
+            // An empty value explicitly disables the shared L2 cache.
+            config.server.cache_dir = Some(path.trim().to_string()).filter(|path| !path.is_empty());
         }
         if let Ok(path) = std::env::var("GATEWAY_STATIC_DIR") {
             // An empty value explicitly disables the disk mirror.

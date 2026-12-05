@@ -37,6 +37,8 @@ static CACHE_STORES: AtomicU64 = AtomicU64::new(0);
 static CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 static CACHE_REJECTED: AtomicU64 = AtomicU64::new(0);
 static CACHE_CLEARS: AtomicU64 = AtomicU64::new(0);
+static CACHE_L2_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_L2_STORES: AtomicU64 = AtomicU64::new(0);
 
 static STATIC_HITS: AtomicU64 = AtomicU64::new(0);
 static STATIC_NOT_MODIFIED: AtomicU64 = AtomicU64::new(0);
@@ -124,6 +126,14 @@ pub fn cache_clear() {
     bump(&CACHE_CLEARS);
 }
 
+pub fn cache_l2_hit() {
+    bump(&CACHE_L2_HITS);
+}
+
+pub fn cache_l2_store(entries: u64) {
+    CACHE_L2_STORES.fetch_add(entries, Ordering::Relaxed);
+}
+
 pub fn static_hit() {
     bump(&STATIC_HITS);
 }
@@ -191,6 +201,8 @@ pub(crate) struct Snapshot {
     cache_evictions: u64,
     cache_rejected: u64,
     cache_clears: u64,
+    cache_l2_hits: u64,
+    cache_l2_stores: u64,
     static_hits: u64,
     static_not_modified: u64,
     static_not_found: u64,
@@ -303,6 +315,16 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
         &mut out,
         "webgateway_cache_clears_total",
         snapshot.cache_clears,
+    );
+    counter(
+        &mut out,
+        "webgateway_cache_l2_hits_total",
+        snapshot.cache_l2_hits,
+    );
+    counter(
+        &mut out,
+        "webgateway_cache_l2_stores_total",
+        snapshot.cache_l2_stores,
     );
     counter(
         &mut out,
@@ -429,6 +451,8 @@ fn snapshot(state: &AppState) -> Snapshot {
         cache_evictions: CACHE_EVICTIONS.load(Ordering::Relaxed),
         cache_rejected: CACHE_REJECTED.load(Ordering::Relaxed),
         cache_clears: CACHE_CLEARS.load(Ordering::Relaxed),
+        cache_l2_hits: CACHE_L2_HITS.load(Ordering::Relaxed),
+        cache_l2_stores: CACHE_L2_STORES.load(Ordering::Relaxed),
         static_hits: STATIC_HITS.load(Ordering::Relaxed),
         static_not_modified: STATIC_NOT_MODIFIED.load(Ordering::Relaxed),
         static_not_found: STATIC_NOT_FOUND.load(Ordering::Relaxed),
@@ -530,6 +554,8 @@ mod tests {
             cache_evictions: 2,
             cache_rejected: 1,
             cache_clears: 1,
+            cache_l2_hits: 2,
+            cache_l2_stores: 3,
             static_hits: 5,
             static_not_modified: 2,
             static_not_found: 3,

@@ -22,6 +22,7 @@ use http_body::{Body, Frame, SizeHint};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use percent_encoding::percent_decode_str;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tracing::{Level, event};
 
 use crate::access;
@@ -167,7 +168,7 @@ pub async fn handle(
         );
     }
 
-    if let Some(response) = static_response(&state, &site, &request_log, &request) {
+    if let Some(response) = static_response(&state, &site, &request_log, &request).await {
         return response;
     }
 
@@ -636,7 +637,9 @@ pub async fn handle_h3(
         &uri,
         &headers,
         version,
-    ) {
+    )
+    .await
+    {
         return response;
     }
 
@@ -1050,16 +1053,19 @@ impl ContentCoding {
 /// The representation chosen for a static request.
 struct StaticSelection {
     asset: Arc<Asset>,
+    /// Database path of the selected representation (identity or .br/.gz).
+    path: String,
     content_type: String,
     content_encoding: Option<&'static str>,
     precompressed: bool,
 }
 
 impl StaticSelection {
-    fn identity(asset: Arc<Asset>) -> Self {
+    fn identity(asset: Arc<Asset>, path: String) -> Self {
         Self {
             content_type: asset.content_type.clone(),
             asset,
+            path,
             content_encoding: None,
             precompressed: false,
         }
@@ -1137,7 +1143,10 @@ fn select_static_asset(
     headers: &HeaderMap,
 ) -> Option<StaticSelection> {
     if path.ends_with(".br") || path.ends_with(".gz") {
-        return assets.get(path).cloned().map(StaticSelection::identity);
+        return assets
+            .get(path)
+            .cloned()
+            .map(|asset| StaticSelection::identity(asset, path.to_string()));
     }
 
     let accepted = AcceptedEncodings::parse(headers);
@@ -1154,6 +1163,7 @@ fn select_static_asset(
             );
             return Some(StaticSelection {
                 asset,
+                path: variant_path,
                 content_type,
                 content_encoding: Some(coding.token()),
                 precompressed: true,
@@ -1161,7 +1171,10 @@ fn select_static_asset(
         }
     }
 
-    assets.get(path).cloned().map(StaticSelection::identity)
+    assets
+        .get(path)
+        .cloned()
+        .map(|asset| StaticSelection::identity(asset, path.to_string()))
 }
 
 /// Parse a single `Range` header value. Multi-range requests are rejected as
@@ -1266,7 +1279,7 @@ fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
 
 /// Serve a site asset for GET/HEAD when [static] is enabled. Returns None for
 /// other methods so proxies with a backend can still handle them.
-fn static_response(
+async fn static_response(
     state: &AppState,
     site: &Site,
     request_log: &access::RequestLog,
@@ -1281,9 +1294,10 @@ fn static_response(
         request.headers(),
         request.version(),
     )
+    .await
 }
 
-pub(crate) fn static_response_parts(
+pub(crate) async fn static_response_parts(
     state: &AppState,
     site: &Site,
     request_log: &access::RequestLog,
@@ -1407,7 +1421,11 @@ pub(crate) fn static_response_parts(
             let body = if is_head {
                 full_gateway_body(Bytes::new())
             } else {
-                full_gateway_body(asset.content.clone())
+                let bytes = static_file_body(site, &selection, None)
+                    .await
+                    .filter(|bytes| bytes.len() == asset.content.len())
+                    .unwrap_or_else(|| asset.content.clone());
+                full_gateway_body(bytes)
             };
             let mut response = Response::new(body);
             *response.status_mut() = StatusCode::OK;
@@ -1438,7 +1456,11 @@ pub(crate) fn static_response_parts(
                 full_gateway_body(Bytes::new())
             } else {
                 // The parser clamps the range to the representation length.
-                full_gateway_body(asset.content.slice(start as usize..end as usize + 1))
+                let bytes = static_file_body(site, &selection, Some((start, end)))
+                    .await
+                    .filter(|bytes| bytes.len() as u64 == length)
+                    .unwrap_or_else(|| asset.content.slice(start as usize..end as usize + 1));
+                full_gateway_body(bytes)
             };
             let mut response = Response::new(body);
             *response.status_mut() = StatusCode::PARTIAL_CONTENT;
@@ -1486,6 +1508,38 @@ pub(crate) fn static_response_parts(
             );
             Some(response)
         }
+    }
+}
+
+/// Read the selected representation from the versioned disk mirror when the
+/// site was published there. Returns None when disk serving is disabled or the
+/// file is missing/changed, so the in-memory asset remains a safe fallback.
+async fn static_file_body(
+    site: &Site,
+    selection: &StaticSelection,
+    range: Option<(u64, u64)>,
+) -> Option<Bytes> {
+    let base = site.published_dir.as_ref()?;
+    let relative = selection.path.trim_start_matches('/');
+    if relative.is_empty()
+        || relative
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == ".." || segment.contains('\\'))
+    {
+        return None;
+    }
+    let mut file = tokio::fs::File::open(base.join(relative)).await.ok()?;
+    if let Some((start, end)) = range {
+        let length = end.checked_sub(start)?.checked_add(1)?;
+        let length = usize::try_from(length).ok()?;
+        file.seek(std::io::SeekFrom::Start(start)).await.ok()?;
+        let mut buffer = vec![0u8; length];
+        file.read_exact(&mut buffer).await.ok()?;
+        Some(Bytes::from(buffer))
+    } else {
+        let mut buffer = Vec::new();
+        file.read_to_end(&mut buffer).await.ok()?;
+        Some(Bytes::from(buffer))
     }
 }
 
