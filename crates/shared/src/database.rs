@@ -43,6 +43,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "configurations",
     "users",
     "users_client_secrets",
+    "users_totp_pending",
     "web_log",
     "dns_providers",
     "certificates",
@@ -502,6 +503,7 @@ mod tests {
     const MIGRATION_SQL_8: &str = include_str!("../migrations/0008_panel_followups.sql");
     const MIGRATION_SQL_9: &str = include_str!("../migrations/0009_audit_logs.sql");
     const MIGRATION_SQL_10: &str = include_str!("../migrations/0010_website_assets.sql");
+    const MIGRATION_SQL_11: &str = include_str!("../migrations/0011_totp_pending.sql");
 
     #[test]
     fn schema_version_is_positive() {
@@ -568,6 +570,21 @@ mod tests {
                 .trim_end()
                 .ends_with("SELECT wg_mark_schema_version(10);")
         );
+        assert!(
+            MIGRATION_SQL_11
+                .trim_end()
+                .ends_with("SELECT wg_mark_schema_version(11);")
+        );
+    }
+
+    #[test]
+    fn totp_pending_migration_is_ready() {
+        assert!(MIGRATION_SQL_11.contains("CREATE TABLE users_totp_pending"));
+        assert!(MIGRATION_SQL_11.contains("PRIMARY KEY"));
+        assert!(MIGRATION_SQL_11.contains("ON DELETE CASCADE"));
+        assert!(MIGRATION_SQL_11.contains("attempts   INTEGER NOT NULL DEFAULT 0"));
+        assert!(MIGRATION_SQL_11.contains("expires_at TIMESTAMPTZ NOT NULL"));
+        assert!(schema_version() >= 11);
     }
 
     #[test]

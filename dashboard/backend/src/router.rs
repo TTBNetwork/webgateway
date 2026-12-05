@@ -78,6 +78,7 @@ pub fn router(
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/totp/status", get(totp_status))
         .route("/api/auth/totp/bind", post(bind_totp).delete(unbind_totp))
+        .route("/api/auth/totp/confirm", post(confirm_totp))
         .route("/api/websites/{id}/assets", get(list_website_assets))
         .route(
             "/api/websites/{id}/assets/{*path}",
@@ -781,6 +782,9 @@ async fn totp_status(
     Ok(Json(json!(status)))
 }
 
+/// Phase 1 of the two-phase binding: stage a candidate secret and return the
+/// enrollment material. The response explicitly reports bound:false because
+/// the active secret is not replaced until /api/auth/totp/confirm succeeds.
 async fn bind_totp(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -788,14 +792,42 @@ async fn bind_totp(
     if user.role == "service" {
         return Err(bad_request("service tokens cannot bind a TOTP secret"));
     }
-    let (secret, otpauth_url) = auth::bind_totp(&state.database, &user.id, &user.username)
+    let challenge = auth::bind_totp(&state.database, &user.id, &user.username)
         .await
         .map_err(internal)?;
     Ok(Json(json!({
-        "bound": true,
-        "secret": secret,
-        "otpauth_url": otpauth_url,
+        "bound": false,
+        "secret": challenge.secret,
+        "otpauth_url": challenge.otpauth_url,
+        "expires_at": challenge.expires_at,
+        "qr_svg": challenge.qr_svg,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfirmTotpRequest {
+    code: String,
+}
+
+/// Phase 2 of the two-phase binding: verify a code from the staged secret,
+/// then atomically replace users_client_secrets and drop the pending row.
+async fn confirm_totp(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(payload): Json<ConfirmTotpRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role == "service" {
+        return Err(bad_request("service tokens cannot confirm a TOTP secret"));
+    }
+    match auth::confirm_totp(&state.database, &user.id, &payload.code)
+        .await
+        .map_err(internal)?
+    {
+        auth::TotpConfirmOutcome::Bound => Ok(Json(json!({ "bound": true }))),
+        outcome => Err(bad_request(
+            outcome.message().unwrap_or("invalid TOTP code"),
+        )),
+    }
 }
 
 async fn unbind_totp(

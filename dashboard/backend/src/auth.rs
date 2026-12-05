@@ -483,6 +483,13 @@ pub async fn reset_totp(database: &Database, id: &str) -> anyhow::Result<Option<
         .execute(&mut *tx)
         .await
         .context("failed to clear the self-service TOTP secret")?;
+    // A half-finished self-service enrollment must not survive the reset
+    // either: the candidate secret would otherwise still be confirmable.
+    sqlx::query("DELETE FROM users_totp_pending WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .context("failed to clear the pending TOTP binding")?;
     tx.commit()
         .await
         .context("failed to commit the TOTP reset")?;
@@ -520,47 +527,244 @@ pub async fn totp_status(database: &Database, user_id: &str) -> anyhow::Result<T
     })
 }
 
-/// Create (or rotate) the user's independent client TOTP secret. Returns the
-/// base32 secret exactly once plus an otpauth:// URI for authenticator apps.
+/// Lifetime of a staged (unconfirmed) TOTP binding.
+const TOTP_BIND_TTL_MINUTES: i64 = 10;
+/// Wrong codes accepted for one pending binding before it is discarded.
+pub const TOTP_BIND_MAX_ATTEMPTS: i32 = 5;
+
+/// A staged TOTP binding returned by POST /api/auth/totp/bind. Nothing becomes
+/// active until POST /api/auth/totp/confirm verifies a code from the new secret.
+#[derive(Debug, Clone, Serialize)]
+pub struct TotpBindChallenge {
+    pub secret: String,
+    pub otpauth_url: String,
+    pub expires_at: String,
+    pub qr_svg: String,
+}
+
+/// Outcome of POST /api/auth/totp/confirm. Every non-bound outcome is a client
+/// error with a stable message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpConfirmOutcome {
+    Bound,
+    NoPending,
+    Expired,
+    InvalidCode,
+    TooManyAttempts,
+}
+
+impl TotpConfirmOutcome {
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Bound => None,
+            Self::NoPending => Some("no pending TOTP binding"),
+            Self::Expired => Some("binding expired"),
+            Self::InvalidCode => Some("invalid TOTP code"),
+            Self::TooManyAttempts => Some("too many attempts"),
+        }
+    }
+}
+
+/// Start a two-phase TOTP binding: seal a fresh candidate secret into
+/// users_totp_pending (10 minute TTL, zero attempts) and return the enrollment
+/// material. users_client_secrets is deliberately untouched, so the current
+/// authenticator keeps working until the new one is confirmed.
 pub async fn bind_totp(
     database: &Database,
     user_id: &str,
     username: &str,
-) -> anyhow::Result<(String, String)> {
+) -> anyhow::Result<TotpBindChallenge> {
     let secret = new_totp_secret()?;
     let sealed = shared::crypto::seal(&secret)?;
+    let otpauth_url = totp_otpauth_url(&secret, username);
+    let qr_svg = totp_qr_svg(&otpauth_url)?;
+
+    // One pending binding per user: a new bind replaces the previous candidate
+    // (including its attempt counter) instead of accumulating stale secrets.
+    let row = sqlx::query(
+        "INSERT INTO users_totp_pending (user_id, secret, attempts, created_at, expires_at)
+         VALUES ($1, $2, 0, now(), now() + make_interval(mins => $3))
+         ON CONFLICT (user_id) DO UPDATE
+            SET secret = EXCLUDED.secret,
+                attempts = 0,
+                created_at = now(),
+                expires_at = EXCLUDED.expires_at
+         RETURNING to_char(expires_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at",
+    )
+    .bind(user_id)
+    .bind(&sealed)
+    .bind(TOTP_BIND_TTL_MINUTES as i32)
+    .fetch_one(database.pool())
+    .await
+    .context("failed to stage the TOTP binding")?;
+
+    Ok(TotpBindChallenge {
+        secret,
+        otpauth_url,
+        expires_at: row.try_get("expires_at")?,
+        qr_svg,
+    })
+}
+
+/// Finish a two-phase TOTP binding. On success the previous client secret is
+/// replaced by the pending one and the pending row is removed, all in one
+/// transaction. Failed codes increment the pending attempt counter; reaching
+/// TOTP_BIND_MAX_ATTEMPTS discards the pending binding.
+pub async fn confirm_totp(
+    database: &Database,
+    user_id: &str,
+    code: &str,
+) -> anyhow::Result<TotpConfirmOutcome> {
     let mut tx = database
         .pool()
         .begin()
         .await
-        .context("failed to start the TOTP binding transaction")?;
-    // One bound device at a time: rebinding rotates the previous secret so a
-    // lost device can be replaced from Settings without an administrator.
+        .context("failed to start the TOTP confirmation transaction")?;
+
+    // FOR UPDATE serializes concurrent confirmations for the same user so the
+    // attempt counter cannot be bypassed by parallel requests.
+    let row = sqlx::query(
+        "SELECT secret, attempts, expires_at <= now() AS expired
+           FROM users_totp_pending
+          WHERE user_id = $1
+          FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("failed to load the pending TOTP binding")?;
+
+    let Some(row) = row else {
+        tx.rollback()
+            .await
+            .context("failed to roll back the TOTP confirmation")?;
+        return Ok(TotpConfirmOutcome::NoPending);
+    };
+
+    let sealed: String = row.try_get("secret")?;
+    let attempts: i32 = row.try_get("attempts")?;
+    let expired: bool = row.try_get("expired")?;
+
+    if expired || attempts >= TOTP_BIND_MAX_ATTEMPTS {
+        delete_pending_totp(&mut tx, user_id).await?;
+        tx.commit()
+            .await
+            .context("failed to commit the TOTP confirmation cleanup")?;
+        return Ok(if expired {
+            TotpConfirmOutcome::Expired
+        } else {
+            TotpConfirmOutcome::TooManyAttempts
+        });
+    }
+
+    let secret =
+        shared::crypto::open(&sealed).context("failed to decrypt the pending TOTP secret")?;
+    let Some(step) = verify_totp_step(&secret, code) else {
+        let attempts: i32 = sqlx::query_scalar(
+            "UPDATE users_totp_pending
+                SET attempts = attempts + 1
+              WHERE user_id = $1
+              RETURNING attempts",
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .context("failed to record a failed TOTP confirmation")?;
+        if attempts >= TOTP_BIND_MAX_ATTEMPTS {
+            delete_pending_totp(&mut tx, user_id).await?;
+            tx.commit()
+                .await
+                .context("failed to commit the TOTP confirmation cleanup")?;
+            return Ok(TotpConfirmOutcome::TooManyAttempts);
+        }
+        tx.commit()
+            .await
+            .context("failed to commit the failed TOTP confirmation")?;
+        return Ok(TotpConfirmOutcome::InvalidCode);
+    };
+
+    // Consume the confirmed step so the same code cannot immediately be used
+    // again for a login. Later steps remain valid.
+    sqlx::query(
+        "UPDATE users
+            SET last_totp_step = GREATEST(COALESCE(last_totp_step, 0), $2)
+          WHERE id = $1",
+    )
+    .bind(user_id)
+    .bind(step as i64)
+    .execute(&mut *tx)
+    .await
+    .context("failed to mark the confirmed TOTP step as used")?;
+
+    // One bound device at a time: the verified candidate replaces the previous
+    // client secret. users.totp_secret (bootstrap/mnt) is never touched.
     sqlx::query("DELETE FROM users_client_secrets WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await
         .context("failed to clear the previous TOTP secret")?;
+    let sealed = shared::crypto::seal(&secret)?;
     sqlx::query("INSERT INTO users_client_secrets (user_id, secret) VALUES ($1, $2)")
         .bind(user_id)
         .bind(&sealed)
         .execute(&mut *tx)
         .await
-        .context("failed to store the TOTP secret")?;
+        .context("failed to store the confirmed TOTP secret")?;
+    delete_pending_totp(&mut tx, user_id).await?;
     tx.commit()
         .await
-        .context("failed to commit the TOTP binding")?;
-    Ok((secret.clone(), totp_otpauth_url(&secret, username)))
+        .context("failed to commit the TOTP confirmation")?;
+    event!(Level::INFO, user = %user_id, "dashboard TOTP binding confirmed");
+    Ok(TotpConfirmOutcome::Bound)
+}
+
+async fn delete_pending_totp(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM users_totp_pending WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await
+        .context("failed to remove the pending TOTP binding")?;
+    Ok(())
+}
+
+/// Render the otpauth URI as an SVG QR code (~220 px, dark modules on white
+/// with a quiet zone). The qrcode crate escapes all emitted markup.
+fn totp_qr_svg(otpauth_url: &str) -> anyhow::Result<String> {
+    use qrcode::{QrCode, render::svg};
+
+    let code = QrCode::new(otpauth_url.as_bytes()).map_err(|error| {
+        anyhow::anyhow!("failed to encode the otpauth URI as a QR code: {error}")
+    })?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(220, 220)
+        .dark_color(svg::Color("#111827"))
+        .light_color(svg::Color("#ffffff"))
+        .quiet_zone(true)
+        .build())
 }
 
 /// Remove the independent client TOTP secret. The bootstrap secret in
-/// users.totp_secret remains valid, so the user is never locked out.
+/// users.totp_secret remains valid, so the user is never locked out. An
+/// unconfirmed binding is discarded at the same time.
 pub async fn unbind_totp(database: &Database, user_id: &str) -> anyhow::Result<bool> {
+    let mut tx = database
+        .pool()
+        .begin()
+        .await
+        .context("failed to start the TOTP unbind transaction")?;
     let result = sqlx::query("DELETE FROM users_client_secrets WHERE user_id = $1")
         .bind(user_id)
-        .execute(database.pool())
+        .execute(&mut *tx)
         .await
         .context("failed to remove the TOTP secret")?;
+    delete_pending_totp(&mut tx, user_id).await?;
+    tx.commit()
+        .await
+        .context("failed to commit the TOTP unbind")?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -775,6 +979,49 @@ mod tests {
         assert!(url.contains("secret=JBSWY3DPEHPK3PXP"));
         assert!(url.contains("issuer=WebGateway"));
         assert!(url.contains("digits=6"));
+    }
+
+    #[test]
+    fn confirm_outcomes_map_to_stable_client_messages() {
+        assert_eq!(TotpConfirmOutcome::Bound.message(), None);
+        assert_eq!(
+            TotpConfirmOutcome::NoPending.message(),
+            Some("no pending TOTP binding")
+        );
+        assert_eq!(
+            TotpConfirmOutcome::Expired.message(),
+            Some("binding expired")
+        );
+        assert_eq!(
+            TotpConfirmOutcome::InvalidCode.message(),
+            Some("invalid TOTP code")
+        );
+        assert_eq!(
+            TotpConfirmOutcome::TooManyAttempts.message(),
+            Some("too many attempts")
+        );
+        assert_eq!(TOTP_BIND_MAX_ATTEMPTS, 5);
+    }
+
+    #[test]
+    fn renders_a_svg_qr_code_for_the_otpauth_uri() {
+        let url = totp_otpauth_url("JBSWY3DPEHPK3PXP", "ops+admin@example.com");
+        let svg = totp_qr_svg(&url).unwrap();
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.contains("fill=\"#111827\""));
+        assert!(svg.contains("fill=\"#ffffff\""));
+        assert!(svg.contains("<path"));
+        let width: u32 = svg
+            .split("width=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        assert!((220..=260).contains(&width), "unexpected QR width {width}");
+        // The URI text is encoded as modules, never embedded as markup.
+        assert!(!svg.contains("otpauth://"));
     }
 
     #[test]

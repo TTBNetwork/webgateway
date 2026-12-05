@@ -27,6 +27,8 @@ struct WebsiteRow {
     id: String,
     name: Option<String>,
     hosts: Vec<String>,
+    /// Per-site revision; asset changes bump websites.updated_at too.
+    updated_at: String,
     ports: Vec<i32>,
     backends: String,
     config: String,
@@ -145,6 +147,7 @@ pub async fn sync_once(
 
     let websites = sqlx::query_as::<_, WebsiteRow>(
         "SELECT id, name, hosts,
+                updated_at::text AS updated_at,
                 ARRAY(SELECT x::int FROM unnest(ports) AS x)::int[] AS ports,
                 backends::text AS backends,
                 config::text AS config
@@ -290,6 +293,7 @@ pub async fn sync_once(
             upstream_tls,
             config.connect,
         );
+        site.updated_at = row.updated_at;
         site.error_pages = error_pages;
         site.assets = assets_by_site.remove(&site.id).unwrap_or_default();
         site.static_config = config.r#static.sanitized();

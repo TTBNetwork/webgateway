@@ -21,7 +21,11 @@ const totp = ref<TotpStatus | null>(null)
 const totpError = ref('')
 const bindResult = ref<TotpBindResult | null>(null)
 const bindOpen = ref(false)
+const bindCode = ref('')
+const bindError = ref('')
+const bindNotice = ref('')
 const binding = ref(false)
+const confirming = ref(false)
 const unbinding = ref(false)
 const activeSection = ref('appearance')
 const promptDismissed = ref(readPromptDismissed())
@@ -100,11 +104,14 @@ async function loadTotp(): Promise<void> {
 async function beginBind(): Promise<void> {
   binding.value = true
   totpError.value = ''
+  bindError.value = ''
+  bindNotice.value = ''
+  bindCode.value = ''
   try {
+    // Phase 1 only stages the secret: the account stays unbound until the user
+    // enters a code from the new secret in confirmTotp().
     bindResult.value = await api.bindTotp()
     bindOpen.value = true
-    promptDismissed.value = true
-    await loadTotp()
   } catch (reason) {
     totpError.value = errorMessage(reason)
   } finally {
@@ -112,10 +119,39 @@ async function beginBind(): Promise<void> {
   }
 }
 
+async function confirmTotp(): Promise<void> {
+  if (!bindResult.value) return
+  const code = bindCode.value.replace(/\s+/g, '')
+  if (!/^\d{6}$/.test(code)) {
+    bindError.value = t('settings.totpCodeInvalid')
+    return
+  }
+  confirming.value = true
+  bindError.value = ''
+  try {
+    await api.confirmTotp(code)
+    bindOpen.value = false
+    bindResult.value = null
+    bindCode.value = ''
+    promptDismissed.value = true
+    bindNotice.value = ''
+    await loadTotp()
+    notifySuccess(t('settings.totpBoundMsg'))
+  } catch (reason) {
+    // Keep the modal open so the user can retry with the current code.
+    bindError.value = errorMessage(reason)
+  } finally {
+    confirming.value = false
+  }
+}
+
 function closeBind(): void {
   bindOpen.value = false
   bindResult.value = null
-  notifySuccess(t('settings.totpBoundMsg'))
+  bindCode.value = ''
+  bindError.value = ''
+  // Closing without confirming is not a successful bind: no bound toast.
+  bindNotice.value = t('settings.totpBindCancelled')
 }
 
 async function unbindTotp(): Promise<void> {
@@ -124,6 +160,7 @@ async function unbindTotp(): Promise<void> {
   totpError.value = ''
   try {
     await api.unbindTotp()
+    bindNotice.value = ''
     await loadTotp()
     notifySuccess(t('settings.totpUnboundMsg'))
   } catch (reason) {
@@ -340,6 +377,7 @@ function setLocale(locale: 'zh' | 'en'): void {
               {{ t('settings.totpEnrolledAt') }} {{ formatDate(totp.enrolled_at) }} ·
               {{ t('settings.totpDevices', { count: totp.devices }) }}
             </p>
+            <p v-if="bindNotice" class="settings-meta muted small-text">{{ bindNotice }}</p>
             <p v-if="totpError" class="form-error">{{ totpError }}</p>
           </template>
         </section>
@@ -376,6 +414,14 @@ function setLocale(locale: 'zh' | 'en'): void {
     <AppModal v-if="bindOpen && bindResult" :title="t('settings.totp')" @close="closeBind">
       <p class="muted small-text">{{ t('settings.totpCopyHint') }}</p>
 
+      <div class="settings-qr-wrap">
+        <div class="settings-qr" v-html="bindResult.qr_svg"></div>
+        <p class="muted small-text">{{ t('settings.totpScanHint') }}</p>
+        <p class="muted small-text">
+          {{ t('settings.totpExpires') }} {{ formatDate(bindResult.expires_at) }}
+        </p>
+      </div>
+
       <div class="settings-secret">
         <span class="field-label">{{ t('settings.totpSecret') }}</span>
         <div class="settings-secret-row">
@@ -397,11 +443,78 @@ function setLocale(locale: 'zh' | 'en'): void {
         </div>
       </div>
 
+      <div class="settings-secret">
+        <label class="field-label" for="totp-confirm-code">{{ t('settings.totpCode') }}</label>
+        <div class="settings-secret-row">
+          <input
+            id="totp-confirm-code"
+            v-model="bindCode"
+            class="input settings-code-input"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+            :placeholder="t('settings.totpCodePlaceholder')"
+            :disabled="confirming"
+            @keyup.enter="confirmTotp"
+          />
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="confirming || !bindCode"
+            @click="confirmTotp"
+          >
+            {{ confirming ? t('settings.totpConfirming') : t('settings.totpConfirm') }}
+          </button>
+        </div>
+        <p class="muted small-text">{{ t('settings.totpCodeHint') }}</p>
+        <p v-if="bindError" class="form-error">{{ bindError }}</p>
+      </div>
+
       <template #footer>
-        <button class="btn primary" type="button" @click="closeBind">
-          {{ t('common.close') }}
+        <button class="btn" type="button" :disabled="confirming" @click="closeBind">
+          {{ t('common.cancel') }}
+        </button>
+        <button
+          class="btn primary"
+          type="button"
+          :disabled="confirming || !bindCode"
+          @click="confirmTotp"
+        >
+          {{ confirming ? t('settings.totpConfirming') : t('settings.totpConfirm') }}
         </button>
       </template>
     </AppModal>
   </div>
 </template>
+
+<style scoped>
+.settings-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.settings-qr {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  line-height: 0;
+}
+
+.settings-qr :deep(svg) {
+  width: 220px;
+  height: auto;
+  max-width: 100%;
+}
+
+.settings-code-input {
+  max-width: 180px;
+  font-family: var(--mono);
+  font-size: 18px;
+  letter-spacing: 0.2em;
+  text-align: center;
+}
+</style>

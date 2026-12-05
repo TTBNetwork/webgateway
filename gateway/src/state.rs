@@ -434,9 +434,18 @@ impl AppState {
     }
 
     pub fn apply_config(&self, routing: Arc<Routing>, certs: Arc<CertStore>) {
-        self.cache.clear();
+        // Capture the routing that is being replaced so only the hosts whose
+        // configuration changed lose their cached responses. A certificate-only
+        // sync rebuilds an identical routing table and keeps the cache intact.
+        let changed = {
+            let current = self.routing.read().expect("routing lock poisoned");
+            changed_hosts(&current, &routing)
+        };
         *self.routing.write().expect("routing lock poisoned") = routing;
         *self.certs.write().expect("certificate store lock poisoned") = certs;
+        if !changed.is_empty() {
+            self.cache.remove_hosts(&changed);
+        }
 
         // CA files may have changed on disk; keep the default client and
         // rebuild per-site clients lazily on the next request.
@@ -458,8 +467,9 @@ impl AppState {
         clients.insert(default_profile, default_clients);
     }
 
-    /// Load the cache snapshot after the initial configuration sync, which
-    /// clears the in-memory cache.
+    /// Load the cache snapshot after the initial configuration sync. The
+    /// initial sync starts from empty routing, so it does not invalidate
+    /// anything the snapshot is about to restore.
     pub fn load_cache(&self) -> anyhow::Result<usize> {
         match self.cache_persist_path() {
             Some(path) => self.cache.load_from_path(&path),
@@ -899,6 +909,9 @@ pub struct Site {
     pub id: String,
     pub name: Option<String>,
     pub hosts: Vec<String>,
+    /// Database revision of this website (and, through the asset trigger, of
+    /// its assets). Used to invalidate only the cache entries a reload changed.
+    pub updated_at: String,
     pub ports: Vec<u16>,
     pub backends: Vec<Backend>,
     pub headers: ProxyHeaders,
@@ -940,6 +953,7 @@ impl Site {
             id,
             name,
             hosts,
+            updated_at: String::new(),
             ports,
             backends,
             headers,
@@ -1114,6 +1128,99 @@ impl Routing {
         }
         sites
     }
+
+    /// Map each configured host pattern to the id of the site serving it.
+    ///
+    /// Wildcard patterns are kept in their `*.example.com` form. Exact hosts
+    /// come from the lookup table, so a duplicated host reports the site that
+    /// actually wins routing; wildcards keep the first match, like `lookup`.
+    fn host_site_ids(&self) -> HashMap<String, String> {
+        let mut map = HashMap::with_capacity(self.exact.len() + self.wildcard.len());
+        for (host, site) in &self.exact {
+            map.insert(host.clone(), site.id.clone());
+        }
+        for (suffix, site) in &self.wildcard {
+            map.entry(format!("*{suffix}"))
+                .or_insert_with(|| site.id.clone());
+        }
+        map
+    }
+}
+
+/// The part of a site that decides whether its cached responses are stale.
+struct SiteRevision {
+    updated_at: String,
+    hosts: Vec<String>,
+}
+
+fn site_revisions(routing: &Routing) -> HashMap<String, SiteRevision> {
+    routing
+        .sites()
+        .into_iter()
+        .map(|site| {
+            (
+                site.id.clone(),
+                SiteRevision {
+                    updated_at: site.updated_at.clone(),
+                    hosts: site.hosts.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn add_normalized_hosts(target: &mut HashSet<String>, hosts: &[String]) {
+    for host in hosts {
+        let host = normalize_host(host);
+        if !host.is_empty() {
+            target.insert(host);
+        }
+    }
+}
+
+/// Hosts whose cached responses must be dropped when `old` is replaced by
+/// `new`.
+///
+/// A host is invalidated when its site's `updated_at` changed, when its site
+/// disappeared, or when it now routes to a different site. New hosts (and the
+/// initial sync from an empty routing table) have no cached responses yet, so
+/// they never cause a removal.
+fn changed_hosts(old: &Routing, new: &Routing) -> HashSet<String> {
+    let old_sites = site_revisions(old);
+    let new_sites = site_revisions(new);
+    let old_hosts = old.host_site_ids();
+    let new_hosts = new.host_site_ids();
+    let mut changed = HashSet::new();
+
+    for (id, old_site) in &old_sites {
+        match new_sites.get(id) {
+            Some(new_site) if new_site.updated_at != old_site.updated_at => {
+                add_normalized_hosts(&mut changed, &old_site.hosts);
+            }
+            None => add_normalized_hosts(&mut changed, &old_site.hosts),
+            _ => {}
+        }
+    }
+
+    for (host, old_id) in &old_hosts {
+        match new_hosts.get(host) {
+            // The host now belongs to a different site, or stopped routing.
+            Some(new_id) if new_id != old_id => {
+                changed.insert(host.clone());
+            }
+            None => {
+                changed.insert(host.clone());
+            }
+            _ => {}
+        }
+    }
+    for (host, new_id) in &new_hosts {
+        if old_hosts.get(host).is_some_and(|old_id| old_id != new_id) {
+            changed.insert(host.clone());
+        }
+    }
+
+    changed
 }
 
 pub struct CertStore {
@@ -1253,6 +1360,28 @@ mod tests {
         ))
     }
 
+    fn site_with_revision(id: &str, hosts: &[&str], updated_at: &str) -> Arc<Site> {
+        let mut site = Site::new(
+            id.to_string(),
+            None,
+            hosts.iter().map(|host| (*host).to_string()).collect(),
+            vec![80],
+            vec![backend("http://127.0.0.1:9001", None)],
+            ProxyHeaders::defaults(),
+            ClientIpMode::Raw,
+            CacheConfig::default(),
+            HealthCheckConfig::default(),
+            None,
+            None,
+        );
+        site.updated_at = updated_at.to_string();
+        Arc::new(site)
+    }
+
+    fn hosts(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
     #[test]
     fn normalizes_host_and_strips_ports() {
         assert_eq!(normalize_host("Example.COM:443"), "example.com");
@@ -1278,6 +1407,92 @@ mod tests {
         assert!(routing.lookup("other.example.com").is_some());
         assert!(routing.lookup("a.b.example.com").is_none());
         assert!(routing.lookup("example.org").is_none());
+    }
+
+    #[test]
+    fn initial_sync_does_not_invalidate_anything() {
+        let new = Routing::build(vec![site_with_revision(
+            "site",
+            &["example.com", "www.example.com"],
+            "2024-01-01 00:00:00+00",
+        )]);
+
+        assert!(changed_hosts(&Routing::default(), &new).is_empty());
+    }
+
+    #[test]
+    fn identical_routing_keeps_the_cache_intact() {
+        let old = Routing::build(vec![
+            site_with_revision("a", &["a.test", "www.a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+        // A certificate-only sync rebuilds the same sites with the same
+        // revisions.
+        let new = Routing::build(vec![
+            site_with_revision("a", &["a.test", "www.a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+
+        assert!(changed_hosts(&old, &new).is_empty());
+    }
+
+    #[test]
+    fn a_new_site_does_not_invalidate_existing_hosts() {
+        let old = Routing::build(vec![site_with_revision("a", &["a.test"], "1")]);
+        let new = Routing::build(vec![
+            site_with_revision("a", &["a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+
+        assert!(changed_hosts(&old, &new).is_empty());
+    }
+
+    #[test]
+    fn site_revision_change_invalidates_all_of_its_hosts() {
+        let old = Routing::build(vec![
+            site_with_revision("a", &["a.test", "www.a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+        let new = Routing::build(vec![
+            site_with_revision("a", &["a.test", "www.a.test"], "2"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+
+        assert_eq!(changed_hosts(&old, &new), hosts(&["a.test", "www.a.test"]));
+    }
+
+    #[test]
+    fn removed_site_invalidates_its_old_hosts() {
+        let old = Routing::build(vec![
+            site_with_revision("a", &["a.test", "www.a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+        let new = Routing::build(vec![site_with_revision("b", &["b.test"], "1")]);
+
+        assert_eq!(changed_hosts(&old, &new), hosts(&["a.test", "www.a.test"]));
+    }
+
+    #[test]
+    fn host_moved_to_another_site_is_invalidated() {
+        let old = Routing::build(vec![
+            site_with_revision("a", &["shared.test", "a.test"], "1"),
+            site_with_revision("b", &["b.test"], "1"),
+        ]);
+        // Both sites keep their revisions; only the host ownership changed.
+        let new = Routing::build(vec![
+            site_with_revision("a", &["a.test"], "1"),
+            site_with_revision("b", &["b.test", "shared.test"], "1"),
+        ]);
+
+        assert_eq!(changed_hosts(&old, &new), hosts(&["shared.test"]));
+    }
+
+    #[test]
+    fn wildcard_patterns_are_reported_as_configured_hosts() {
+        let old = Routing::build(vec![site_with_revision("a", &["*.example.com"], "1")]);
+        let new = Routing::build(vec![site_with_revision("a", &["*.example.com"], "2")]);
+
+        assert_eq!(changed_hosts(&old, &new), hosts(&["*.example.com"]));
     }
 
     #[test]

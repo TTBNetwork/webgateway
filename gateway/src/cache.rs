@@ -1,7 +1,7 @@
 //! In-memory HTTP cache for cacheable GET responses.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -389,6 +389,9 @@ impl Cache {
         metrics::cache_store();
     }
 
+    /// Drop the whole cache. Configuration reloads use [Cache::remove_hosts]
+    /// instead; this remains for a full reset.
+    #[allow(dead_code)]
     pub fn clear(&self) {
         let mut guard = self.inner.write().expect("cache lock poisoned");
         let inner = &mut *guard;
@@ -396,6 +399,73 @@ impl Cache {
         inner.order.clear();
         inner.size = 0;
         metrics::cache_clear();
+    }
+
+    /// Drop every cached response whose key host belongs to `hosts`.
+    ///
+    /// Cache keys are `"lowercased-host|path?query"` (see
+    /// `proxy::cache_key_for`). Only the optional port is stripped from the
+    /// key host; a bracketed IPv6 literal keeps its colons and loses only the
+    /// brackets, so `[::1]:8080` matches the host `::1`.
+    ///
+    /// Exact hosts match case-insensitively and ignore a trailing dot. A
+    /// wildcard target such as `*.example.com` removes every cached host below
+    /// that suffix; this may over-invalidate an exact host owned by another
+    /// site, but avoids leaving stale wildcard-site entries behind.
+    pub fn remove_hosts(&self, hosts: &HashSet<String>) {
+        if hosts.is_empty() {
+            return;
+        }
+        let mut targets = HashSet::new();
+        let mut wildcard_suffixes = Vec::new();
+        for host in hosts {
+            let host = strip_port(host.trim())
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if let Some(suffix) = host.strip_prefix("*.") {
+                if !suffix.is_empty() {
+                    wildcard_suffixes.push(format!(".{suffix}"));
+                }
+            } else if !host.is_empty() {
+                targets.insert(host);
+            }
+        }
+
+        let mut guard = self.inner.write().expect("cache lock poisoned");
+        let inner = &mut *guard;
+
+        let mut removed_keys = HashSet::new();
+        let mut removed_entries = 0u64;
+        for (key, variants) in &inner.entries {
+            let host = cache_key_host(key)
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if targets.contains(&host)
+                || wildcard_suffixes
+                    .iter()
+                    .any(|suffix| host.ends_with(suffix))
+            {
+                removed_keys.insert(key.clone());
+                removed_entries = removed_entries.saturating_add(variants.len() as u64);
+            }
+        }
+        if removed_keys.is_empty() {
+            return;
+        }
+
+        for key in &removed_keys {
+            if let Some(variants) = inner.entries.remove(key) {
+                for entry in variants {
+                    inner.size = inner.size.saturating_sub(entry.size);
+                }
+            }
+        }
+        inner
+            .order
+            .retain(|(key, _)| !removed_keys.contains(key.as_str()));
+        for _ in 0..removed_entries {
+            metrics::cache_eviction();
+        }
     }
 
     /// Occupancy snapshot used by the metrics endpoint.
@@ -571,6 +641,29 @@ impl Cache {
         }
         restored
     }
+}
+
+/// The host part of a `"host|path?query"` cache key, with any port removed.
+fn cache_key_host(key: &str) -> &str {
+    strip_port(key.split_once('|').map_or(key, |(host, _)| host))
+}
+
+/// Remove a trailing `:port` without mistaking IPv6 colons for a port.
+fn strip_port(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.find(']') {
+            Some(end) => &rest[..end],
+            None => host,
+        };
+    }
+    if let Some((name, port)) = host.rsplit_once(':')
+        && !name.contains(':')
+        && !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return name;
+    }
+    host
 }
 
 fn unix_now() -> u64 {
@@ -864,5 +957,173 @@ mod tests {
         cache.clear();
         assert!(cache.get("a", &HeaderMap::new()).is_none());
         assert_eq!(cache.stats().entries, 0);
+    }
+
+    fn insert_for_host(cache: &Cache, key: &str, body: &'static [u8]) {
+        cache.insert(
+            key.to_string(),
+            response(body),
+            Duration::from_secs(60),
+            Duration::ZERO,
+            &HeaderMap::new(),
+        );
+    }
+
+    /// Entries, LRU order and byte accounting must agree after a removal.
+    fn assert_consistent(cache: &Cache) {
+        let inner = cache.inner.read().expect("cache lock poisoned");
+        let entries: usize = inner.entries.values().map(Vec::len).sum();
+        assert_eq!(inner.order.len(), entries);
+        let bytes: u64 = inner
+            .entries
+            .values()
+            .flat_map(|variants| variants.iter().map(|entry| entry.size))
+            .sum();
+        assert_eq!(inner.size, bytes);
+        for (key, token) in &inner.order {
+            assert!(
+                inner
+                    .entries
+                    .get(key)
+                    .is_some_and(|variants| variants.iter().any(|entry| entry.token == *token)),
+                "order contains a missing entry for {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn remove_hosts_drops_only_the_requested_host() {
+        let cache = Cache::new(4096);
+        insert_for_host(&cache, "example.com|/", b"one");
+        insert_for_host(&cache, "example.com|/other", b"two");
+        insert_for_host(&cache, "example.com:8080|/", b"three");
+        insert_for_host(&cache, "sub.example.com|/", b"four");
+        insert_for_host(&cache, "other.test|/", b"five");
+
+        // The comparison is case-insensitive even if the source host is not
+        // normalized; the port is ignored on both sides.
+        cache.remove_hosts(&HashSet::from(["Example.COM".to_string()]));
+
+        let request = HeaderMap::new();
+        assert!(cache.get("example.com|/", &request).is_none());
+        assert!(cache.get("example.com|/other", &request).is_none());
+        assert!(cache.get("example.com:8080|/", &request).is_none());
+        assert!(cache.get("sub.example.com|/", &request).is_some());
+        assert!(cache.get("other.test|/", &request).is_some());
+
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.bytes, 8);
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn remove_hosts_keeps_ipv6_colons_intact() {
+        let cache = Cache::new(4096);
+        insert_for_host(&cache, "[2001:db8::1]:8443|/", b"v6");
+        insert_for_host(&cache, "[2001:db8::1]|/other", b"v6b");
+        insert_for_host(&cache, "2001:db8::2|/", b"other");
+
+        cache.remove_hosts(&HashSet::from(["2001:db8::1".to_string()]));
+
+        let request = HeaderMap::new();
+        assert!(cache.get("[2001:db8::1]:8443|/", &request).is_none());
+        assert!(cache.get("[2001:db8::1]|/other", &request).is_none());
+        assert!(cache.get("2001:db8::2|/", &request).is_some());
+        assert_eq!(cache.stats().entries, 1);
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn remove_hosts_drops_every_vary_variant() {
+        let cache = Cache::new(4096);
+        let gzip = headers(&[("accept-encoding", "gzip")]);
+        let brotli = headers(&[("accept-encoding", "br")]);
+        let mut variant = response(b"1234");
+        variant
+            .headers
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+
+        cache.insert(
+            "example.com|/".into(),
+            variant.clone(),
+            Duration::from_secs(60),
+            Duration::ZERO,
+            &gzip,
+        );
+        cache.insert(
+            "example.com|/".into(),
+            variant,
+            Duration::from_secs(60),
+            Duration::ZERO,
+            &brotli,
+        );
+        insert_for_host(&cache, "other.test|/", b"12345");
+
+        cache.remove_hosts(&HashSet::from(["example.com".to_string()]));
+
+        assert_eq!(cache.stats().entries, 1);
+        assert_eq!(cache.stats().bytes, 5);
+        assert!(cache.get("example.com|/", &gzip).is_none());
+        assert!(cache.get("example.com|/", &brotli).is_none());
+        assert!(cache.get("other.test|/", &HeaderMap::new()).is_some());
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn remove_hosts_keeps_the_lru_order_usable() {
+        let cache = Cache::new(10);
+        insert_for_host(&cache, "example.com|/", b"12345");
+        insert_for_host(&cache, "other.test|/", b"1234");
+
+        cache.remove_hosts(&HashSet::from(["example.com".to_string()]));
+        assert_consistent(&cache);
+
+        // The removed entry must not leave a stale LRU slot behind: the next
+        // insert fits because only 4 bytes are still occupied.
+        insert_for_host(&cache, "fresh.test|/", b"12345");
+        assert_eq!(cache.stats().bytes, 9);
+        assert_consistent(&cache);
+
+        // The oldest surviving entry is still evicted first.
+        insert_for_host(&cache, "extra.test|/", b"12");
+        let request = HeaderMap::new();
+        assert!(cache.get("other.test|/", &request).is_none());
+        assert!(cache.get("fresh.test|/", &request).is_some());
+        assert!(cache.get("extra.test|/", &request).is_some());
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn remove_hosts_expands_wildcards_and_ignores_trailing_dots() {
+        let cache = Cache::new(1024);
+        insert_for_host(&cache, "sub.example.com|/", b"12345");
+        insert_for_host(&cache, "other.example.com|/", b"1234");
+        insert_for_host(&cache, "example.com|/", b"123");
+        insert_for_host(&cache, "other.test|/", b"12");
+        insert_for_host(&cache, "keep.test|/", b"1");
+
+        cache.remove_hosts(&HashSet::from([
+            "*.example.com".to_string(),
+            "other.test.".to_string(),
+        ]));
+
+        let request = HeaderMap::new();
+        assert!(cache.get("sub.example.com|/", &request).is_none());
+        assert!(cache.get("other.example.com|/", &request).is_none());
+        assert!(cache.get("other.test|/", &request).is_none());
+        // The wildcard only covers subdomains, not the apex.
+        assert!(cache.get("example.com|/", &request).is_some());
+        assert!(cache.get("keep.test|/", &request).is_some());
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn remove_hosts_with_no_hosts_is_a_noop() {
+        let cache = Cache::new(1024);
+        insert_for_host(&cache, "example.com|/", b"body");
+        cache.remove_hosts(&HashSet::new());
+        assert_eq!(cache.stats().entries, 1);
+        assert_consistent(&cache);
     }
 }

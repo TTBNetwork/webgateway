@@ -187,9 +187,14 @@ export interface TotpStatus {
 }
 
 export interface TotpBindResult {
+  /** Always false: the secret is only staged until confirmTotp() succeeds. */
   bound: boolean
   secret: string
   otpauth_url: string
+  /** ISO timestamp after which the staged secret is rejected. */
+  expires_at: string
+  /** otpauth URL rendered as an SVG QR code by the backend. */
+  qr_svg: string
 }
 
 export interface WebsiteAsset {
@@ -456,5 +461,6 @@ export const api = {
   },
   totpStatus: () => request<TotpStatus>('auth/totp/status'),
   bindTotp: () => send<TotpBindResult>('auth/totp/bind', 'POST'),
+  confirmTotp: (code: string) => send<{ bound: boolean }>('auth/totp/confirm', 'POST', { code }),
   unbindTotp: () => send<{ unbound: boolean; bound: boolean }>('auth/totp/bind', 'DELETE'),
 }
