@@ -1079,6 +1079,20 @@
 - 验证：API bind→confirm→status→unbind；Playwright 验证 QR、确认前未绑定、确认后已绑定。
 - 测试：dashboard 41、shared 24 + 3 集成。
 
+### 静态资源磁盘 serving（2026-12-04）
+- 配置 `static_dir` 后，静态 GET/Range 优先从 `current` 版本目录读取；Range 直接 seek，
+  不再整文件读入；文件缺失或长度与 DB 元数据不一致时回退内存副本。
+- 全量/预压缩/HEAD/304 行为不变；磁盘与内存保持同一 ETag/content-type。
+- 验证：测试环境改磁盘文件后 Range 返回磁盘内容；无磁盘文件时回退内存。
+
+### 多级共享缓存 L2（U-23，2026-12-04）
+- 新增 `[server].cache_dir` / `GATEWAY_CACHE_DIR`：L1 未命中时从按 cache key SHA-256 分目录的
+  共享磁盘 L2 读取并回填；写入临时文件 + rename、0600，按 Vary 变体分文件。
+- 跨实例可共享同一目录；L2 失效在本实例执行，其他实例 L1 到 TTL/stale 窗口失效。
+- 指标 `webgateway_cache_l2_hits_total` / `webgateway_cache_l2_stores_total`。
+- 验证：L2 站点 MISS→HIT，重启网关后首个请求仍 HIT（L1 空、L2 命中）。
+- 测试：gateway 103。
+
 ### 精确缓存失效（PR-5，2026-12-04）
 - `Site.updated_at` 来自 `websites.updated_at`；配置同步只失效 revision 变化站点、删除站点、
   Host 改绑/移除涉及的缓存；证书-only 同步不清缓存。

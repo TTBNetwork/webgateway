@@ -92,6 +92,7 @@ max_tracked_ips = 100000
 | `GATEWAY_METRICS_BIND` | 指标监听地址（默认 `127.0.0.1`） |
 | `GATEWAY_ERROR_PAGE_ATTRIBUTION` | HTML 错误页是否显示 Powered by WebGateway / GitHub 链接（默认 true） |
 | `GATEWAY_STATIC_DIR` | 站点资源磁盘镜像根目录；为空禁用（默认不启用） |
+| `GATEWAY_CACHE_DIR` | 共享磁盘 L2 缓存根目录；为空禁用（默认不启用） |
 | `GATEWAY_RATE_LIMIT_RPS` | 每客户端 IP 每秒请求数；>0 时自动启用限流 |
 | `GATEWAY_RATE_LIMIT_BURST` | 令牌桶容量（默认 `ceil(rps)`） |
 | `GATEWAY_RATE_LIMIT_MAX_TRACKED` | 跟踪的客户端 IP 上限（默认 100000） |
@@ -283,9 +284,10 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
 - 纯静态站点允许 `backends: []`（面板/API 校验）。
 - 可选磁盘镜像：`[server].static_dir` / `GATEWAY_STATIC_DIR`；配置同步时把每个站点的资源写入
   `<root>/<site_id>/<sha256>/`，原子切换 `current` symlink 并 GC 旧版本/已删除站点。
-  磁盘目录为 0700、文件 0600；服务仍从内存读取，镜像用于运维/后续磁盘 serving。
-  `static_dir` 在进程启动时读取，修改后需要重启。systemd 的 `ProtectSystem=strict`
-  需要额外 `ReadWritePaths=<static_dir>`。
+  磁盘目录为 0700、文件 0600。配置了镜像时，GET/Range 优先从 `<root>/<site_id>/current` 读取
+  （Range 直接 seek，不整文件读入）；文件缺失或长度与 DB 元数据不一致时回退内存副本。
+  内存仍保留资源用于自定义错误页/回退。`static_dir` 在进程启动时读取，修改后需要重启。
+  systemd 的 `ProtectSystem=strict` 需要额外 `ReadWritePaths=<static_dir>`。
 
 ## 5. 代理与响应
 
@@ -402,6 +404,10 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
   以及 Host 改绑/移除涉及的缓存；证书-only 同步不清缓存。通配符站点会失效其子域缓存，
   Host 大小写/尾点/端口会归一化；持久化快照只在进程启动的首次配置同步之后加载，
   之后的 NOTIFY 同步不会重新加载旧快照。
+- 可选共享磁盘 L2：`[server].cache_dir` / `GATEWAY_CACHE_DIR`；L1 未命中时按 cache key 的
+  SHA-256 目录读取其他实例写入的条目并回填 L1，写入使用临时文件 + rename、0600。
+  L2 失效会在本实例执行；其他实例的 L1 仍可能保留到 TTL/stale 窗口，跨实例部署需接受这一点。
+  L2 目录在进程启动时读取，修改后需要重启。
 - 持久化（可选）：`[server].cache_persist_path` / `GATEWAY_CACHE_PERSIST` 指向 JSON 快照，
   默认每 60s（`cache_persist_interval_secs` / `GATEWAY_CACHE_PERSIST_INTERVAL`，最小 5）原子写入，
   优雅停机时再写一次；文件权限 0600。启动时丢弃已超过 stale 窗口的条目。

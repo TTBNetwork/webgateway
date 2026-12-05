@@ -212,8 +212,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/opt/webgateway
-# Required when GATEWAY_STATIC_DIR is enabled:
-# ReadWritePaths=/var/lib/webgateway/static
+# Required when GATEWAY_STATIC_DIR or GATEWAY_CACHE_DIR is enabled:
+# ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2
 
 [Install]
 WantedBy=multi-user.target

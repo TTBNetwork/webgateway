@@ -157,7 +157,8 @@
 - U-20 配置热加载（已实现 2026-12-04：SIGHUP 应用 bind/ports/HTTP3/metrics、限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；仅 machine_id 与 env 文件修改需重启）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
 - U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃计数，未落盘/未暴露 /metrics）
-- U-23 多级缓存、跨实例共享缓存（单文件持久化、stale-while-revalidate、single-flight 已实现）
+- U-23 多级缓存、跨实例共享缓存（已实现 2026-12-04：L1 内存 + 可选磁盘 L2 共享目录；
+  stale-while-revalidate、single-flight、单文件持久化已有；跨实例 L1 失效依赖 TTL/stale 窗口）
 - U-24 OpenAPI / API 文档
 
 ### 3.4 前端
@@ -377,13 +378,21 @@
 - 位置：crates/shared/migrations/0008_panel_followups.sql、dashboard/backend/src/{router,auth,certificate}.rs、
   dashboard/frontend/src/**、vendor/acmex/src/client.rs
 
+#### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
+- 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
+- `cache_dir` / `GATEWAY_CACHE_DIR` 共享磁盘 L2：按 key SHA-256 目录、Vary 分文件、临时文件
+  + rename、0600；L1 未命中回填；L2 失效本实例执行。
+- 指标 `cache_l2_hits_total` / `cache_l2_stores_total`。
+- 验证：磁盘 Range 读磁盘；L2 重启后首个请求 HIT；测试 gateway 103。
+- 位置：gateway/src/{proxy,cache,config,state,main,metrics}.rs。
+
 #### B-39 精确缓存失效（PR-5，已实现 2026-12-04）
 - `websites.updated_at` 写入 `Site.updated_at`；`apply_config` 对比新旧 routing，只失效
   revision 变化站点、删除站点、Host 改绑/移除涉及的缓存；证书-only 同步保留缓存。
 - `Cache::remove_hosts` 支持 Host 大小写/端口/尾点归一化、通配符子域、所有 Vary 变体；
   同步维护 size/order 与 eviction 指标。
 - 验证：测试环境两个缓存站点 A/B 均 HIT，更新 A 后 A 变 MISS、B 仍 HIT。
-- 位置：gateway/src/{cache,state,sync}.rs；测试 gateway 102。
+- 位置：gateway/src/{cache,state,sync}.rs；测试 gateway 103。
 
 #### B-38 两步 TOTP 绑定 + 扫码确认（已实现 2026-12-04）
 - 迁移 0011 `users_totp_pending`（user_id PK、sealed secret、attempts、10 分钟 expires_at）。
@@ -405,7 +414,7 @@
 - 纯静态站点允许空 backends；非 GET/HEAD 返回 405；可选 `static_dir` 磁盘镜像按版本目录 +
   原子 `current` symlink + 旧版本/已删除站点 GC（目录 0700/文件 0600）。
 - 验证：测试环境 Range 206/416、gzip 变体、纯静态 405、磁盘 current/权限/GC 均通过。
-- 测试：dashboard 41、gateway 102、shared 24 + 3 集成；前端 type-check/lint/build 通过。
+- 测试：dashboard 41、gateway 103、shared 24 + 3 集成；前端 type-check/lint/build 通过。
 - 位置：gateway/src/{proxy,metrics,sync,state,config,main}.rs、dashboard/backend/src/websites.rs、
   dashboard/frontend/src/views/WebsitesView.vue。
 
@@ -487,7 +496,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 102、dashboard 41、shared 24 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 103、dashboard 41、shared 24 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v11（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
