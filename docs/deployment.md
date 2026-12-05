@@ -35,6 +35,9 @@ pnpm install --frozen-lockfile
 pnpm build          # 产物在 dist/
 ```
 
+> 面板默认请求同源 `/api`；若 API 挂在其他前缀（仍须同源），构建时设置 `VITE_API_BASE`，
+> 例如 `VITE_API_BASE=/panel-api pnpm build`。
+
 部署目录建议：
 
 ```text
@@ -199,6 +202,8 @@ User=webgateway
 Group=webgateway
 WorkingDirectory=/opt/webgateway
 EnvironmentFile=/etc/webgateway/gateway.env
+# Lets SIGHUP re-read that file instead of requiring a restart (U-20).
+Environment=GATEWAY_ENV_FILE=/etc/webgateway/gateway.env
 ExecStart=/opt/webgateway/bin/gateway-supervisor /opt/webgateway/bin/gateway
 ExecReload=/bin/kill -USR2 $MAINPID
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -212,8 +217,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/opt/webgateway
-# Required when GATEWAY_STATIC_DIR or GATEWAY_CACHE_DIR is enabled:
-# ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2
+# Required when GATEWAY_STATIC_DIR, GATEWAY_CACHE_DIR or an access log file
+# under /var/lib or /var/log is enabled:
+# ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2 /var/log/webgateway
 
 [Install]
 WantedBy=multi-user.target
@@ -246,6 +252,8 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 | `GATEWAY_HTTP3_MAX_CONCURRENT_STREAMS` | 每个 HTTP/3 连接的并发双向流上限，默认 100 |
 | `GATEWAY_BIND` | 监听地址，默认 0.0.0.0 |
 | `GATEWAY_NODE_NAME` / `_COUNTRY` / `_CITY` / `_ADDRESS` | 节点元数据，面板展示与 `X-WebGateway-Node` |
+| `GATEWAY_MACHINE_ID` / `GATEWAY_MACHINE_ID_FILE` | 节点 ID 及其文件；SIGHUP 变更会重新注册 gateways 行 |
+| `GATEWAY_ENV_FILE` | 可选 env 文件路径；SIGHUP 重新读取并覆盖进程环境中的同名变量 |
 | `GATEWAY_CONNECT_PORTS` | CONNECT 允许的目标端口，默认 443,80；空列表全部拒绝 |
 | `GATEWAY_CACHE_MAX_SIZE` | 每节点缓存上限（字节），默认 16 MiB |
 | `GATEWAY_MAX_CONNECTIONS` | TCP 并发连接上限，默认 4096 |
@@ -258,6 +266,9 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 | `GATEWAY_RATE_LIMIT_RPS` | 每客户端 IP 每秒请求数；>0 时启用限流 |
 | `GATEWAY_RATE_LIMIT_BURST` | 令牌桶容量，默认 `ceil(rps)` |
 | `GATEWAY_RATE_LIMIT_MAX_TRACKED` | 跟踪的客户端 IP 上限，默认 100000 |
+| `GATEWAY_ACCESS_LOG_FILE` | 可选 JSON-lines 访问日志文件；空值禁用 |
+| `GATEWAY_ACCESS_LOG_MAX_BYTES` | 轮转阈值，默认 64 MiB；0 不轮转 |
+| `GATEWAY_ACCESS_LOG_KEEP` | 保留的轮转文件数，默认 5（1..100） |
 | `SECRET_ENCRYPTION_KEY` | 与 dashboard 相同的密钥；读取已加密的证书私钥时必须设置 |
 | `SECRET_ENCRYPTION_KEY_PREVIOUS` | 轮换期间用于解密旧密文 |
 | `RUST_LOG` | 建议 `gateway=info,shared=info` |

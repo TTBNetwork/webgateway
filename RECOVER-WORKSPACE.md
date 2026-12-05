@@ -9,7 +9,8 @@
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
 - 当前分支：`feat/panel-issues`
-- 工作树：除本恢复文档外**干净**（代码基线 c78eae6）
+- 工作树：**有未提交改动**（2026-12-05：L2 内容寻址去重、弱 ETag/Age 校正、面板 API 基址；
+  代码基线仍为 c78eae6）
 - 最新提交：
 
 ```text
@@ -80,9 +81,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前基线（c78eae6）：
+当前工作树（c78eae6 + 未提交改动）：
 
-- gateway **108** tests
+- gateway **120** tests
 - dashboard **48** tests（含 DB-gated 集成测试）
 - shared **25** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
@@ -146,14 +147,26 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   - 通配符/端口/大小写/尾点归一化。
 - U-23 多级缓存：
   - L1 内存 + 可选共享磁盘 L2（`GATEWAY_CACHE_DIR`）；
-  - L2 按 key SHA-256 目录、Vary 分文件、原子 0600 写；
+  - L2 布局：索引 `<sha256(key)>/<Vary 摘要>.json`（只存元数据）+ 内容寻址 body
+    `.objects/<sha256(body)>`（原始字节），一个 Vary 变体一个索引，原子 0600 写；
+  - 相同响应体跨 key/Vary/Host 只存一份；删除 Host 后扫描索引回收无引用 body；
   - L1 未命中回填；
   - 跨实例 Host tombstone 每 5s 失效 L1/L2；
   - L2 容量 `cache_dir_max_bytes`（默认 512 MiB，0 不限），按 mtime GC；
+  - 命中 `Age` = 上游 `Age`/`Date` 校正值 + 缓存驻留时间；弱 ETag 用 SHA-256 前 128 位；
   - 指标 `cache_l2_hits_total`、`cache_l2_stores_total`、`cache_l2_evictions_total`、
     `cache_l2_remote_invalidations_total`。
 
-### 4.4 数据库
+### 4.4 日志与热加载
+
+- U-22 访问日志文件：可选 JSON-lines sink（`access_log_file` / `GATEWAY_ACCESS_LOG_FILE`），
+  0600、按 `access_log_max_bytes` 轮转、保留 `access_log_keep_files` 个；与 DB 重试独立。
+- U-20 收尾：`GATEWAY_ENV_FILE` 在启动/SIGHUP 重新解析（文件值覆盖进程环境）；
+  `machine_id`/`machine_id_file` 变化时重新注册 gateways 行；`DATABASE_*` 仍需重启。
+- 热加载入口：`config.rs`（env 合并）、`main.rs::reload_config`、`node.rs::reload`、
+  `access.rs::configure_file`。
+
+### 4.5 数据库
 
 - 当前 schema **12**：
   - 0008 面板跟进
@@ -175,10 +188,12 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 网关：
 
 - `gateway/src/proxy.rs`：静态/Range/预压缩/错误页/代理主路径。
-- `gateway/src/cache.rs`：L1/L2、tombstone、容量 GC、持久化。
+- `gateway/src/cache.rs`：L1/L2（索引 + 内容寻址 body）、tombstone、容量 GC、持久化。
 - `gateway/src/state.rs`：站点/路由/缓存/运行限制。
 - `gateway/src/sync.rs`：DB -> 站点/资源/证书同步、磁盘镜像、精确失效数据。
-- `gateway/src/config.rs`：env/TOML 覆盖。
+- `gateway/src/access.rs`：访问日志 writer、JSON-lines 文件 sink 与轮转。
+- `gateway/src/node.rs`：节点身份、注册/心跳、machine_id 热更新。
+- `gateway/src/config.rs`：env/TOML 覆盖、GATEWAY_ENV_FILE 合并。
 - `gateway/src/metrics.rs`：Prometheus 指标。
 - `gateway/src/main.rs`：启动、SIGHUP、cache invalidation poller。
 - `gateway/src/listeners.rs` / `http3.rs`：TCP/H2/H3 入口。
@@ -227,18 +242,19 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 ### 6.2 小债 / Bug
 
-- **B-18**：面板版本/schema/API 基址硬编码。
-- **B-19**：WebSocket/CONNECT 升级连接无字节统计。
-- **B-20**：弱 ETag 使用 DefaultHasher；无 Date/Age 上游校正。
-- **U-22**：访问日志有重试/丢弃指标，但未落盘文件。
 - **U-10**：外置 nginx 托管面板时需自行配安全头。
-- **U-20**：`machine_id` / env 文件修改仍需重启。
 - **U-33**：约 10 个 feature 分支未合并 master。
 
 ### 6.3 已实现项的边界
 
 - U-05：删除的站点不能回滚重建；快照不含 `website_assets`/旧 `certificates` 字段。
-- U-23：tombstone 不自动清理；跨实例时钟偏差/失效后旧请求回填仍有小窗口；L2 GC 是写入后全目录扫描。
+- U-23：tombstone 不自动清理；跨实例时钟偏差/失效后旧请求回填仍有小窗口；L2 GC 是写入后全目录扫描；
+  body 内容寻址只存一份，索引引用缺失 body 时按 miss 处理并删除索引；L2 格式 v2，旧 v1 条目不再读取。
+- 缓存 `Age` 校正只影响响应头，不影响站点 TTL/过期判定；上游 `Date` 时钟偏差按 RFC 9111 取
+  `max(Age, Date 偏差)`。
+- 访问日志文件：轮转只按大小（不按天，也不压缩）；同一路径只应由一个进程写。
+- 热加载：env 文件只影响 `GATEWAY_*`（`DATABASE_*` 需重启）；文件值优先于进程环境；
+  machine_id 变化会重写 gateways 行，旧行标记 offline。
 - 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
 - TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
 
@@ -267,4 +283,4 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 若继续做技术债，建议从 **U-24 OpenAPI** 或 **B-18/B-19/B-20 小 bug**开始。
+4. 若继续做技术债，建议从 **U-24 OpenAPI** 或 **U-31 CI 协议 E2E**开始。

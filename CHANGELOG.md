@@ -1113,3 +1113,32 @@
 - `Cache::remove_hosts` 归一化大小写/端口/尾点，支持通配符子域与所有 Vary 变体，并维护 LRU/size/指标。
 - 验证：两个缓存站点 A/B 均 HIT；更新 A 后 A 变 MISS、B 仍 HIT。
 - 测试：gateway 102。
+
+## 2026-12-05
+
+### L2 缓存内容寻址去重（U-23 后续）
+- 共享磁盘 L2 改为索引 + 内容寻址 body：索引 `<sha256(key)>/<vary>.json` 只存元数据，
+  body 以原始字节存放在 `.objects/<sha256(body)>`，同一响应体只落盘一份。
+- 多 Host/多 key/Vary 的重复 body（如各站点同一静态资源）共享同一文件；不再 base64 内联，
+  磁盘占用减少约 33% 的编码膨胀。
+- 失效/删除 Host 后扫描索引，回收无引用 body；容量仍按 mtime 回收索引与 body 文件。
+- body 缺失时索引按 miss 处理并自动删除，不返回错误数据。
+- L2 格式版本升到 2；旧 v1 条目不再读取，由容量回收或同 key 重写淘汰。
+- 测试：gateway 112（新增去重、body 缺失、clear 回收、旧格式忽略 4 个单测）。
+
+### ETag / Age 校正与面板 API 基址（B-18/B-20，2026-12-05）
+- 上游无 ETag 时生成的弱 ETag 改用 SHA-256 前 128 位，替换非加密的 DefaultHasher，跨重启稳定。
+- 缓存命中 `Age` = 上游 `Age`/`Date` 校正后的初始年龄 + 驻留时间（RFC 9111）；
+  该初始年龄随 L1 快照与 L2 索引保存，旧快照缺省为 0。
+- 面板 API 基址改为构建期 `VITE_API_BASE`（默认同源 `/api`），不再写死前缀。
+- B-19 复核：WS/CONNECT 已有隧道关闭行字节统计（握手行 0 属预期），不重复实现。
+- 测试：gateway 114（新增弱 ETag 稳定性、Age 校正 2 个单测）；前端 format/type-check/lint/build 通过。
+
+### 访问日志落盘与 env/machine_id 热加载（U-22/U-20，2026-12-05）
+- 新增可选 JSON-lines 访问日志文件（`access_log_file` / `GATEWAY_ACCESS_LOG_FILE`），
+  每事件一行、权限 0600，与数据库重试互相独立；按大小轮转并保留 N 个 `.N` 文件。
+- `GATEWAY_ENV_FILE`：启动与 SIGHUP 都重新解析 env 文件（KEY=VALUE，文件值覆盖进程环境），
+  修改 `/etc/webgateway/gateway.env` 后 SIGHUP 即可生效。
+- `machine_id` / `machine_id_file` 可在 SIGHUP 时重新解析；变化时旧 gateways 行标记 offline
+  并注册新行，心跳使用新 id；`DATABASE_*` 仍需要重启（连接池不重建）。
+- 测试：gateway 120（新增文件 sink 3 个、env 文件 2 个、machine_id 替换 1 个单测）。

@@ -188,7 +188,8 @@ max_tracked_ips = 100000
 
 ### 2.4 配置热加载（SIGHUP，U-20）
 
-`kill -HUP <gateway pid>` 会重新读取 `config.toml` 与当前进程环境，并立即应用：
+`kill -HUP <gateway pid>` 会重新读取 `config.toml`、进程环境，以及 `GATEWAY_ENV_FILE`
+指向的 env 文件（该文件的值优先于进程环境），并立即应用：
 
 - 监听/网络：`bind`、`ports`、`http3_ports`、`http3_max_concurrent_streams`、
   `metrics_port`、`metrics_bind`；改 bind 时先停止旧 accept loop，再绑定新地址，
@@ -197,15 +198,20 @@ max_tracked_ips = 100000
   `max_header_bytes`、`max_request_body_bytes`、`max_response_body_bytes`、`connect_ports`；
 - 安全与上游：`rate_limit`、`upstream_tls`（重新构建默认客户端并重读 CA 文件）、
   节点 `name/country/city/address`（同时更新 gateways 行）；
+- 节点身份：`machine_id` / `machine_id_file` 变化时先把旧 machine_id 的 gateways 行标记
+  offline，再注册新行（不再需要重启）；
 - 缓存/错误页：`cache_max_size_bytes`（立即 LRU 收缩）、`cache_persist_path` /
-  `cache_persist_interval_secs`（清空/切换快照路径，下一次保存生效）、`error_page_attribution`。
+  `cache_persist_interval_secs`（清空/切换快照路径，下一次保存生效）、`error_page_attribution`；
+- 访问日志文件：`access_log_file` / `access_log_max_bytes` / `access_log_keep_files`
+  立即切换文件 sink。
 
 站点与证书变更仍由 PostgreSQL NOTIFY（`websites_updater` / `certificates_updater`）驱动，不需要 SIGHUP。
 监听端口、bind、HTTP/3 或 metrics 变更会短暂停止对应 accept loop；已有 TCP/HTTP 连接继续，
 HTTP/3 连接在重启 QUIC endpoint 时断开。
 
-以下字段仍需重启：`GATEWAY_MACHINE_ID` / machine-id 文件，以及任何 `gateway.env` 文件修改
-（SIGHUP 只重读 `config.toml` 和进程已有的环境变量）。
+env 文件热加载依赖 `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（可写在 unit 的
+`Environment=`，也可写在 gateway.env 自身）。`DATABASE_*` 仍只在启动时生效（连接池不会重建），
+改数据库连接需要重启；其余 `GATEWAY_*` 变量在 SIGHUP 后生效。
 
 ## 4. 请求头（站点级配置）
 
@@ -317,6 +323,11 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
 - 网关自己生成的 404/502/504 也会记录（body_length 为固定错误文本长度）。
 - 后台 writer 关闭时先 drain 队列再 flush；统计聚合由主控 stats 任务负责（见 database.md 5.4）；
   原始日志保留 7 天。
+- 可选 JSON-lines 文件 sink：`[server].access_log_file` / `GATEWAY_ACCESS_LOG_FILE` 指定路径，
+  每个事件一行（时间戳、请求/响应字段与 headers JSON），文件权限 0600；按
+  `access_log_max_bytes`（默认 64 MiB，0 不限）轮转、保留 `access_log_keep_files`（默认 5，范围 1..100）
+  个 `access.log.N`。文件写入与数据库重试互相独立：数据库故障不会丢文件，文件写失败也不影响入库。
+  SIGHUP 可切换路径/轮转参数。
 
 ### 5.2 WebSocket 与 CONNECT
 
@@ -398,7 +409,8 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
   同时后台用单一 cache key 的 single-flight 回源刷新；刷新失败保留旧条目，下一次请求继续尝试。
   stale 命中带 `Age` 与 `X-WebGateway-Cache: HIT`，并计入 `cache_stale_hits_total`。
 - 命中：`X-WebGateway-Cache: HIT` + `Age`；未命中：`MISS`；`If-None-Match` 命中返回 304；
-  上游无 ETag 时生成弱 ETag。
+  上游无 ETag 时生成弱 ETag（SHA-256 前 128 位）。`Age` 会叠加上游 `Age` 与 `Date`
+  校正后的初始年龄（RFC 9111），持久化与 L2 条目也会保留该值。
 - HEAD 不写入缓存，但会从缓存的 GET 响应返回：保留（GET 的）`Content-Length` 等响应头、无 body；
   HEAD + `If-None-Match` 同样可返回 304。
 - 配置同步（NOTIFY）按 `websites.updated_at` 精确失效：只删除 revision 变化站点、被删除站点
@@ -406,12 +418,17 @@ HTTP/3 连接在重启 QUIC endpoint 时断开。
   Host 大小写/尾点/端口会归一化；持久化快照只在进程启动的首次配置同步之后加载，
   之后的 NOTIFY 同步不会重新加载旧快照。
 - 可选共享磁盘 L2：`[server].cache_dir` / `GATEWAY_CACHE_DIR`；L1 未命中时按 cache key 的
-  SHA-256 目录读取其他实例写入的条目并回填 L1，写入使用临时文件 + rename、0600。
+  SHA-256 目录读取其他实例写入的索引并回填 L1，写入使用临时文件 + rename、0600。
+  响应体按 SHA-256 内容寻址存放在 `.objects/<sha256(body)>`（原始字节，不是 base64），
+  同一 body 被多个 key/Vary/Host 共用时只落盘一份。
   L2 失效会在本实例执行；其他实例的 L1 仍可能保留到 TTL/stale 窗口，跨实例部署需接受这一点。
   L2 目录在进程启动时读取，修改后需要重启；容量上限可通过 SIGHUP 更新。
 - L2 失效会写 `.invalidations/<sha256(host)>` tombstone（0600）；各实例每 5s 轮询并只失效对应
-  Host 的 L1/L2，避免跨实例继续命中旧配置。tombstone 不自动清理，每 Host 仍保留一个小文件。
-- L2 容量按 `cache_dir_max_bytes` 在每次写入后按 mtime 回收最旧条目；`.invalidations` 不参与回收。
+  Host 的 L1/L2，避免跨实例继续命中旧配置。删除 Host 条目后会扫描剩余索引并回收无引用的 body；
+  tombstone 不自动清理，每 Host 仍保留一个小文件。
+- L2 容量按 `cache_dir_max_bytes` 在每次写入后按 mtime 回收最旧的索引/body 文件；body 被回收后
+  对应索引在下一次读取时按 miss 处理并删除；`.invalidations` 不参与回收。
+- L2 格式版本 v2；升级前写入的 v1 条目不再读取（同 key 重写或容量回收时被淘汰）。
 - 持久化（可选）：`[server].cache_persist_path` / `GATEWAY_CACHE_PERSIST` 指向 JSON 快照，
   默认每 60s（`cache_persist_interval_secs` / `GATEWAY_CACHE_PERSIST_INTERVAL`，最小 5）原子写入，
   优雅停机时再写一次；文件权限 0600。启动时丢弃已超过 stale 窗口的条目。

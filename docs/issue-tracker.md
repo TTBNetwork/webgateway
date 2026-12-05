@@ -154,12 +154,15 @@
 
 - U-17 健康检查/失败自动切换（站点级已实现）；熔断、跨节点健康状态未实现
 - U-19 Prometheus /metrics（dashboard/gateway 已实现）；tracing 导出与告警后端未实现
-- U-20 配置热加载（已实现 2026-12-04：SIGHUP 应用 bind/ports/HTTP3/metrics、限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；仅 machine_id 与 env 文件修改需重启）
+- U-20 配置热加载（已实现 2026-12-04，2026-12-05 补齐：SIGHUP 应用 bind/ports/HTTP3/metrics、
+  限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；新增 GATEWAY_ENV_FILE
+  重读与 machine_id 重新注册，不再需要为 env 文件/machine_id 重启）
 - U-21 统计保留期配置化（分区自动创建/删除已实现）
-- U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃/失败计数并暴露 /metrics；未落盘文件）
+- U-22 访问日志落盘/导出指标（已实现重试 3 次 + 丢弃/失败计数并暴露 /metrics；2026-12-05
+  新增可选 JSON-lines 文件 sink + 按大小轮转，SIGHUP 可切换）
 - U-23 多级缓存、跨实例共享缓存（已实现 2026-12-04：L1 内存 + 可选磁盘 L2 共享目录；
   跨实例 Host tombstone 每 5s 失效 L1/L2；L2 容量上限/按 mtime GC；stale-while-revalidate、
-  single-flight、单文件持久化已有）
+  single-flight、单文件持久化已有；2026-12-05 改为 body 内容寻址去重）
 - U-24 OpenAPI / API 文档
 
 ### 3.4 前端
@@ -395,6 +398,31 @@
 - 指标 `cache_l2_evictions_total`、`cache_l2_remote_invalidations_total`。
 - 验证：单测跨实例 tombstone、通配符、容量回收；gateway 108。
 
+#### B-43 L2 重复 body 去重（U-23 后续，已实现 2026-12-05）
+- 共享 L2 由“每 key/Vary 一个内嵌 base64 body 的 JSON”改为“索引 + 内容寻址 body”：
+  `.objects/<sha256(body)>` 存原始字节，索引只存元数据，跨 key/Vary/Host 的相同 body 只存一份。
+- 删除 Host 条目后扫描剩余索引回收无引用 body；容量按 mtime 回收索引与 body；body 缺失按 miss 处理。
+- L2 版本 v2；v1 条目不再读取。
+- 验证：跨实例写同一 body 只有 1 个 body 文件；失效一个 Host 保留共享 body、失效最后一个即回收；
+  body 被删后索引自动清理；容量回收仍保留 tombstone。测试 gateway 112。
+
+#### B-44 访问日志文件落盘（U-22，已实现 2026-12-05）
+- 新增可选 JSON-lines 文件 sink（`access_log_file` / `GATEWAY_ACCESS_LOG_FILE`）：每个事件一行，
+  含时间戳、请求/响应字段与 headers JSON，权限 0600；与数据库重试互相独立。
+- 按 `access_log_max_bytes`（默认 64 MiB，0 不限）轮转，保留 `access_log_keep_files`
+  （默认 5，1..100）个 `access.log.N`；SIGHUP 可切换路径与轮转参数。
+- 验证：单测追加 JSON 行/0600/轮转保留数；DB 故障不影响文件写入，文件失败不影响入库。
+- 测试：gateway 120。
+
+#### B-45 env 文件与 machine_id 热加载（U-20 收尾，已实现 2026-12-05）
+- `GATEWAY_ENV_FILE` 指向 gateway.env；每次 `Config::load`（启动 + SIGHUP）解析 KEY=VALUE
+  （注释/空行/export/引号），文件值覆盖进程环境，从而编辑 env 文件后 SIGHUP 即可生效。
+- `machine_id` / `machine_id_file` 可在 SIGHUP 时重新解析；变化时先把旧 machine_id 的
+  gateways 行标记 offline，再注册新行，心跳自动跟随新 id。
+- 限制：`DATABASE_*` 仍只在启动时生效（连接池不重建）。
+- 验证：env 文件解析/覆盖、machine_id 替换单测；SIGHUP 后 `webgateway_info` 的 machine_id 更新。
+- 测试：gateway 120。
+
 #### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
 - 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
 - `cache_dir` / `GATEWAY_CACHE_DIR` 共享磁盘 L2：按 key SHA-256 目录、Vary 分文件、临时文件
@@ -464,7 +492,7 @@
 - U-20：gateway 收到 SIGHUP 后重读 `config.toml`，热应用 bind/ports、HTTP/3 端口与并发、
   metrics、max_connections/header/body/connect_ports、rate limit、upstream TLS（含 CA 重读）、
   节点身份、cache_max_size_bytes、cache_persist_path/interval、error_page_attribution；
-  bind 失败会恢复旧监听。仅 machine_id 与 env 文件修改仍需重启。
+  bind 失败会恢复旧监听。2026-12-05 起 env 文件与 machine_id 也由 SIGHUP 应用（见 B-44/B-45）。
 - U-32：CI 新增 `dependency-audit` job（`cargo audit` + `pnpm audit --prod --audit-level high`）；
   hickory-resolver/proto 升级到 0.26.4（acmex 适配）、url 2.5.9、curve25519-dalek 5.1.0、
   pin-project-lite 0.2.19；PEM 解析从 rustls-pemfile 迁移到 rustls-pki-types；
@@ -478,17 +506,17 @@
   dashboard/frontend/src/views/AuditLogsView.vue、gateway/src/{main,cache,state}.rs、
   .cargo/audit.toml、.github/workflows/ci.yml、vendor/acmex。
 
-#### B-18 面板硬编码版本信息
-- schema v5 / panel 0.1.0 / API 基址写死。
-- 建议：从 /health 或构建注入。
+#### B-18 面板硬编码版本信息（已修复，2026-12-05）
+- 面板当前不再展示硬编码 schema/版本；API 基址改为构建期 `VITE_API_BASE`（默认同源 `/api`）。
 
-#### B-19 升级连接无字节统计
-- WebSocket/CONNECT body_length=0；无法做流量分析。
+#### B-19 升级连接无字节统计（已实现，2026-11-19；计费暂不做）
+- 握手行 `body_length=0` 属预期；WS/CONNECT 隧道关闭时追加 `x-webgateway-tunnel-*` 访问行，
+  带上下行字节、总字节与持续时间（`upgrade.rs::log_tunnel_close`）。
 
-#### B-20 ETag/缓存校验限制
-- 弱 ETag 使用 DefaultHasher（非加密哈希）。
+#### B-20 ETag/缓存校验限制（已修复，2026-12-05）
+- 弱 ETag 改为 SHA-256 前 128 位（跨重启稳定、抗碰撞）。
+- 缓存命中 `Age` 叠加上游 `Age` 与 `Date` 校正后的初始年龄（RFC 9111），随持久化/L2 条目保存。
 - 已支持 If-Modified-Since 与 `If-None-Match: *`（任一已缓存表示返回 304，2026-12-03）。
-- 无 Date/Age 上游校正。
 
 ### P3 — 工程 / 运维
 
@@ -513,7 +541,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 108、dashboard 48、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 120、dashboard 48、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
