@@ -1,0 +1,270 @@
+# RECOVER-WORKSPACE
+
+> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `feat/panel-issues` 的 `c78eae6`。
+> 本恢复文档本身在该基线之后新增。
+> 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
+
+## 1. 工作区 / 仓库
+
+- 路径：`/develop/rust/webgateway_v2`
+- 仓库：`git@github.com:TTBNetwork/webgateway.git`
+- 当前分支：`feat/panel-issues`
+- 工作树：除本恢复文档外**干净**（代码基线 c78eae6）
+- 最新提交：
+
+```text
+c78eae6 docs: record website rollback and cross-instance cache invalidation
+64d02d9 feat: add website version rollback and shared cache invalidation
+53ec1b1 docs: record disk serving and shared L2 cache
+00be80c feat: serve static assets from disk and add shared L2 cache
+70e4dca docs: record two-phase TOTP and precise cache invalidation
+1f50854 fix: require TOTP confirmation and invalidate cache precisely
+7d26b47 docs: record complete static hosting and disk asset mirror
+9cbca6e feat: complete static hosting and node asset mirror (S-1/S-2/S-3, PR-1/PR-3)
+426d41f docs: record static hosting minimum (S-1/S-2)
+aaf357c feat: serve site assets with static hosting (S-1/S-2)
+9ee42c7 docs: record E-01 custom error pages and site assets
+44d46a3 feat: add site assets and custom error pages (E-01)
+```
+
+- 已 push 到 `origin/feat/panel-issues`。
+- 最近 CI 成功（c78eae6）：
+  <https://github.com/TTBNetwork/webgateway/actions/runs/47488384170>
+
+> 注意：仓库还有约 10 个早期 `feat/*` 分支未合并进 `master`；当前工作集中在 `feat/panel-issues`，尚未合并 master。
+
+## 2. 测试环境
+
+- 主机：`192.168.2.8`
+- 面板：`http://192.168.2.8:3000`
+- 网关：80/443
+- 网关 metrics：`127.0.0.1:9102`
+- 数据库：测试库（生产数据副本），schema **12**
+- 服务：
+  - `webgateway-dashboard`
+  - `webgateway-gateway`
+- 管理员 TOTP（不输出 secret）：
+
+```bash
+ssh root@192.168.2.8 /opt/webgateway/bin/webgateway-mnt admin-totp
+```
+
+- SSH 常用（本机 key）：
+
+```bash
+ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null root@192.168.2.8
+```
+
+- 部署备份：`/opt/webgateway/backup/<UTC timestamp>/`
+- 面板目录：`/opt/webgateway/panel`，二进制：`/opt/webgateway/bin/{gateway,dashboard}`
+- 环境文件：`/etc/webgateway/gateway.env`（包含数据库连接等敏感信息，**不要把内容写进文档/日志**）
+- 测试环境已启用：
+  - `GATEWAY_STATIC_DIR=/var/lib/webgateway/static`
+  - `GATEWAY_CACHE_DIR=/var/lib/webgateway/cache-l2`
+  - systemd drop-in `ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2`
+- 最后检查：dashboard/gateway active；health `{"database":"up","schema_version":12,"status":"ok"}`；
+  admin 的 `users_client_secrets=0`、`users_totp_pending=0`（TOTP 测试已清理）。
+
+## 3. 构建 / 测试命令
+
+Rust 工具链不在默认 PATH 时：
+
+```bash
+cd /develop/rust/webgateway_v2
+export RUSTUP_HOME=$PWD/.tools/rustup
+export CARGO_HOME=$PWD/.tools/cargo
+
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+当前基线（c78eae6）：
+
+- gateway **108** tests
+- dashboard **48** tests（含 DB-gated 集成测试）
+- shared **25** unit + **2** database_init + **1** stats
+- 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
+
+前端：
+
+```bash
+cd dashboard/frontend
+./node_modules/.bin/prettier --check --experimental-cli src/
+./node_modules/.bin/vue-tsc --build
+./node_modules/.bin/oxlint . --ignore-pattern 'public/echarts/**'
+./node_modules/.bin/vite build
+```
+
+发布构建：
+
+```bash
+cargo build --release -p gateway -p dashboard
+cd dashboard/frontend && ./node_modules/.bin/vite build
+```
+
+> 本机 `cargo` 偶发需要 `CARGO_NET_OFFLINE=true`；测试环境部署用 `scp` + systemd stop/install/start + 备份目录。
+> 不要覆盖 `/etc/webgateway/gateway.env` 中的 `SECRET_ENCRYPTION_KEY`；不要把 secret 打印出来。
+
+## 4. 已完成的主要工作
+
+### 4.1 面板与安全
+
+- 面板问题批次 A-01～A-14。
+- E-01：站点自定义错误页 + `website_assets` 资源通道（上传/列表/删除/配额）。
+- 两步 TOTP 绑定：
+  - `POST /api/auth/totp/bind` 只生成 pending secret + QR SVG，返回 `bound:false`；
+  - `POST /api/auth/totp/confirm` 输入 6 位码后才写入 `users_client_secrets`；
+  - 10 分钟过期、5 次错误上限、确认消费 TOTP step 防重放；
+  - 面板二维码 + secret/otpauth + 验证码输入；确认前不显示“已绑定”，关闭不再误报成功。
+- U-05：站点配置历史/回滚（`website_versions` + 面板历史弹窗）。
+- U-20 SIGHUP 热加载大部分配置；U-32 依赖审计 CI。
+
+### 4.2 静态托管
+
+- S-1/S-2/S-3：
+  - `config.static`（enabled/index/spa/cache_control）；
+  - ETag/304、HEAD、index/SPA、自定义错误页；
+  - Range/206 + If-Range + 416；
+  - `.br`/`.gz` 预压缩；
+  - 静态指标（hit/304/404/range/precompressed）；
+  - HTTP/3 共用静态处理器。
+- 纯静态站点允许 `backends: []`；非 GET/HEAD 返回 405。
+- 磁盘 serving：
+  - 优先级：`static_dir/<site>/current/<path>`；
+  - Range 直接 seek；
+  - 缺失/长度不一致回退内存副本；内存副本仍保留用于错误页/回退。
+- 磁盘镜像：SHA-256 版本目录、原子 `current` symlink、旧版本/删除站点 GC、0700/0600。
+
+### 4.3 缓存
+
+- PR-5 精确失效：
+  - `Site.updated_at` 来自 `websites.updated_at`；
+  - 只失效 revision 变化/删除/Host 改绑的站点；
+  - 证书-only 同步不清缓存；
+  - 通配符/端口/大小写/尾点归一化。
+- U-23 多级缓存：
+  - L1 内存 + 可选共享磁盘 L2（`GATEWAY_CACHE_DIR`）；
+  - L2 按 key SHA-256 目录、Vary 分文件、原子 0600 写；
+  - L1 未命中回填；
+  - 跨实例 Host tombstone 每 5s 失效 L1/L2；
+  - L2 容量 `cache_dir_max_bytes`（默认 512 MiB，0 不限），按 mtime GC；
+  - 指标 `cache_l2_hits_total`、`cache_l2_stores_total`、`cache_l2_evictions_total`、
+    `cache_l2_remote_invalidations_total`。
+
+### 4.4 数据库
+
+- 当前 schema **12**：
+  - 0008 面板跟进
+  - 0009 审计日志
+  - 0010 站点资源
+  - 0011 TOTP pending
+  - 0012 站点版本/回滚
+
+核心表：
+
+- `users_client_secrets`：已确认的额外 TOTP secret。
+- `users_totp_pending`：两步绑定待确认 secret（10 分钟 TTL）。
+- `website_assets`：站点资源/自定义错误页；每站点 16 MiB 配额。
+- `website_versions`：站点完整快照（create/update/delete/rollback），每站点保留 50 条，无 FK。
+- `audit_logs`：控制面审计。
+
+## 5. 关键文件
+
+网关：
+
+- `gateway/src/proxy.rs`：静态/Range/预压缩/错误页/代理主路径。
+- `gateway/src/cache.rs`：L1/L2、tombstone、容量 GC、持久化。
+- `gateway/src/state.rs`：站点/路由/缓存/运行限制。
+- `gateway/src/sync.rs`：DB -> 站点/资源/证书同步、磁盘镜像、精确失效数据。
+- `gateway/src/config.rs`：env/TOML 覆盖。
+- `gateway/src/metrics.rs`：Prometheus 指标。
+- `gateway/src/main.rs`：启动、SIGHUP、cache invalidation poller。
+- `gateway/src/listeners.rs` / `http3.rs`：TCP/H2/H3 入口。
+
+面板后端：
+
+- `dashboard/backend/src/websites.rs`：站点 CRUD、静态校验、版本/回滚。
+- `dashboard/backend/src/auth.rs`：登录、TOTP、JWT、RBAC。
+- `dashboard/backend/src/router.rs`：API 路由、审计中间件。
+- `dashboard/backend/src/assets.rs`：站点资源。
+- `dashboard/backend/src/audit.rs`：审计。
+
+前端：
+
+- `dashboard/frontend/src/views/SettingsView.vue`：TOTP 两步绑定/二维码。
+- `dashboard/frontend/src/views/WebsitesView.vue`：站点、静态、资源、历史/回滚。
+- `dashboard/frontend/src/api.ts`、`i18n.ts`。
+
+迁移：
+
+- `crates/shared/migrations/0011_totp_pending.sql`
+- `crates/shared/migrations/0012_website_versions.sql`
+
+文档：
+
+- `docs/issue-tracker.md`：技术债/已完成事项。
+- `docs/gateway.md`：静态、缓存、SIGHUP、指标。
+- `docs/database.md`：schema 12 表结构。
+- `docs/deployment.md`：systemd/Docker/静态目录/缓存目录。
+- `CHANGELOG.md`：按批次记录。
+
+## 6. 仍剩余
+
+### 6.1 较大功能
+
+- **U-24 / B-28**：OpenAPI 规范 + 接口契约测试。
+- **U-02**：refresh token、每用户 API Key、服务令牌过期。
+- **U-09**：上游 mTLS、客户端证书。
+- **U-11～U-16**：HTTP/3 流式/0-RTT/连接迁移、WS over h3/h2、gRPC-Web、CONNECT-UDP。
+- **U-17**：熔断/跨节点健康状态（站点级健康检查已有）。
+- **U-19**：tracing 导出/集中告警（Prometheus 指标已有）。
+- **U-28**：图表时间范围/导出。
+- **U-29**：前端单测/组件测试/浏览器 E2E。
+- **U-31**：CI 协议 E2E（HTTP/2/3、WS、gRPC）。
+- **U-34**：PostgreSQL 18 beta + uint128 生产兼容/升级方案。
+
+### 6.2 小债 / Bug
+
+- **B-18**：面板版本/schema/API 基址硬编码。
+- **B-19**：WebSocket/CONNECT 升级连接无字节统计。
+- **B-20**：弱 ETag 使用 DefaultHasher；无 Date/Age 上游校正。
+- **U-22**：访问日志有重试/丢弃指标，但未落盘文件。
+- **U-10**：外置 nginx 托管面板时需自行配安全头。
+- **U-20**：`machine_id` / env 文件修改仍需重启。
+- **U-33**：约 10 个 feature 分支未合并 master。
+
+### 6.3 已实现项的边界
+
+- U-05：删除的站点不能回滚重建；快照不含 `website_assets`/旧 `certificates` 字段。
+- U-23：tombstone 不自动清理；跨实例时钟偏差/失效后旧请求回填仍有小窗口；L2 GC 是写入后全目录扫描。
+- 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
+- TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
+
+## 7. 恢复后建议的第一步
+
+1. 确认工作树/分支：
+
+```bash
+cd /develop/rust/webgateway_v2
+git status --short
+git log --oneline -5
+```
+
+2. 跑基线：
+
+```bash
+export RUSTUP_HOME=$PWD/.tools/rustup CARGO_HOME=$PWD/.tools/cargo
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+3. 检查测试环境：
+
+```bash
+curl -sS http://192.168.2.8:3000/health
+```
+
+4. 若继续做技术债，建议从 **U-24 OpenAPI** 或 **B-18/B-19/B-20 小 bug**开始。
