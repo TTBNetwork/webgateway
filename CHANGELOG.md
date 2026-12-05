@@ -1142,3 +1142,6 @@
 - `machine_id` / `machine_id_file` 可在 SIGHUP 时重新解析；变化时旧 gateways 行标记 offline
   并注册新行，心跳使用新 id；`DATABASE_*` 仍需要重启（连接池不重建）。
 - 测试：gateway 120（新增文件 sink 3 个、env 文件 2 个、machine_id 替换 1 个单测）。
+- 验证（preview 192.168.2.8，commit 4f19219）：access.log 写入 JSON 行并 0600；SIGHUP 修改
+  `GATEWAY_ACCESS_LOG_FILE` 后立即切换、恢复后切回；L2 `.objects/<sha256>` 与 ETag 一致，
+  临时启用缓存站点验证 HIT 与配置回滚后的条目/body 回收（站点配置已还原）。

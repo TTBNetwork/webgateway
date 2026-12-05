@@ -56,9 +56,18 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 测试环境已启用：
   - `GATEWAY_STATIC_DIR=/var/lib/webgateway/static`
   - `GATEWAY_CACHE_DIR=/var/lib/webgateway/cache-l2`
-  - systemd drop-in `ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2`
+  - `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（env 文件改为 0640 root:webgateway，
+    gateway 用户需可读；SIGHUP 重新解析）
+  - `GATEWAY_ACCESS_LOG_FILE=/var/log/webgateway/access.log`（`MAX_BYTES=67108864`、`KEEP=5`）
+  - systemd drop-in `static-dir.conf`：`ReadWritePaths=/var/lib/webgateway/static /var/lib/webgateway/cache-l2`
+  - systemd drop-in `access-log.conf`：`ReadWritePaths=/var/log/webgateway`
 - 最后检查：dashboard/gateway active；health `{"database":"up","schema_version":12,"status":"ok"}`；
   admin 的 `users_client_secrets=0`、`users_totp_pending=0`（TOTP 测试已清理）。
+- 2026-12-05 部署（commit `4f19219`，备份 `/opt/webgateway/backup/20261205T072527Z/`）：
+  面板 asset `index-C1fAxAZZ.js`；access.log 正常写入 JSON 行（0600）；
+  SIGHUP 改 `GATEWAY_ACCESS_LOG_FILE` 后日志切到新文件、恢复后切回；L2 `.objects/<sha256>`
+  与 ETag 一致，临时启用某站点缓存验证 HIT → 删除配置项后条目/无引用 body 被回收
+  （站点配置已还原）。
 
 ## 3. 构建 / 测试命令
 
@@ -74,7 +83,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前 master（7b628af）：
+当前 master（4f19219 + 本文档提交）：
 
 - gateway **120** tests
 - dashboard **48** tests（含 DB-gated 集成测试）
