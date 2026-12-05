@@ -466,9 +466,13 @@ export const api = {
   websiteAssetUrl,
   websiteAssetText,
   uploadWebsiteAsset: async (id: string, path: string, file: File): Promise<WebsiteAsset> => {
+    const headers: Record<string, string> = {}
+    // Let the server infer types it knows better (xml, webmanifest, ...) when
+    // the browser does not provide one.
+    if (file.type) headers['Content-Type'] = file.type
     const response = await fetch(websiteAssetUrl(id, path), {
       method: 'PUT',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      headers,
       credentials: 'same-origin',
       cache: 'no-store',
       body: file,

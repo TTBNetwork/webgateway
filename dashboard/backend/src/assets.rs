@@ -123,6 +123,18 @@ pub fn content_type_for(path: &str, provided: Option<&str>) -> Result<String, As
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "xml" => "application/xml; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "map" => "application/json",
+        "wasm" => "application/wasm",
+        "avif" => "image/avif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "csv" => "text/csv; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
@@ -325,6 +337,18 @@ mod tests {
         assert_eq!(
             content_type_for("/x.bin", Some("application/octet-stream")).unwrap(),
             "application/octet-stream"
+        );
+        assert_eq!(
+            content_type_for("/sitemap.xml", None).unwrap(),
+            "application/xml; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for("/site.webmanifest", None).unwrap(),
+            "application/manifest+json"
+        );
+        assert_eq!(
+            content_type_for("/assets/app.wasm", None).unwrap(),
+            "application/wasm"
         );
     }
 }
