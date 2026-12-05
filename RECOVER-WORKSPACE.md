@@ -98,7 +98,7 @@ cargo test --workspace
 
 - gateway **130** tests
 - dashboard **53** tests（含 DB-gated 集成测试）
-- shared **25** unit + **2** database_init + **1** stats
+- shared **34** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 
 前端：
@@ -140,9 +140,10 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - S-1/S-2/S-3：
   - `config.static`（enabled/index/spa/cache_control）；
   - SPA 回退顺序：无扩展名 → 未命中资源 → 未命中 rewrite → 未命中显式后端规则，才返回首页；
-  - 站点 `config.rewrites`：`{match, target, methods}`，`{name}` 单段 / `*` 剩余路径，
-    或正则命名组 `(?P<name>...)`/`(?<name>...)`（自动识别，`regex: true` 强制），整段锚定，
-    target 用 `{name}` 复用；命中后按重写路径/查询转发后端（缓存键仍用原始 URL）；
+  - 站点 `config.rewrites`：FastAPI/Starlette 语法 `{name}`、`{name:path}`、`{name:int}`、
+    `{name:float}`、`{name:uuid}`，尾部 `*` = `{rest:path}`；也可用正则命名组
+    `(?P<name>...)`/`(?<name>...)`（自动识别，`regex: true` 强制），整段锚定，target 用
+    `{name}` 复用；解析/校验在 `shared::rewrite`（gateway 与 dashboard 共用）；
   - ETag/304、HEAD、index/SPA、自定义错误页；
   - Range/206 + If-Range + 416；
   - `.br`/`.gz` 预压缩；

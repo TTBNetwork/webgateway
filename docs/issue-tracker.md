@@ -426,16 +426,19 @@
 #### B-46 静态 SPA 路由判存与路径重写（2026-12-05）
 - SPA 回退改为“判存后回退”：无扩展名、未命中资源、未命中 rewrite、未命中显式后端规则才返回
   `index`；命中显式后端规则（path/query/method/UA）的请求交给代理，不再被首页吞掉。
-- 新增站点 `config.rewrites`：`{match, target, methods}`；`{name}` 捕获一段路径、`*`
-  捕获剩余路径（只能在末尾）；`target` 可省略，省略查询时保留原查询串；查询占位符
-  percent-encode；rewrite 在静态查找前执行，缓存键仍用客户端原始 URL。
+- 新增站点 `config.rewrites`：`{match, target, methods}`；`target` 可省略，省略查询时保留
+  原查询串；查询占位符 percent-encode；rewrite 在静态查找前执行，缓存键仍用客户端原始 URL。
+- 匹配采用 FastAPI/Starlette 路径参数：`{name}`（`[^/]+`）、`{name:path}`（`.*`）、
+  `{name:int}`、`{name:float}`、`{name:uuid}`、`{name:str}`；`*` 是 `{rest:path}` 的旧写法。
+  参数名唯一、未知转换器报错、字面文本转义、整段锚定。
 - 正则匹配：`match` 含命名组 `(?P<name>...)`/`(?<name>...)` 时自动当正则（或 `regex: true`
-  强制），整段锚定，命名组在 `target` 用 `{name}` 复用；可选组未参与时按空串处理。
+  强制），命名组在 `target` 用 `{name}` 复用；可选组未参与时按空串处理。
   Rust `regex` 不支持 lookaround/反向引用。
-- 面板站点表单新增“路由重写”编辑行（含正则开关）；API 校验非法规则/正则、未知占位符、
-  无后端时的 rewrite。
+- 解析/校验逻辑放在 `shared::rewrite`，gateway 与 dashboard API 共用同一实现。
+- 面板站点表单新增“路由重写”编辑行（含正则开关）；API 校验非法规则/正则、未知转换器、
+  未知占位符、无后端时的 rewrite。
 - 限制：WebSocket/CONNECT 升级连接不应用 rewrite。
-- 测试：gateway 130、dashboard 53；前端 format/type-check/lint/build。
+- 测试：shared 34、gateway 130、dashboard 53；前端 format/type-check/lint/build。
 
 #### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
 - 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
@@ -555,7 +558,7 @@
 
 - 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
   远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 130、dashboard 53、shared 25 + 3 集成（含 crypto、stats 回填/分区回收）；前端 format/lint/type-check/build 通过
+- 测试：网关 130、dashboard 53、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；2026-12-04 测试环境使用生产数据副本验证；
   2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
   临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）

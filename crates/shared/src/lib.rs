@@ -3,4 +3,5 @@
 pub mod crypto;
 pub mod database;
 pub mod logger;
+pub mod rewrite;
 pub mod stats;

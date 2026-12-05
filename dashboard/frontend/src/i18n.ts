@@ -211,7 +211,7 @@ const zh = {
   'websites.staticIndexInvalid': '默认首页路径必须以 / 开头。',
   'websites.rewrites': '路由重写',
   'websites.rewritesHint':
-    '匹配的请求先重写路径/查询再转发到后端，优先于静态资源与 SPA 回退；支持 {name}/*，或正则命名组 (?P<name>...)（自动识别，也可勾选“正则”）。',
+    'FastAPI 风格路径参数：{name}、{name:path}、{name:int}/{float}/{uuid}，尾部 * 等价 {rest:path}；也可用正则命名组 (?P<name>...) 或勾选“正则”。target 用 {name} 复用捕获值。',
   'websites.rewritesEmpty': '未配置路由重写；未命中资源且无后端规则的路径按 SPA 或 404 处理。',
   'websites.addRewrite': '添加规则',
   'websites.rewriteMatch': '匹配路径',
@@ -758,7 +758,7 @@ const en: Record<MessageKey, string> = {
   'websites.staticIndexInvalid': 'Index path must start with /.',
   'websites.rewrites': 'Path rewrites',
   'websites.rewritesHint':
-    'Matched requests are rewritten and proxied before static assets and SPA fallback; use {name}/* or a regular expression with named groups (?P<name>...) (auto-detected, or toggle Regex).',
+    'FastAPI-style path parameters: {name}, {name:path}, {name:int}/{float}/{uuid}; a trailing * is {rest:path}. Named regex groups (?P<name>...) or the Regex toggle also work. Reuse captures in target with {name}.',
   'websites.rewritesEmpty':
     'No path rewrites; misses without a backend rule use SPA or 404 handling.',
   'websites.addRewrite': 'Add rule',

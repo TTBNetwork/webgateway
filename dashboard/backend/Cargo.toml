@@ -17,7 +17,6 @@ getrandom = "0.4.3"
 jiff = "0.2"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
-regex = "1.13.2"
 serde.workspace = true
 serde_json.workspace = true
 rustls-pki-types = "1"

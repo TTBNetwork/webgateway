@@ -303,9 +303,12 @@ env 文件热加载依赖 `GATEWAY_ENV_FILE=/etc/webgateway/gateway.env`（可�
     ]
   }
   ```
-  - `match` 必须以 `/` 开头；`{name}` 捕获一段路径（不含 `/`），`*` 捕获剩余路径且只能
-    出现在末尾；`methods` 为空表示全部方法。
-  - 也可以直接写正则（含命名组时自动识别；纯正则可加 `"regex": true`）：
+  - `match` 使用 FastAPI/Starlette 路径参数语法：`{name}` 捕获一段路径（`[^/]+`），
+    `{name:path}` 捕获剩余路径（`.*`），`{name:int}` 只匹配数字，`{name:float}` 匹配
+    `12.5` 这类浮点，`{name:uuid}` 匹配 UUID；`{name:str}` 等价 `{name}`。
+    参数名必须唯一，未知转换器会被拒绝；字面文本会被转义，整段路径锚定。`*` 是
+    `{rest:path}` 的旧写法（只能在末尾）。`methods` 为空表示全部方法。
+  - 需要更强的约束时可以直接写正则（含命名组时自动识别；纯正则可加 `"regex": true`）：
     ```json
     {
       "rewrites": [

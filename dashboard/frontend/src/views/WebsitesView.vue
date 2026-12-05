@@ -1137,7 +1137,11 @@ usePolling(load)
           <div class="backend-row">
             <label class="field">
               <span class="field-label">{{ t('websites.rewriteMatch') }}</span>
-              <input v-model="rule.match" class="input mono" placeholder="/api/{name}/*" />
+              <input
+                v-model="rule.match"
+                class="input mono"
+                placeholder="/api/{name:int}/{rest:path}"
+              />
             </label>
             <label class="field">
               <span class="field-label">{{ t('websites.rewriteTarget') }}</span>

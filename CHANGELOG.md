@@ -1151,10 +1151,14 @@
   路径才返回首页；命中显式后端规则的请求交给代理。
 - 新增站点 `rewrites`：`/api/{name}/*` → `/api/method?name={name}&params=*` 这类路径/查询重写，
   支持方法过滤、单段/剩余路径捕获，在静态查找前执行（缓存键仍用原始 URL）。
+- 匹配采用 FastAPI/Starlette 路径参数：`{name}`、`{name:path}`、`{name:int}`、
+  `{name:float}`、`{name:uuid}`；尾部 `*` 等价 `{rest:path}`；字面文本转义、整段锚定、
+  参数名唯一，未知转换器报错。
 - 正则匹配：`match` 含 `(?P<name>...)`/`(?<name>...)` 时自动当正则（或 `regex: true`），
-  整段锚定，命名组在 `target` 用 `{name}` 复用；可选组未参与时为空串。
+  命名组在 `target` 用 `{name}` 复用；可选组未参与时为空串。
+- 解析/校验抽到 `shared::rewrite`，gateway 与 dashboard API 共用。
 - 面板站点表单新增“路由重写”编辑（含正则开关）；API 校验非法正则/规则与无后端配置。
-- 测试：gateway 130、dashboard 53；前端 format/type-check/lint/build。
+- 测试：shared 34、gateway 130、dashboard 53；前端 format/type-check/lint/build。
 - 验证（preview 192.168.2.8，commit cec0295）：`/rx/(?P<name>[^/]+)/(?P<rest>.*)` 命名组
   重写返回 manifest JSON、`regex:true` 的 `/plain/.*` 命中 robots、可选组 `/opt/a` 生效，
   `/rx/a`/`/missing` 静态 404；测试后配置已还原。
