@@ -5,6 +5,7 @@
 //! single-row schema_state table; it never executes DDL.
 
 use std::{
+    collections::HashMap,
     fmt,
     str::FromStr,
     time::{Duration, Instant},
@@ -104,21 +105,33 @@ impl Default for DatabaseConfig {
 impl DatabaseConfig {
     /// Overlay DATABASE_* environment variables on top of the TOML values.
     pub fn apply_env_overrides(&mut self) {
-        if let Ok(value) = std::env::var("DATABASE_URL") {
-            self.url = value;
+        let env: HashMap<String, String> = std::env::vars().collect();
+        self.apply_env_values(&env);
+    }
+
+    /// Overlay DATABASE_* values from an explicit environment map. Used by the
+    /// gateway so a reloadable env file can contribute overrides.
+    pub fn apply_env_values(&mut self, env: &HashMap<String, String>) {
+        if let Some(value) = env.get("DATABASE_URL") {
+            self.url = value.clone();
         }
-        overlay_u32("DATABASE_MAX_CONNECTIONS", &mut self.max_connections);
-        overlay_u64("DATABASE_CONNECT_TIMEOUT", &mut self.connect_timeout_secs);
+        overlay_u32(env, "DATABASE_MAX_CONNECTIONS", &mut self.max_connections);
         overlay_u64(
+            env,
+            "DATABASE_CONNECT_TIMEOUT",
+            &mut self.connect_timeout_secs,
+        );
+        overlay_u64(
+            env,
             "DATABASE_INIT_LOCK_TIMEOUT",
             &mut self.init_lock_timeout_secs,
         );
-        overlay_u64("DATABASE_WAIT_TIMEOUT", &mut self.wait_timeout_secs);
+        overlay_u64(env, "DATABASE_WAIT_TIMEOUT", &mut self.wait_timeout_secs);
     }
 }
 
-fn overlay_u32(key: &str, target: &mut u32) {
-    let Ok(raw) = std::env::var(key) else {
+fn overlay_u32(env: &HashMap<String, String>, key: &str, target: &mut u32) {
+    let Some(raw) = env.get(key) else {
         return;
     };
     match raw.parse() {
@@ -129,8 +142,8 @@ fn overlay_u32(key: &str, target: &mut u32) {
     }
 }
 
-fn overlay_u64(key: &str, target: &mut u64) {
-    let Ok(raw) = std::env::var(key) else {
+fn overlay_u64(env: &HashMap<String, String>, key: &str, target: &mut u64) {
+    let Some(raw) = env.get(key) else {
         return;
     };
     match raw.parse() {

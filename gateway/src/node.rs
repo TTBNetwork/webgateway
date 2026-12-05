@@ -13,8 +13,7 @@ use tracing::{Level, event};
 
 use crate::config::NodeConfig;
 
-/// Mutable display identity. The machine id stays fixed for the lifetime of
-/// the process; SIGHUP can change the name/location (U-20).
+/// Mutable display identity. SIGHUP can change the name/location (U-20).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct NodeIdentity {
     name: Option<String>,
@@ -36,7 +35,8 @@ impl NodeIdentity {
 
 #[derive(Debug, Clone)]
 pub struct NodeInfo {
-    pub machine_id: String,
+    /// Mutable so SIGHUP can apply a new machine id (U-20).
+    machine_id: Arc<RwLock<String>>,
     identity: Arc<RwLock<NodeIdentity>>,
     pub version: &'static str,
     /// The database `started_at` value written by this process. A hot-update
@@ -75,17 +75,60 @@ fn resolve_machine_id(
 impl NodeInfo {
     pub fn new(config: &NodeConfig) -> Self {
         Self {
-            machine_id: resolve_machine_id(
-                std::env::var("GATEWAY_MACHINE_ID").ok().as_deref(),
-                std::env::var_os("GATEWAY_MACHINE_ID_FILE")
-                    .map(std::path::PathBuf::from)
-                    .as_deref(),
+            machine_id: Arc::new(RwLock::new(resolve_machine_id(
+                config.machine_id.as_deref(),
+                config.machine_id_file.as_deref().map(Path::new),
                 || MachineId::get().to_string(),
-            ),
+            ))),
             identity: Arc::new(RwLock::new(NodeIdentity::from_config(config))),
             version: env!("CARGO_PKG_VERSION"),
             started_at: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn machine_id(&self) -> String {
+        self.machine_id
+            .read()
+            .expect("node machine id lock poisoned")
+            .clone()
+    }
+
+    /// Replace the machine id. Returns true when the value changed.
+    fn replace_machine_id(&self, next: String) -> bool {
+        let mut machine_id = self
+            .machine_id
+            .write()
+            .expect("node machine id lock poisoned");
+        if *machine_id == next {
+            return false;
+        }
+        *machine_id = next;
+        true
+    }
+
+    /// Apply a reloaded node config. A changed machine id marks the old row
+    /// offline and registers the new one; otherwise only the display columns
+    /// are refreshed. Returns true when the machine id changed.
+    pub async fn reload(&self, config: &NodeConfig, database: &Database) -> anyhow::Result<bool> {
+        let next_id = resolve_machine_id(
+            config.machine_id.as_deref(),
+            config.machine_id_file.as_deref().map(Path::new),
+            || MachineId::get().to_string(),
+        );
+        if next_id == self.machine_id() {
+            if self.update_identity(config) {
+                self.sync_identity(database).await?;
+            }
+            return Ok(false);
+        }
+        // Mark the old machine-id row offline before switching identity; if
+        // this fails the in-memory id stays unchanged and the next SIGHUP can
+        // retry.
+        self.mark_offline(database).await?;
+        self.replace_machine_id(next_id);
+        self.update_identity(config);
+        self.register_online(database).await?;
+        Ok(true)
     }
 
     /// Replace the display identity. Returns true when something changed.
@@ -115,7 +158,7 @@ impl NodeInfo {
             _ => identity
                 .name
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| self.machine_id.clone()),
+                .unwrap_or_else(|| self.machine_id()),
         }
     }
 
@@ -123,7 +166,7 @@ impl NodeInfo {
     /// location and the machine id, e.g. "cn-shanghai-1f3c9a...".
     pub fn header_label(&self) -> String {
         let location = self.location_label();
-        let hash = fnv1a64(format!("{location}{}", self.machine_id).as_bytes());
+        let hash = fnv1a64(format!("{location}{}", self.machine_id()).as_bytes());
         format!("{location}-{hash:016x}")
     }
 
@@ -154,6 +197,7 @@ impl NodeInfo {
 
     pub async fn register_online(&self, database: &Database) -> anyhow::Result<()> {
         let identity = self.identity();
+        let machine_id = self.machine_id();
         let started_at: String = sqlx::query_scalar(
             "INSERT INTO gateways (id, machine_id, name, country, city, address, version, status, last_seen_at, started_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'online', now(), now())
@@ -170,7 +214,7 @@ impl NodeInfo {
              RETURNING started_at::text",
         )
         .bind(generate_id())
-        .bind(&self.machine_id)
+        .bind(&machine_id)
         .bind(identity.name.as_deref())
         .bind(identity.country.as_deref())
         .bind(identity.city.as_deref())
@@ -186,7 +230,7 @@ impl NodeInfo {
 
         event!(
             Level::INFO,
-            machine_id = %self.machine_id,
+            machine_id = %machine_id,
             node = %self.label(),
             version = self.version,
             "gateway marked online"
@@ -198,12 +242,13 @@ impl NodeInfo {
     /// touching started_at/status.
     pub async fn sync_identity(&self, database: &Database) -> anyhow::Result<()> {
         let identity = self.identity();
+        let machine_id = self.machine_id();
         sqlx::query(
             "UPDATE gateways
                 SET name = $2, country = $3, city = $4, address = $5
               WHERE machine_id = $1",
         )
-        .bind(&self.machine_id)
+        .bind(&machine_id)
         .bind(identity.name.as_deref())
         .bind(identity.country.as_deref())
         .bind(identity.city.as_deref())
@@ -215,8 +260,9 @@ impl NodeInfo {
     }
 
     pub async fn heartbeat(&self, database: &Database) -> anyhow::Result<()> {
+        let machine_id = self.machine_id();
         sqlx::query("UPDATE gateways SET last_seen_at = now() WHERE machine_id = $1")
-            .bind(&self.machine_id)
+            .bind(&machine_id)
             .execute(database.pool())
             .await
             .context("failed to update the gateway heartbeat")?;
@@ -224,6 +270,7 @@ impl NodeInfo {
     }
 
     pub async fn mark_offline(&self, database: &Database) -> anyhow::Result<()> {
+        let machine_id = self.machine_id();
         let started_at = self
             .started_at
             .lock()
@@ -237,7 +284,7 @@ impl NodeInfo {
                 "UPDATE gateways SET status = 'offline', stopped_at = now(), last_seen_at = now()
                   WHERE machine_id = $1 AND started_at::text = $2",
             )
-            .bind(&self.machine_id)
+            .bind(&machine_id)
             .bind(started_at)
             .execute(database.pool())
             .await
@@ -248,7 +295,7 @@ impl NodeInfo {
                 "UPDATE gateways SET status = 'offline', stopped_at = now(), last_seen_at = now()
                   WHERE machine_id = $1",
             )
-            .bind(&self.machine_id)
+            .bind(&machine_id)
             .execute(database.pool())
             .await
             .context("failed to mark the gateway offline")?
@@ -258,11 +305,11 @@ impl NodeInfo {
         if updated == 0 {
             event!(
                 Level::INFO,
-                machine_id = %self.machine_id,
+                machine_id = %machine_id,
                 "gateway superseded by a newer instance; leaving it online"
             );
         } else {
-            event!(Level::INFO, machine_id = %self.machine_id, "gateway marked offline");
+            event!(Level::INFO, machine_id = %machine_id, "gateway marked offline");
         }
         Ok(())
     }
@@ -294,7 +341,7 @@ mod tests {
 
     fn node() -> NodeInfo {
         NodeInfo {
-            machine_id: "machine-1".to_string(),
+            machine_id: Arc::new(RwLock::new("machine-1".to_string())),
             identity: Arc::new(RwLock::new(NodeIdentity {
                 name: Some("edge".to_string()),
                 country: Some("CN".to_string()),
@@ -323,9 +370,18 @@ mod tests {
     #[test]
     fn header_label_hashes_the_machine_id() {
         let first = node().header_label();
-        let mut other = node();
-        other.machine_id = "machine-2".to_string();
+        let other = node();
+        assert!(other.replace_machine_id("machine-2".to_string()));
         assert_ne!(first, other.header_label());
+    }
+
+    #[test]
+    fn machine_id_can_be_replaced_at_runtime() {
+        let node = node();
+        assert_eq!(node.machine_id(), "machine-1");
+        assert!(node.replace_machine_id("machine-2".to_string()));
+        assert_eq!(node.machine_id(), "machine-2");
+        assert!(!node.replace_machine_id("machine-2".to_string()));
     }
 
     #[test]

@@ -67,7 +67,7 @@ async fn run() -> anyhow::Result<()> {
 
     event!(
         Level::INFO,
-        machine_id = %node.machine_id,
+        machine_id = %node.machine_id(),
         node = %node.label(),
         version = node.version,
         "gateway starting"
@@ -79,7 +79,14 @@ async fn run() -> anyhow::Result<()> {
         Vec::new(),
         default_cert,
     ))));
-    let (log_sender, log_writer) = access::spawn(database.clone());
+    let access_file = config.server.access_log_file.as_deref().map(|path| {
+        access::AccessFileConfig::new(
+            path,
+            config.server.access_log_max_bytes,
+            config.server.access_log_keep_files,
+        )
+    });
+    let (log_sender, log_writer) = access::spawn(database.clone(), access_file);
     let upstream_ca_file = config
         .upstream_tls
         .ca_file
@@ -259,6 +266,7 @@ async fn run() -> anyhow::Result<()> {
                     &mut ports,
                     &node,
                     &database,
+                    &log_writer,
                 )
                 .await;
             }
@@ -408,6 +416,7 @@ async fn reload_config(
     ports: &mut BTreeSet<u16>,
     node: &NodeInfo,
     database: &shared::database::Database,
+    access_writer: &access::AccessWriter,
 ) {
     let next = match Config::load() {
         Ok(config) => config,
@@ -443,13 +452,26 @@ async fn reload_config(
         .chain(website_ports)
         .collect();
 
-    // Display identity is used by the SNI/header/error pages and the gateways
-    // row; machine_id stays fixed.
-    if node.update_identity(&next.node)
-        && let Err(error) = node.sync_identity(database).await
-    {
-        event!(Level::WARN, %error, "failed to persist the updated gateway identity");
+    // Display identity and machine id are reloadable (U-20): a changed machine
+    // id re-registers the gateway row instead of requiring a restart.
+    match node.reload(&next.node, database).await {
+        Ok(true) => event!(
+            Level::INFO,
+            machine_id = %node.machine_id(),
+            "gateway machine id changed; old row marked offline and new row registered"
+        ),
+        Ok(false) => {}
+        Err(error) => event!(Level::WARN, %error, "failed to apply the reloaded gateway identity"),
     }
+
+    let next_access_file = next.server.access_log_file.as_deref().map(|path| {
+        access::AccessFileConfig::new(
+            path,
+            next.server.access_log_max_bytes,
+            next.server.access_log_keep_files,
+        )
+    });
+    access_writer.configure_file(next_access_file);
 
     state.set_error_page_attribution(next.server.error_page_attribution);
     state.cache.set_max_size(next.server.cache_max_size_bytes);
@@ -588,6 +610,9 @@ async fn reload_config(
     config.server.cache_persist_path = next.server.cache_persist_path.clone();
     config.server.cache_persist_interval_secs = next.server.cache_persist_interval_secs;
     config.server.cache_dir_max_bytes = next.server.cache_dir_max_bytes;
+    config.server.access_log_file = next.server.access_log_file.clone();
+    config.server.access_log_max_bytes = next.server.access_log_max_bytes;
+    config.server.access_log_keep_files = next.server.access_log_keep_files;
 
     event!(
         Level::INFO,
@@ -602,7 +627,8 @@ async fn reload_config(
         metrics_port = ?config.server.metrics_port,
         error_page_attribution = next.server.error_page_attribution,
         cache_max_size_bytes = next.server.cache_max_size_bytes,
-        "gateway configuration reloaded (SIGHUP); env-file changes still require a restart"
+        access_log_file = ?config.server.access_log_file,
+        "gateway configuration reloaded (SIGHUP)"
     );
 }
 

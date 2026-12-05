@@ -7,13 +7,19 @@
 //! which keeps log time aligned with the master database clock.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
 use http::HeaderMap;
+use serde::Serialize;
 use tokio::{
+    io::AsyncWriteExt,
     sync::{mpsc, watch},
     task::JoinHandle,
 };
@@ -23,6 +29,75 @@ use tracing::{Level, event};
 static DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Batches that exhausted their retries.
 static FAILED_BATCHES: AtomicU64 = AtomicU64::new(0);
+/// Failures of the optional JSON-lines access log sink.
+static FILE_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+/// Optional JSON-lines access log file, rotated by size.
+#[derive(Debug, Clone)]
+pub struct AccessFileConfig {
+    pub path: PathBuf,
+    /// Rotate before the file grows past this size; zero disables rotation.
+    pub max_bytes: u64,
+    /// Number of rotated files to keep (access.log.1 ... access.log.N).
+    pub keep: usize,
+}
+
+impl AccessFileConfig {
+    pub fn new(path: impl Into<PathBuf>, max_bytes: u64, keep: usize) -> Self {
+        Self {
+            path: path.into(),
+            max_bytes,
+            keep: keep.max(1),
+        }
+    }
+}
+
+/// One JSON line written to the file sink.
+#[derive(Serialize)]
+struct FileLine<'a> {
+    ts_ms: u128,
+    id: &'a str,
+    host: &'a str,
+    method: &'a str,
+    path: &'a str,
+    remote_addr: &'a str,
+    website_id: Option<&'a str>,
+    request_http_version: &'a str,
+    request_body_length: u64,
+    request_headers: &'a str,
+    status: u16,
+    response_http_version: &'a str,
+    response_body_length: Option<u64>,
+    response_headers: &'a str,
+}
+
+impl<'a> FileLine<'a> {
+    fn from_event(event: &'a AccessEvent) -> Self {
+        Self {
+            ts_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0),
+            id: &event.request.id,
+            host: &event.request.host,
+            method: &event.request.method,
+            path: &event.request.path,
+            remote_addr: &event.request.remote_addr,
+            website_id: event
+                .response
+                .website_id
+                .as_deref()
+                .or(event.request.website_id.as_deref()),
+            request_http_version: &event.request.http_version,
+            request_body_length: event.request.body_length,
+            request_headers: &event.request.headers,
+            status: event.response.status,
+            response_http_version: &event.response.http_version,
+            response_body_length: event.response.body_length,
+            response_headers: &event.response.headers,
+        }
+    }
+}
 
 use shared::database::Database;
 
@@ -59,9 +134,16 @@ pub struct AccessEvent {
 pub struct AccessWriter {
     shutdown: watch::Sender<bool>,
     handle: JoinHandle<()>,
+    /// Swapped by SIGHUP without restarting the writer task.
+    file: Arc<RwLock<Option<AccessFileConfig>>>,
 }
 
 impl AccessWriter {
+    /// Install or disable the JSON-lines file sink at runtime.
+    pub fn configure_file(&self, config: Option<AccessFileConfig>) {
+        *self.file.write().expect("access file lock poisoned") = config;
+    }
+
     /// Ask the writer to drain queued events, flush, and exit.
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
@@ -72,12 +154,29 @@ impl AccessWriter {
 }
 
 /// Start the background writer. Shutdown is explicit so the last batch is
-/// flushed before the process exits.
-pub fn spawn(database: Database) -> (mpsc::Sender<AccessEvent>, AccessWriter) {
+/// flushed before the process exits. The optional file sink writes the same
+/// events as JSON lines and is independent of the database retries.
+pub fn spawn(
+    database: Database,
+    file: Option<AccessFileConfig>,
+) -> (mpsc::Sender<AccessEvent>, AccessWriter) {
     let (sender, receiver) = mpsc::channel(4096);
     let (shutdown, receiver_shutdown) = watch::channel(false);
-    let handle = tokio::spawn(write_loop(database, receiver, receiver_shutdown));
-    (sender, AccessWriter { shutdown, handle })
+    let file = Arc::new(RwLock::new(file));
+    let handle = tokio::spawn(write_loop(
+        database,
+        receiver,
+        receiver_shutdown,
+        file.clone(),
+    ));
+    (
+        sender,
+        AccessWriter {
+            shutdown,
+            handle,
+            file,
+        },
+    )
 }
 
 /// Snapshot of the access-log writer counters: (dropped events, failed batches).
@@ -113,6 +212,7 @@ async fn write_loop(
     database: Database,
     mut receiver: mpsc::Receiver<AccessEvent>,
     mut shutdown: watch::Receiver<bool>,
+    file: Arc<RwLock<Option<AccessFileConfig>>>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     let mut buffer = Vec::with_capacity(256);
@@ -125,7 +225,7 @@ async fn write_loop(
                     buffer.push(event);
                 }
                 let count = buffer.len();
-                flush(&database, &mut buffer).await;
+                flush(&database, &mut buffer, &file).await;
                 event!(Level::INFO, count, "access log writer stopped");
                 return;
             }
@@ -134,33 +234,42 @@ async fn write_loop(
                     Some(event) => {
                         buffer.push(event);
                         if buffer.len() >= 256 {
-                            flush(&database, &mut buffer).await;
+                            flush(&database, &mut buffer, &file).await;
                         }
                     }
                     None => {
-                        flush(&database, &mut buffer).await;
+                        flush(&database, &mut buffer, &file).await;
                         return;
                     }
                 }
             }
             _ = interval.tick() => {
-                flush(&database, &mut buffer).await;
+                flush(&database, &mut buffer, &file).await;
             }
         }
     }
 }
 
-async fn flush(database: &Database, buffer: &mut Vec<AccessEvent>) {
+async fn flush(
+    database: &Database,
+    buffer: &mut Vec<AccessEvent>,
+    file: &RwLock<Option<AccessFileConfig>>,
+) {
     if buffer.is_empty() {
         return;
     }
 
     let events = std::mem::take(buffer);
     let count = events.len();
+
+    // The file sink is independent of PostgreSQL: a database outage must not
+    // stop the on-disk copy, and a full disk must not drop database rows.
+    write_file(file, &events).await;
+
     let mut last_error = None;
 
-    // The database is the only sink; retry transient failures before giving up
-    // so a short outage does not lose the batch outright.
+    // Retry transient database failures before giving up so a short outage
+    // does not lose the batch outright.
     for attempt in 0..3 {
         match write_batch(database, &events).await {
             Ok(()) => return,
@@ -186,6 +295,102 @@ async fn flush(database: &Database, buffer: &mut Vec<AccessEvent>) {
         dropped,
         "access log batch failed after retries; events dropped"
     );
+}
+
+async fn write_file(file: &RwLock<Option<AccessFileConfig>>, events: &[AccessEvent]) {
+    let config = file.read().expect("access file lock poisoned").clone();
+    let Some(config) = config else {
+        return;
+    };
+    if let Err(error) = append_to_file(&config, events).await {
+        record_file_error(&error);
+    }
+}
+
+fn record_file_error(error: &anyhow::Error) {
+    let total = FILE_ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+    if total == 1 || total.is_multiple_of(100) {
+        event!(
+            Level::WARN,
+            error = %format!("{error:#}"),
+            failures = total,
+            "access log file sink failed"
+        );
+    }
+}
+
+async fn append_to_file(config: &AccessFileConfig, events: &[AccessEvent]) -> anyhow::Result<()> {
+    let mut data = Vec::with_capacity(events.len() * 256);
+    for event in events {
+        serde_json::to_writer(&mut data, &FileLine::from_event(event))
+            .context("failed to serialize an access log line")?;
+        data.push(b'\n');
+    }
+    if config.max_bytes > 0 {
+        rotate_if_needed(config, data.len() as u64).await?;
+    }
+    if let Some(parent) = config.path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut handle = options
+        .open(&config.path)
+        .await
+        .with_context(|| format!("failed to open {}", config.path.display()))?;
+    handle
+        .write_all(&data)
+        .await
+        .context("failed to write the access log")?;
+    handle
+        .flush()
+        .await
+        .context("failed to flush the access log")?;
+    Ok(())
+}
+
+/// Rename the current file to index .1, shifting .1 .. .keep-1 up one slot,
+/// before the next batch would push it past the size limit.
+async fn rotate_if_needed(config: &AccessFileConfig, incoming: u64) -> anyhow::Result<()> {
+    let size = match tokio::fs::metadata(&config.path).await {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("failed to stat the access log file"),
+    };
+    if size.saturating_add(incoming) <= config.max_bytes {
+        return Ok(());
+    }
+    let keep = config.keep.max(1);
+    for index in (1..keep).rev() {
+        let from = rotated_path(&config.path, index);
+        let to = rotated_path(&config.path, index + 1);
+        match tokio::fs::rename(&from, &to).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("failed to rotate the access log file"),
+        }
+    }
+    let first = rotated_path(&config.path, 1);
+    match tokio::fs::rename(&config.path, &first).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("failed to rotate the access log file"),
+    }
+    Ok(())
+}
+
+fn rotated_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
 }
 
 async fn write_batch(database: &Database, events: &[AccessEvent]) -> anyhow::Result<()> {
@@ -436,6 +641,98 @@ pub fn version_label(version: http::Version) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn event(id: &str, status: u16) -> AccessEvent {
+        AccessEvent {
+            request: RequestLog {
+                id: id.to_string(),
+                host: "example.com".to_string(),
+                method: "GET".to_string(),
+                path: "/index.html".to_string(),
+                headers: "{}".to_string(),
+                http_version: "HTTP/1.1".to_string(),
+                remote_addr: "127.0.0.1".to_string(),
+                body_length: 0,
+                website_id: None,
+            },
+            response: ResponseLog {
+                id: id.to_string(),
+                status,
+                headers: "{}".to_string(),
+                http_version: "HTTP/1.1".to_string(),
+                body_length: Some(12),
+                website_id: Some("site-1".to_string()),
+            },
+        }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("webgateway-access-{tag}-{unique}"));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn access_file_appends_json_lines() {
+        let root = temp_dir("append");
+        let config = AccessFileConfig::new(root.join("access.log"), 0, 3);
+        append_to_file(&config, &[event("first", 200), event("second", 502)])
+            .await
+            .unwrap();
+
+        let raw = std::fs::read_to_string(&config.path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["id"], "first");
+        assert_eq!(first["status"], 200);
+        assert_eq!(first["host"], "example.com");
+        assert_eq!(first["response_body_length"], 12);
+        assert_eq!(first["website_id"], "site-1");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn access_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("private");
+        let config = AccessFileConfig::new(root.join("access.log"), 0, 3);
+        append_to_file(&config, &[event("private", 200)])
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&config.path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn access_file_rotates_and_keeps_the_configured_count() {
+        let root = temp_dir("rotate");
+        let config = AccessFileConfig::new(root.join("access.log"), 256, 2);
+        for index in 0..8 {
+            append_to_file(&config, &[event(&format!("id-{index}"), 200)])
+                .await
+                .unwrap();
+        }
+        assert!(config.path.exists());
+        assert!(rotated_path(&config.path, 1).exists());
+        assert!(rotated_path(&config.path, 2).exists());
+        assert!(!rotated_path(&config.path, 3).exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn dropped_events_are_counted() {

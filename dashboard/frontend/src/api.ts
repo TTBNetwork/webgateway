@@ -2,6 +2,11 @@ import { clearSession, type SessionUser } from './session'
 import { navigate } from './router'
 import { notifyError } from './toast'
 
+// The dashboard serves the panel itself, so the same-origin `/api` prefix is
+// the default. Deployments that mount the panel under another base can set
+// `VITE_API_BASE` at build time.
+const API_BASE = (import.meta.env.VITE_API_BASE ?? '/api').replace(/\/+$/, '')
+
 export interface TrafficPoint {
   bucket: string
   requests: number
@@ -309,7 +314,7 @@ async function send<T>(path: string, method: string, body?: unknown): Promise<T>
 
   // The session travels in an HttpOnly cookie, which the browser attaches to
   // same-origin requests automatically; no token is kept in JavaScript.
-  const response = await fetch('/api/' + path, {
+  const response = await fetch(API_BASE + '/' + path, {
     method,
     headers,
     credentials: 'same-origin',
@@ -336,7 +341,7 @@ async function request<T>(path: string): Promise<T> {
 }
 
 async function login(username: string, code: string): Promise<LoginResponse> {
-  const response = await fetch('/api/auth/login', {
+  const response = await fetch(API_BASE + '/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
@@ -437,13 +442,16 @@ export const api = {
       .split('/')
       .map((segment) => encodeURIComponent(segment))
       .join('/')
-    const response = await fetch('/api/websites/' + encodeURIComponent(id) + '/assets' + encoded, {
-      method: 'PUT',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      credentials: 'same-origin',
-      cache: 'no-store',
-      body: file,
-    })
+    const response = await fetch(
+      API_BASE + '/websites/' + encodeURIComponent(id) + '/assets' + encoded,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        body: file,
+      },
+    )
     if (response.status === 401) {
       clearSession()
       navigate('/login')

@@ -319,7 +319,7 @@ async fn sync_remote_health(state: &AppState, database: &Database) {
          WHERE gateway_id <> $1 AND NOT healthy \
            AND checked_at > now() - interval '30 seconds'",
     )
-    .bind(&state.node.machine_id)
+    .bind(state.node.machine_id())
     .fetch_all(database.pool())
     .await;
     match rows {
@@ -401,7 +401,7 @@ async fn run_probe(state: Arc<AppState>, database: Database, target: ProbeTarget
                 target.config.unhealthy_threshold,
                 target.config.breaker_cooldown_secs,
             );
-            persist_health(&database, &target, &state.node.machine_id, false).await;
+            persist_health(&database, &target, &state.node.machine_id(), false).await;
             event!(
                 Level::WARN,
                 backend = %target.url,
@@ -440,7 +440,7 @@ async fn run_probe(state: Arc<AppState>, database: Database, target: ProbeTarget
             "upstream health check failed"
         );
     }
-    persist_health(&database, &target, &state.node.machine_id, healthy).await;
+    persist_health(&database, &target, &state.node.machine_id(), healthy).await;
 }
 
 fn probe_url(backend: &str, path: &str) -> String {

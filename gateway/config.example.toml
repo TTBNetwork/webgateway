@@ -16,6 +16,9 @@ wait_timeout_secs = 300
 country = "CN"
 city = "Shanghai"
 # address = "203.0.113.10"
+# Explicit machine id; SIGHUP applies a change without a restart.
+# machine_id = "edge-1"
+# machine_id_file = "/etc/machine-id"
 
 [server]
 bind = "0.0.0.0"
@@ -55,6 +58,10 @@ ports = [80, 443]
 # Optional versioned on-disk mirror of website assets (0700 dirs / 0600 files).
 # The gateway still serves from memory; this is for ops / future disk serving.
 # static_dir = "/var/lib/webgateway/static"
+# Optional JSON-lines access log with size rotation (0600, independent of the DB).
+# access_log_file = "/var/log/webgateway/access.log"
+# access_log_max_bytes = 67108864
+# access_log_keep_files = 5
 
 # Per-client-IP token bucket. Disabled by default; setting
 # GATEWAY_RATE_LIMIT_RPS enables it without a config file.

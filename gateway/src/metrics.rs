@@ -458,7 +458,7 @@ fn snapshot(state: &AppState) -> Snapshot {
     let cache = state.cache.stats();
     let (access_dropped, access_failed_batches) = access::counters();
     Snapshot {
-        machine_id: state.node.machine_id.clone(),
+        machine_id: state.node.machine_id(),
         node: state.node.label(),
         version: state.node.version.to_string(),
         requests: REQUESTS.load(Ordering::Relaxed),
