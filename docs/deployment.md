@@ -275,6 +275,56 @@ offline。首次从旧版 gateway 切换时需要一次冷重启，因为旧进�
 
 同一台机器跑多个 gateway 时必须使用不同的 `machine_id`（不同用户/容器），否则会争用同一节点记录与端口。
 
+### 7.1 托管 SPA + 后端 API 项目（Vue / FastAPI 风格）
+
+以 `harmony_markget_frontend`（Vue 3 history 路由 + FastAPI 后端）为例：
+
+1. 构建（history 路由需要网关开启 SPA 回退）：
+
+   ```bash
+   VITE_SITE_URL=https://hmos.example.com pnpm build
+   ```
+
+   `VITE_SITE_URL` 决定 canonical/sitemap，必须与实际域名一致；产物 `dist/` 需包含
+   `index.html` 与全部 `assets/`。
+
+2. 站点配置（面板或 API）：
+
+   - `backends`：`[{"url":"https://api.example.com:10003","weight":1}]`
+   - `config.static`：`{"enabled":true,"index":"/index.html","spa":true,"cache_control":"public, max-age=60"}`
+   - `config.rewrites`（顺序敏感）：
+
+     | match | target | 作用 |
+     |---|---|---|
+     | `/api/changelog` | `/update.md` | 后端根路径的更新日志 |
+     | `/api/v0/{rest:path}` | `/api/v0/{rest}` | Swagger/OpenAPI 的绝对 API 路径 |
+     | `/api/{rest:path}` | `/api/v0/{rest}` | 前端 `/api/*` → 后端 `/api/v0/*` |
+     | `/docs` | `/docs` | 可选 Swagger 页面 |
+     | `/openapi.json` | `/openapi.json` | 可选 OpenAPI JSON |
+
+   后端若校验 Host，可加站点头规则 `"headers": {"set": {"host": "api.example.com:10003"}}`。
+
+3. 上传 `dist`：面板「站点资源」选择目录上传（会保留相对路径），或
+   `PUT /api/websites/{id}/assets/{path}`（需要 admin/user 会话；service token 没有站点写权限）。
+   每站点资源配额 16 MiB；面板在浏览器不知道 MIME 时交给后端按扩展名推断
+   （xml/webmanifest/wasm/字体/媒体等）。
+
+4. 验证：
+
+   - `/`、`/dashboard`、`/app/x` 返回 `index.html`；
+   - `/assets/*.js|css` 返回 200 且 Content-Type 正确；
+   - `/api/market_info` 返回 JSON（被重写到 `/api/v0/market_info`）；
+   - `/api/changelog` 返回 markdown；
+   - `/api/sync_status/stream` 返回 200 `text/event-stream`，网关流式转发且不缓存。
+
+5. 注意：
+
+   - SPA 回退只对“无扩展名、未命中资源/rewrite/显式后端规则”的路径生效；缺失的
+     `.js/.css` 等仍返回 404，不会误回首页。
+   - WebSocket/CONNECT 升级连接不应用 rewrite；需要时用普通后端路径或反向代理。
+   - 资源配额 16 MiB 是每站点总量；超出时需拆分站点、精简包体或提高配额（当前无按站点配置项）。
+   - 纯静态站点 `backends: []` 也可运行，但 `/api/*` 类请求需要配置后端与 rewrite。
+
 ## 8. 首次上线检查表
 
 1. 数据库建库、扩展权限、`pg_dump` 基线备份。

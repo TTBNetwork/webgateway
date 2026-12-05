@@ -1164,6 +1164,15 @@
   `/rx/a`/`/missing` 静态 404；测试后配置已还原。
 - 验证（preview 192.168.2.8，commit 9e942da）：`{file_path:path}` 捕获多段路径、
   `{id:int}` 过滤非数字、`{id:uuid}` 校验 UUID，非法值均静态 404；测试后配置已还原。
+
+### 静态资源 MIME 与 SPA + API 项目托管（2026-12-05）
+- dashboard 资源 MIME 推断补充 xml/webmanifest/wasm/map/字体/媒体/markdown 等；面板上传在
+  浏览器不知道类型时不再强制 `application/octet-stream`，交给后端按扩展名推断。
+- `docs/deployment.md` 新增 7.1：Vue history SPA + FastAPI 后端的托管配方（static/spa、
+  `/api/*` → `/api/v0/*`、`/api/changelog` → `/update.md`、可选 `/docs`/`/openapi.json`、
+  SSE、16 MiB 资源配额与上传方式）。
+- 验证（preview hmos 站点）：上传 33 个资源（1.33 MiB）后，SPA 路由、assets MIME、
+  `/api/market_info`、`/api/changelog`、SSE `/api/sync_status/stream` 均正常。
 - 验证（preview 192.168.2.8，commit 9c0ce1d）：临时给 storage 站点启用 static+spa，并配置
   后端 rule `/robots.txt` 与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：
   `/robots.txt` 200 走后端、`/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json`

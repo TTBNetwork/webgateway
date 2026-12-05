@@ -440,6 +440,14 @@
 - 限制：WebSocket/CONNECT 升级连接不应用 rewrite。
 - 测试：shared 34、gateway 130、dashboard 53；前端 format/type-check/lint/build。
 
+#### B-47 静态资源 MIME 与 SPA + API 托管配方（2026-12-05）
+- 资源 MIME 推断补充 xml/webmanifest/wasm/map/字体/媒体/markdown；面板上传未知类型时不再
+  强制 octet-stream，由后端按扩展名推断。
+- deployment.md 新增 7.1：Vue history SPA + FastAPI 后端配方（静态托管 + SPA、rewrite 顺序、
+  `/api/changelog`、docs/openapi、SSE、16 MiB 配额、上传方式）。
+- 验证：preview hmos 站点 33 个资源（1.33 MiB），SPA/assets/API/changelog/SSE 全部通过。
+- 测试：shared 34、gateway 130、dashboard 53。
+
 #### B-40 静态磁盘 serving + 共享 L2（2026-12-04）
 - 静态请求优先读 `static_dir/<site>/current`，Range 直接 seek；缺失/长度不符回退内存。
 - `cache_dir` / `GATEWAY_CACHE_DIR` 共享磁盘 L2：按 key SHA-256 目录、Vary 分文件、临时文件
