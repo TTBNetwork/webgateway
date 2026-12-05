@@ -979,23 +979,6 @@ textarea:disabled,
   margin-bottom: 1px;
 }
 
-.advanced-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 0;
-  border: 0;
-  color: var(--muted);
-  background: transparent;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.advanced-toggle:hover {
-  color: var(--text);
-}
-
 .field-note {
   color: var(--muted);
   font-size: 11px;
@@ -1307,12 +1290,12 @@ tbody tr:hover {
 
 .entity strong {
   display: block;
-  overflow: hidden;
-  max-width: 340px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .chips {
@@ -1476,9 +1459,8 @@ tbody tr:hover {
 
 .log-target .small-text {
   max-width: 360px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .pill-note {
@@ -1644,20 +1626,20 @@ tbody tr:hover {
 }
 
 .stat-label {
-  overflow: hidden;
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .stat-hint {
-  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
   opacity: 0.75;
 }
 
@@ -2000,11 +1982,11 @@ tbody tr:hover {
 
 .site-stat span {
   display: block;
-  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .site-stat strong {
@@ -2033,11 +2015,12 @@ tbody tr:hover {
 }
 
 .site-card-head h3 {
-  overflow: hidden;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .site-card-actions {
@@ -2129,7 +2112,7 @@ tbody tr:hover {
   display: grid;
   grid-template-columns: 70px minmax(0, 1fr);
   gap: 10px;
-  align-items: center;
+  align-items: start;
   font-size: 12px;
 }
 
@@ -2141,10 +2124,11 @@ tbody tr:hover {
 }
 
 .site-meta-row strong {
-  overflow: hidden;
+  min-width: 0;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .site-features {
@@ -2469,11 +2453,11 @@ tbody tr:hover {
 }
 
 .kv dd {
-  overflow: hidden;
   font-size: 12px;
+  line-height: 1.45;
   text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .proxy-form {
@@ -2817,11 +2801,11 @@ body.modal-open {
 }
 
 .detail-grid dd {
-  overflow: hidden;
   font-size: 12px;
+  line-height: 1.45;
   text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .detail-columns {
@@ -3361,9 +3345,10 @@ body.modal-open {
 }
 
 .asset-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 @media (max-width: 760px) {

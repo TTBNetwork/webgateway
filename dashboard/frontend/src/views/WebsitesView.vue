@@ -39,7 +39,6 @@ const showForm = ref(false)
 const editingId = ref<string | null>(null)
 const submitting = ref(false)
 const formError = ref('')
-const advancedOpen = ref(false)
 
 const form = reactive({
   name: '',
@@ -73,7 +72,7 @@ const form = reactive({
   staticIndex: '/index.html',
   staticSpa: false,
   staticCacheControl: 'public, max-age=60',
-  extra: '{}',
+  extraConfig: {} as Record<string, unknown>,
   errorPages: [] as Array<{ status: number; path: string }>,
 })
 
@@ -265,18 +264,6 @@ function parseMatchMethods(value: string): string[] {
   ]
 }
 
-function parseExtra(): Record<string, unknown> {
-  try {
-    const value = JSON.parse(form.extra || '{}') as unknown
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('not an object')
-    }
-    return value as Record<string, unknown>
-  } catch {
-    throw new Error(t('websites.invalidJson', { label: t('websites.advanced') }))
-  }
-}
-
 function resetForm(): void {
   form.name = ''
   form.hosts = ''
@@ -309,7 +296,7 @@ function resetForm(): void {
   form.staticIndex = '/index.html'
   form.staticSpa = false
   form.staticCacheControl = 'public, max-age=60'
-  form.extra = '{}'
+  form.extraConfig = {}
   form.errorPages = []
   assetItems.value = []
   assetUsage.value = 0
@@ -325,7 +312,6 @@ function resetForm(): void {
   uploadDone.value = 0
   uploadTotal.value = 0
   closePreview()
-  advancedOpen.value = false
   formError.value = ''
 }
 
@@ -409,7 +395,7 @@ function openEdit(item: Website): void {
   delete extra.health_check
   delete extra.error_pages
   delete extra.static
-  form.extra = JSON.stringify(extra, null, 2)
+  form.extraConfig = extra
   void loadAssets(item.id)
   showForm.value = true
 }
@@ -696,7 +682,7 @@ async function submit(): Promise<void> {
       }
     })
 
-    const config = parseExtra()
+    const config = { ...form.extraConfig }
     const errorPages: Record<string, string> = {}
     for (const row of form.errorPages) {
       const status = Math.round(row.status)
@@ -1358,14 +1344,6 @@ usePolling(load)
             </div>
           </div>
         </template>
-      </div>
-
-      <div class="form-section">
-        <button class="advanced-toggle" type="button" @click="advancedOpen = !advancedOpen">
-          <AppIcon :name="advancedOpen ? 'arrow' : 'plus'" :size="13" />
-          {{ t('websites.advanced') }}
-        </button>
-        <textarea v-if="advancedOpen" v-model="form.extra" class="input code" rows="8"></textarea>
       </div>
 
       <div v-if="formError" class="form-error">{{ formError }}</div>
