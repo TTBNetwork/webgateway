@@ -3245,6 +3245,18 @@ body.modal-open {
   align-items: end;
 }
 
+.asset-upload-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin: 16px 0 8px;
+}
+
+.asset-dir-summary {
+  margin-top: 8px;
+}
+
 .asset-bar {
   height: 6px;
   margin: 10px 0 12px;
@@ -3269,11 +3281,44 @@ body.modal-open {
 
 .asset-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto 28px;
+  grid-template-columns: minmax(0, 1fr) auto auto 28px 28px;
   gap: 10px;
   align-items: center;
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
+}
+
+.asset-preview {
+  max-height: 65vh;
+  overflow: auto;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.asset-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 65vh;
+  margin: 0 auto;
+}
+
+.asset-preview-text {
+  max-height: 60vh;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.asset-preview-empty {
+  padding: 28px 18px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .asset-row:last-child {

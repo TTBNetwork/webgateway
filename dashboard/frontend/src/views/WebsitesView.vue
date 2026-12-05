@@ -67,7 +67,21 @@ const assetLoading = ref(false)
 const assetError = ref('')
 const uploadPath = ref('')
 const uploadFile = ref<File | null>(null)
+const uploadFileInput = ref<HTMLInputElement | null>(null)
+const uploadDirInput = ref<HTMLInputElement | null>(null)
+const uploadDirPath = ref('/')
+const uploadDirFiles = ref<File[]>([])
+const uploadKind = ref<'single' | 'directory' | null>(null)
+const uploadDone = ref(0)
+const uploadTotal = ref(0)
 const assetUploading = ref(false)
+
+const previewAsset = ref<WebsiteAsset | null>(null)
+const previewMode = ref<'image' | 'text' | 'download'>('download')
+const previewText = ref('')
+const previewNotice = ref('')
+const previewError = ref('')
+const previewLoading = ref(false)
 
 const showHistory = ref(false)
 const historySite = ref<Website | null>(null)
@@ -89,6 +103,15 @@ const versionPages = computed(() => Math.max(1, Math.ceil(versionTotal.value / v
 const assetPercent = computed(() =>
   Math.min(100, Math.round((assetUsage.value / Math.max(1, assetQuota.value)) * 100)),
 )
+const uploadDirTotal = computed(() =>
+  uploadDirFiles.value.reduce((total, file) => total + file.size, 0),
+)
+const previewUrl = computed(() =>
+  editingId.value && previewAsset.value
+    ? api.websiteAssetUrl(editingId.value, previewAsset.value.path)
+    : '',
+)
+const previewFilename = computed(() => previewAsset.value?.path.split('/').pop() ?? 'asset')
 
 const filtered = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -229,6 +252,14 @@ function resetForm(): void {
   assetError.value = ''
   uploadPath.value = ''
   uploadFile.value = null
+  if (uploadFileInput.value) uploadFileInput.value.value = ''
+  if (uploadDirInput.value) uploadDirInput.value.value = ''
+  uploadDirPath.value = '/'
+  uploadDirFiles.value = []
+  uploadKind.value = null
+  uploadDone.value = 0
+  uploadTotal.value = 0
+  closePreview()
   advancedOpen.value = false
   formError.value = ''
 }
@@ -341,26 +372,182 @@ function pickAssetFile(event: Event): void {
   }
 }
 
+function normalizeDirectoryBase(value: string): string {
+  let base = value.trim()
+  if (!base) return '/'
+  if (!base.startsWith('/')) base = '/' + base
+  base = base.replace(/\/+$/, '')
+  return base || '/'
+}
+
+function directoryRelativePath(file: File): string {
+  const raw = (
+    (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+  ).replace(/\\/g, '/')
+  const parts = raw.split('/').filter(Boolean)
+  // The browser includes the selected directory's own name in
+  // webkitRelativePath. Drop it so choosing "dist" uploads dist/index.html as
+  // /index.html instead of /dist/index.html.
+  if (parts.length > 1) parts.shift()
+  return parts.join('/')
+}
+
+function joinDirectoryAssetPath(base: string, relative: string): string {
+  const cleanBase = normalizeDirectoryBase(base)
+  const cleanRelative = relative.replace(/^\/+/, '')
+  return cleanBase === '/' ? '/' + cleanRelative : cleanBase + '/' + cleanRelative
+}
+
+function pickAssetDirectory(event: Event): void {
+  const input = event.target as HTMLInputElement
+  uploadDirFiles.value = Array.from(input.files ?? [])
+  assetError.value = ''
+}
+
+function previewModeFor(contentType: string): 'image' | 'text' | 'download' {
+  const type = (contentType.split(';')[0] ?? '').trim().toLowerCase()
+  if (type.startsWith('image/')) return 'image'
+  if (
+    type.startsWith('text/') ||
+    type.includes('json') ||
+    type.includes('xml') ||
+    type.includes('javascript')
+  ) {
+    return 'text'
+  }
+  return 'download'
+}
+
+function closePreview(): void {
+  previewAsset.value = null
+  previewText.value = ''
+  previewNotice.value = ''
+  previewError.value = ''
+  previewLoading.value = false
+}
+
+async function openPreview(item: WebsiteAsset): Promise<void> {
+  if (!editingId.value) return
+  previewAsset.value = item
+  previewText.value = ''
+  previewNotice.value = ''
+  previewError.value = ''
+  previewLoading.value = false
+  const mode = previewModeFor(item.content_type)
+  if (mode === 'download') {
+    previewMode.value = 'download'
+    previewNotice.value = t('websites.previewUnsupported')
+    return
+  }
+  if (item.size > 1024 * 1024) {
+    previewMode.value = 'download'
+    previewNotice.value = t('websites.previewTooLarge')
+    return
+  }
+  previewMode.value = mode
+  if (mode !== 'text') return
+
+  previewLoading.value = true
+  try {
+    previewText.value = await api.websiteAssetText(editingId.value, item.path)
+  } catch (reason) {
+    previewError.value = errorMessage(reason)
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function previewImageError(): void {
+  previewError.value = t('websites.previewLoadFailed')
+}
+
 async function uploadAsset(): Promise<void> {
-  if (!editingId.value || !uploadFile.value) return
+  if (!editingId.value || !uploadFile.value || assetUploading.value) return
   const path = uploadPath.value.trim()
   if (!path) {
     assetError.value = t('websites.assetPathRequired')
     return
   }
   assetUploading.value = true
+  uploadKind.value = 'single'
+  uploadDone.value = 0
+  uploadTotal.value = 1
   assetError.value = ''
   try {
     await api.uploadWebsiteAsset(editingId.value, path, uploadFile.value)
+    uploadDone.value = 1
     notifySuccess(t('websites.assetUploaded'))
     uploadFile.value = null
     uploadPath.value = ''
+    if (uploadFileInput.value) uploadFileInput.value.value = ''
     await loadAssets(editingId.value)
     await load()
   } catch (reason) {
     assetError.value = errorMessage(reason)
   } finally {
     assetUploading.value = false
+    uploadKind.value = null
+    uploadDone.value = 0
+    uploadTotal.value = 0
+  }
+}
+
+async function uploadDirectory(): Promise<void> {
+  if (!editingId.value || uploadDirFiles.value.length === 0 || assetUploading.value) {
+    assetError.value = t('websites.assetDirectoryEmpty')
+    return
+  }
+  const files = [...uploadDirFiles.value]
+  const existing = new Map(assetItems.value.map((item) => [item.path, item.size]))
+  let projectedUsage = assetUsage.value
+  for (const file of files) {
+    const relative = directoryRelativePath(file)
+    if (!relative) continue
+    const target = joinDirectoryAssetPath(uploadDirPath.value, relative)
+    projectedUsage = projectedUsage - (existing.get(target) ?? 0) + file.size
+    existing.set(target, file.size)
+  }
+  if (projectedUsage > assetQuota.value) {
+    assetError.value = t('websites.assetDirectoryQuota')
+    return
+  }
+  assetUploading.value = true
+  uploadKind.value = 'directory'
+  uploadDone.value = 0
+  uploadTotal.value = files.length
+  assetError.value = ''
+  let uploaded = 0
+  try {
+    for (const file of files) {
+      const relative = directoryRelativePath(file)
+      if (!relative) continue
+      const target = joinDirectoryAssetPath(uploadDirPath.value, relative)
+      try {
+        await api.uploadWebsiteAsset(editingId.value, target, file)
+      } catch (reason) {
+        throw new Error(
+          t('websites.assetDirectoryFailed', {
+            path: relative,
+            error: errorMessage(reason),
+          }),
+        )
+      }
+      uploaded += 1
+      uploadDone.value = uploaded
+    }
+    if (uploaded === 0) throw new Error(t('websites.assetDirectoryEmpty'))
+    notifySuccess(t('websites.assetDirectoryUploaded', { count: uploaded }))
+    uploadDirFiles.value = []
+    if (uploadDirInput.value) uploadDirInput.value.value = ''
+    await loadAssets(editingId.value)
+    await load()
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  } finally {
+    assetUploading.value = false
+    uploadKind.value = null
+    uploadDone.value = 0
+    uploadTotal.value = 0
   }
 }
 
@@ -929,7 +1116,7 @@ usePolling(load)
             </label>
             <label class="field">
               <span class="field-label">{{ t('websites.assetFile') }}</span>
-              <input class="input" type="file" @change="pickAssetFile" />
+              <input ref="uploadFileInput" class="input" type="file" @change="pickAssetFile" />
             </label>
             <button
               class="btn primary"
@@ -937,8 +1124,63 @@ usePolling(load)
               :disabled="assetUploading || !uploadFile"
               @click="uploadAsset"
             >
-              {{ assetUploading ? t('websites.uploading') : t('websites.upload') }}
+              {{
+                assetUploading && uploadKind === 'single'
+                  ? t('websites.uploading')
+                  : t('websites.upload')
+              }}
             </button>
+          </div>
+          <div class="asset-upload-title">
+            <span class="field-label">{{ t('websites.assetDirectory') }}</span>
+            <span class="muted small-text">{{ t('websites.assetDirectoryHint') }}</span>
+          </div>
+          <div class="asset-upload">
+            <label class="field">
+              <span class="field-label">{{ t('websites.assetDirectoryBase') }}</span>
+              <input
+                v-model="uploadDirPath"
+                class="input mono"
+                placeholder="/"
+                :title="t('websites.assetDirectoryBaseHint')"
+                :disabled="assetUploading"
+              />
+            </label>
+            <label class="field">
+              <span class="field-label">{{ t('websites.assetDirectoryChoose') }}</span>
+              <input
+                ref="uploadDirInput"
+                class="input"
+                type="file"
+                webkitdirectory
+                multiple
+                :disabled="assetUploading"
+                @change="pickAssetDirectory"
+              />
+            </label>
+            <button
+              class="btn"
+              type="button"
+              :disabled="assetUploading || uploadDirFiles.length === 0"
+              @click="uploadDirectory"
+            >
+              {{
+                assetUploading && uploadKind === 'directory'
+                  ? t('websites.assetDirectoryUploading', {
+                      done: uploadDone,
+                      total: uploadTotal,
+                    })
+                  : t('websites.assetDirectoryUpload')
+              }}
+            </button>
+          </div>
+          <div v-if="uploadDirFiles.length" class="muted small-text asset-dir-summary">
+            {{
+              t('websites.assetDirectorySelected', {
+                count: uploadDirFiles.length,
+                size: formatBytes(uploadDirTotal),
+              })
+            }}
           </div>
           <div class="asset-bar"><i :style="{ width: assetPercent + '%' }"></i></div>
           <div v-if="assetError" class="form-error">{{ assetError }}</div>
@@ -951,6 +1193,15 @@ usePolling(load)
               <span class="mono asset-path" :title="item.path">{{ item.path }}</span>
               <span class="muted small-text">{{ item.content_type }}</span>
               <span class="muted small-text">{{ formatBytes(item.size) }}</span>
+              <button
+                class="icon-btn"
+                type="button"
+                :aria-label="t('websites.preview')"
+                :title="t('websites.preview')"
+                @click="openPreview(item)"
+              >
+                <AppIcon name="preview" :size="15" />
+              </button>
               <button
                 class="icon-btn"
                 type="button"
@@ -980,6 +1231,28 @@ usePolling(load)
         </button>
         <button class="btn primary" type="button" :disabled="submitting" @click="submit">
           {{ submitting ? t('websites.saving') : t('websites.save') }}
+        </button>
+      </template>
+    </AppModal>
+    <AppModal v-if="previewAsset" :title="previewAsset.path" wide @close="closePreview">
+      <div v-if="previewLoading" class="muted small-text">{{ t('common.loading') }}…</div>
+      <div v-else-if="previewError" class="form-error">{{ previewError }}</div>
+      <div v-else class="asset-preview">
+        <img
+          v-if="previewMode === 'image'"
+          :src="previewUrl"
+          :alt="previewAsset.path"
+          @error="previewImageError"
+        />
+        <pre v-else-if="previewMode === 'text'" class="asset-preview-text">{{ previewText }}</pre>
+        <div v-else class="asset-preview-empty">{{ previewNotice }}</div>
+      </div>
+      <template #footer>
+        <a class="btn" :href="previewUrl" :download="previewFilename">
+          {{ t('websites.download') }}
+        </a>
+        <button class="btn" type="button" @click="closePreview">
+          {{ t('common.close') }}
         </button>
       </template>
     </AppModal>

@@ -340,6 +340,32 @@ async function request<T>(path: string): Promise<T> {
   return send<T>(path, 'GET')
 }
 
+function assetPathSuffix(path: string): string {
+  const clean = path.startsWith('/') ? path : '/' + path
+  return clean
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+function websiteAssetUrl(id: string, path: string): string {
+  return API_BASE + '/websites/' + encodeURIComponent(id) + '/assets' + assetPathSuffix(path)
+}
+
+async function websiteAssetText(id: string, path: string): Promise<string> {
+  const response = await fetch(websiteAssetUrl(id, path), {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  })
+  if (response.status === 401) {
+    clearSession()
+    navigate('/login')
+    throw new Error('Unauthorized')
+  }
+  if (!response.ok) throw new Error(await errorText(response))
+  return response.text()
+}
+
 async function login(username: string, code: string): Promise<LoginResponse> {
   const response = await fetch(API_BASE + '/auth/login', {
     method: 'POST',
@@ -437,21 +463,16 @@ export const api = {
     ),
   websiteAssets: (id: string) =>
     request<WebsiteAssetList>('websites/' + encodeURIComponent(id) + '/assets'),
+  websiteAssetUrl,
+  websiteAssetText,
   uploadWebsiteAsset: async (id: string, path: string, file: File): Promise<WebsiteAsset> => {
-    const encoded = path
-      .split('/')
-      .map((segment) => encodeURIComponent(segment))
-      .join('/')
-    const response = await fetch(
-      API_BASE + '/websites/' + encodeURIComponent(id) + '/assets' + encoded,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        credentials: 'same-origin',
-        cache: 'no-store',
-        body: file,
-      },
-    )
+    const response = await fetch(websiteAssetUrl(id, path), {
+      method: 'PUT',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: file,
+    })
     if (response.status === 401) {
       clearSession()
       navigate('/login')
@@ -460,16 +481,11 @@ export const api = {
     if (!response.ok) throw new Error(await errorText(response))
     return (await response.json()) as WebsiteAsset
   },
-  deleteWebsiteAsset: (id: string, path: string) => {
-    const encoded = path
-      .split('/')
-      .map((segment) => encodeURIComponent(segment))
-      .join('/')
-    return send<{ status: string }>(
-      'websites/' + encodeURIComponent(id) + '/assets' + encoded,
+  deleteWebsiteAsset: (id: string, path: string) =>
+    send<{ status: string }>(
+      'websites/' + encodeURIComponent(id) + '/assets' + assetPathSuffix(path),
       'DELETE',
-    )
-  },
+    ),
   updateGateway: (
     id: string,
     payload: { name?: string; country?: string; city?: string; address?: string },

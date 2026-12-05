@@ -697,6 +697,12 @@ async fn download_website_asset(
             if let Ok(value) = HeaderValue::from_str(&format!("\"{}\"", asset.etag)) {
                 response.headers_mut().insert(header::ETAG, value);
             }
+            // The dashboard uses this endpoint for previews as well as
+            // downloads; never let a stale browser cache hide a freshly
+            // uploaded asset.
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Ok(response)
         }
         Ok(None) => Err((
