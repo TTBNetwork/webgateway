@@ -64,17 +64,21 @@ export interface Summary {
   retention_days: number
 }
 
-export interface Website {
+/** Persisted website configuration; shared by the list and console pages. */
+export interface WebsiteConfig {
   id: string
   name: string | null
   hosts: string[]
   ports: number[]
   backends: unknown
   config: unknown
-  today_requests: number
-  today_traffic: string
   created_at: string
   updated_at: string
+}
+
+export interface Website extends WebsiteConfig {
+  today_requests: number
+  today_traffic: string
 }
 
 /** One stored configuration snapshot in website_versions. */
@@ -438,6 +442,7 @@ export const api = {
   revokeUser: (id: string) =>
     send<{ revoked: boolean }>('users/' + encodeURIComponent(id) + '/revoke', 'POST'),
   logout: () => send<{ status: string }>('auth/logout', 'POST'),
+  website: (id: string) => request<WebsiteConfig>('websites/' + encodeURIComponent(id)),
   createWebsite: (payload: WebsiteInput) => send<{ id: string }>('websites', 'POST', payload),
   updateWebsite: (id: string, payload: WebsiteInput) =>
     send<{ updated: boolean }>('websites/' + encodeURIComponent(id), 'PUT', payload),

@@ -12,7 +12,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shared::database::Database;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use url::Url;
 
 use crate::auth;
@@ -56,6 +56,41 @@ pub struct WebsiteSnapshot {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// Load a single website configuration for the panel console page.
+///
+/// The list endpoint also returns live traffic counters; this endpoint only
+/// exposes the persisted configuration and timestamps because the detail page
+/// does not need per-request aggregates.
+pub async fn get(database: &Database, id: &str) -> anyhow::Result<Option<WebsiteSnapshot>> {
+    let row = sqlx::query(
+        "SELECT id, name, hosts,
+                ARRAY(SELECT p::int FROM unnest(ports) AS p)::int[] AS ports,
+                backends::text AS backends,
+                config::text AS config,
+                to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
+           FROM websites
+          WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(database.pool())
+    .await?;
+
+    row.map(|row| {
+        Ok::<_, anyhow::Error>(WebsiteSnapshot {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            hosts: row.try_get("hosts")?,
+            ports: row.try_get("ports")?,
+            backends: serde_json::from_str(&row.try_get::<String, _>("backends")?)?,
+            config: serde_json::from_str(&row.try_get::<String, _>("config")?)?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    })
+    .transpose()
 }
 
 /// One row of the history list. The full snapshot stays in the database; the
@@ -1143,6 +1178,17 @@ mod tests {
             config: json!({}),
         };
         let id = create(database, create_input, Some("user-1")).await?;
+
+        // The console page loads one site through GET /api/websites/{id};
+        // the query must return the same panel shape as the list endpoint.
+        let loaded = get(database, &id)
+            .await?
+            .context("the created website must be loadable")?;
+        assert_eq!(loaded.name.as_deref(), Some("V1"));
+        assert_eq!(loaded.hosts, vec!["v1.example.com"]);
+        assert_eq!(loaded.ports, vec![80]);
+        assert_eq!(loaded.backends, json!([{ "url": "http://127.0.0.1:9000" }]));
+        assert!(get(database, "missing-site").await?.is_none());
 
         let (items, total) = list_versions(database, &id, 0, 0).await?;
         assert_eq!(total, 1);

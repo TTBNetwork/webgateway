@@ -32,6 +32,12 @@ const paths: Record<string, string> = {
   more: 'M12 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0-4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 12a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
   preview:
     'M12 5c-5 0-9 4.4-10 7 1 2.6 5 7 10 7s9-4.4 10-7c-1-2.6-5-7-10-7zm0 2c3.5 0 6.7 2.9 7.8 5-1.1 2.1-4.3 5-7.8 5s-6.7-2.9-7.8-5C5.3 9.9 8.5 7 12 7zm0 1.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm0 2a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
+  back: 'M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20v-2z',
+  copy: 'M8 2h10v14H8V2zm2 2v10h6V4h-6zM4 6h2v12h10v2H4V6z',
+  folder: 'M3 5h7l2 2h9v12H3V5z',
+  file: 'M6 2h8l4 4v16H6V2zm8 1.5V7h3.5L14 3.5z',
+  upload: 'M12 3l5 5h-3v6h-4V8H7l5-5zM5 18h14v3H5v-3z',
+  download: 'M12 21l-5-5h3v-6h4v6h3l-5 5zM5 3h14v3H5V3z',
 }
 </script>
 

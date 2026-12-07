@@ -11,6 +11,7 @@ import LogsView from '../views/LogsView.vue'
 import NotFoundView from '../views/NotFoundView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import UsersView from '../views/UsersView.vue'
+import WebsiteConsoleView from '../views/WebsiteConsoleView.vue'
 import WebsitesView from '../views/WebsitesView.vue'
 import { api } from '../api'
 import { t, type MessageKey } from '../i18n'
@@ -91,11 +92,28 @@ const groups = computed<NavGroup[]>(() =>
     }))
     .filter((group) => group.items.length > 0),
 )
-const activeView = computed(() => views[route.path as keyof typeof views] ?? NotFoundView)
-const activeGroup = computed(() =>
-  groups.value.find((group) => group.items.some((item) => item.path === route.path)),
+const isWebsiteConsole = computed(
+  () => route.path === '/websites/new' || route.path.startsWith('/websites/'),
 )
-const activeItem = computed(() => activeGroup.value?.items.find((item) => item.path === route.path))
+// The console is a sub-page of the websites menu, not a new top-level entry.
+// Keeping navPath on /websites preserves the sidebar selection and breadcrumb
+// while the URL addresses a specific site.
+const navPath = computed(() => (isWebsiteConsole.value ? '/websites' : route.path))
+const activeView = computed(() => {
+  if (isWebsiteConsole.value) return WebsiteConsoleView
+  return views[route.path as keyof typeof views] ?? NotFoundView
+})
+const activeGroup = computed(() =>
+  groups.value.find((group) => group.items.some((item) => item.path === navPath.value)),
+)
+const activeItem = computed(() =>
+  activeGroup.value?.items.find((item) => item.path === navPath.value),
+)
+const consoleCrumb = computed(() => {
+  if (route.path === '/websites/new') return t('websites.createTitle')
+  if (isWebsiteConsole.value) return t('websites.console')
+  return ''
+})
 const openMenu = ref<MessageKey | null>(null)
 
 watch(
@@ -215,6 +233,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         >
           {{ t(activeItem.key) }}
         </span>
+        <template v-if="consoleCrumb">
+          <AppIcon name="chevron" :size="12" />
+          <span class="breadcrumb-page">{{ consoleCrumb }}</span>
+        </template>
       </nav>
 
       <div class="header-actions">
@@ -267,9 +289,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             v-if="group.items.length === 1"
             type="button"
             class="nav-item"
-            :class="{ active: route.path === firstItem(group).path }"
+            :class="{ active: navPath === firstItem(group).path }"
             :title="t(group.key)"
-            :aria-current="route.path === firstItem(group).path ? 'page' : undefined"
+            :aria-current="navPath === firstItem(group).path ? 'page' : undefined"
             @click="go(firstItem(group).path)"
           >
             <NavIcon :name="group.icon" :size="18" />
@@ -280,7 +302,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <button
               type="button"
               class="nav-item nav-parent"
-              :class="{ active: group.items.some((item) => item.path === route.path) }"
+              :class="{ active: group.items.some((item) => item.path === navPath) }"
               :title="t(group.key)"
               :aria-expanded="openMenu === group.key"
               @click="toggleGroup(group.key)"
@@ -297,9 +319,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                     :key="item.path"
                     type="button"
                     class="nav-subitem"
-                    :class="{ active: route.path === item.path }"
+                    :class="{ active: navPath === item.path }"
                     :title="t(item.key)"
-                    :aria-current="route.path === item.path ? 'page' : undefined"
+                    :aria-current="navPath === item.path ? 'page' : undefined"
                     @click="go(item.path)"
                   >
                     <span class="nav-dot" aria-hidden="true"></span>

@@ -68,6 +68,7 @@ pub fn router(
     let read = Router::new()
         .route("/api/summary", get(summary))
         .route("/api/websites", get(websites))
+        .route("/api/websites/{id}", get(website))
         .route("/api/certificates", get(certificates))
         .route("/api/dns-providers", get(dns_providers))
         .route("/api/gateways", get(gateways))
@@ -1427,6 +1428,22 @@ struct WebsiteQuery {
     page_size: Option<i64>,
     sort: Option<String>,
     order: Option<String>,
+}
+
+/// Single website configuration for the standalone console page. The list
+/// endpoint stays the source of the traffic counters; this one returns only the
+/// persisted configuration so a direct page load is cheap.
+async fn website(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    match websites::get(&state.database, &id)
+        .await
+        .map_err(internal)?
+    {
+        Some(site) => Ok(Json(serde_json::to_value(site).map_err(internal)?)),
+        None => Err(not_found("website")),
+    }
 }
 
 async fn websites(
