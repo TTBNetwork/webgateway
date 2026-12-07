@@ -1,7 +1,7 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07
-> 截至提交：master `12993fe`（2026-12-07 站点控制台提交；此前基线 `6f8466c`）。旧原型归档为 `v1`，
+> 截至代码提交：master `d0ced06`（2026-12-07 站点控制台 + PDF 预览安全修复；此前基线 `6f8466c`）。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
 > 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
@@ -568,9 +568,9 @@
 
 > 滚动更新，最后更新 2026-12-07。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `12993fe`（2026-12-07 站点控制台提交；此前基线 `6f8466c`）。旧原型 `v1` 保留；
+- 主线：master `d0ced06`（2026-12-07 站点控制台 + PDF 预览安全修复；此前基线 `6f8466c`）。旧原型 `v1` 保留；
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。本地提交尚未 push。
-- 测试：gateway 130、dashboard 53、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
+- 测试：gateway 130、dashboard 54、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；
   测试环境 `192.168.2.8` 健康检查 200、schema 12；2026-12-04 起使用生产数据只读副本验证。
@@ -684,9 +684,11 @@
   时间戳，不包含今日流量统计，供控制台直接打开/刷新；列表接口仍是统计数据的来源。
 - **文件管理**：目录过滤 + 路径搜索；上传单文件/整目录；文本、图片、PDF、音频、视频预览；
   下载与删除；复用 `website_assets` 与 16 MiB/站点配额。当前不支持在线编辑、重命名、移动。
+- **PDF 预览安全**：仅站点资源的 `application/pdf` 放宽为 `frame-ancestors 'self'` +
+  `X-Frame-Options: SAMEORIGIN`；上传的 HTML 资源仍走 deny-all CSP，避免同源脚本执行。
 - **权限**：配置保存沿用 admin/service；文件写入沿用 admin/service/user；view 只读。
 - **验证**：`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
-  `cargo test --workspace`（dashboard 53、gateway 130、shared 34 + 3 集成）通过；
+  `cargo test --workspace`（dashboard 54、gateway 130、shared 34 + 3 集成）通过；
   前端 `prettier`、`oxlint`、`eslint`、`vue-tsc`、`vite build` 通过。
   按维护者要求**未部署**到测试环境，运行时验证留待下次部署。
 - **文档/规则**：修正 `RECOVER-WORKSPACE.md` 基线、本节 U-17 与 §5 当前状态；

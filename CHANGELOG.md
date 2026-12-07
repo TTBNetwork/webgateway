@@ -1191,9 +1191,11 @@
   - 目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
     下载与删除；复用 `website_assets` 与 16 MiB/站点配额。
   - 文本预览上限 1 MiB；HTML/JS 按文本渲染，PDF 用同源 iframe；二进制类型引导下载。
+  - PDF 站点资源单独放宽 `frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN`；
+    上传的 HTML 资源仍走 deny-all CSP（不内嵌执行）。
   - 暂不支持在线编辑、重命名、移动（按维护者要求）。
 - 权限沿用原接口：配置保存 admin/service，文件写入 admin/service/user，view 只读。
-- 测试：dashboard 53、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
+- 测试：dashboard 54、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
   `clippy -D warnings` 通过；前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
 - 按维护者要求**未部署**测试环境；下次部署需同时更新 dashboard 二进制（新 API）和面板。
 - 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；

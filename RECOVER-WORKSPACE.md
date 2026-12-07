@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `12993fe`。
+> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `d0ced06`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -12,6 +12,8 @@
 - 最新提交：
 
 ```text
+d0ced06 fix(dashboard): allow same-origin PDF previews and harden HTML assets
+008e27f docs: add website console rules and refresh status baselines
 12993fe feat(dashboard): add standalone website console and file manager
 6f8466c docs: record static MIME support and the SPA + API hosting recipe
 946afd5 feat: infer more static asset content types
@@ -111,7 +113,7 @@ cargo test --workspace
 当前 master（946afd5 + 本文档提交）：
 
 - gateway **130** tests
-- dashboard **53** tests（含 DB-gated 集成测试）
+- dashboard **54** tests（含 DB-gated 集成测试）
 - shared **34** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 
@@ -311,6 +313,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   超过或二进制类型引导下载；HTML/JS 按文本渲染，PDF 用同源 iframe。
 - 控制台配置保存与文件写入权限分离：admin/service 可保存配置，admin/service/user 可写文件，
   view 只读。
+- PDF 预览：仅站点资源的 `application/pdf` 放宽为 `frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN`；
+  上传的 HTML 资源仍走 deny-all CSP，不得内嵌执行。
 - TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
 
 ## 7. 恢复后建议的第一步
