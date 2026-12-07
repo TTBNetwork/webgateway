@@ -36,6 +36,10 @@ const API_CSP: &str =
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 /// CSP for the bundled panel. Inline styles are required by Vue style bindings.
 const PANEL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/// PDF site assets are the one case that may be framed: the console previews
+/// them same-origin. HTML assets deliberately stay outside this path.
+const ASSET_PDF_CSP: &str =
+    "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
 #[derive(Clone)]
 struct AppState {
@@ -157,7 +161,7 @@ async fn serve_panel(State(state): State<AppState>, headers: HeaderMap, uri: Uri
     let path = uri.path();
     if path == "/api" || path.starts_with("/api/") {
         let mut response = api_not_found();
-        apply_security_headers(response.headers_mut(), secure);
+        apply_security_headers(response.headers_mut(), secure, path);
         return response;
     }
 
@@ -173,7 +177,7 @@ async fn serve_panel(State(state): State<AppState>, headers: HeaderMap, uri: Uri
     };
 
     let mut response = response;
-    apply_security_headers(response.headers_mut(), secure);
+    apply_security_headers(response.headers_mut(), secure, path);
     response
 }
 
@@ -267,31 +271,47 @@ fn api_not_found() -> Response {
 /// returns JSON, so a deny-all CSP is safe here.
 async fn security_headers(request: Request, next: Next) -> Response {
     let secure = is_https(request.headers());
+    let path = request.uri().path().to_string();
     let mut response = next.run(request).await;
-    apply_security_headers(response.headers_mut(), secure);
+    apply_security_headers(response.headers_mut(), secure, &path);
     response
 }
 
-fn apply_security_headers(headers: &mut HeaderMap, secure: bool) {
+fn apply_security_headers(headers: &mut HeaderMap, secure: bool, path: &str) {
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let is_html = content_type.starts_with("text/html");
+    // Only the bundled panel itself gets the permissive panel CSP. An uploaded
+    // site asset that happens to be HTML is untrusted content and stays on the
+    // deny-all API policy even though its content type is text/html.
+    let is_panel_html = content_type.starts_with("text/html") && !path.contains("/assets/");
     // JSON (or body-less) responses are API output: deny everything and never
     // cache. Static assets keep the cache policy set by the file handler.
     let is_api = content_type.is_empty() || content_type.starts_with("application/json");
+    // The console previews PDF site assets in a same-origin iframe; every
+    // other response keeps the stricter DENY policy.
+    let is_pdf_asset = content_type.starts_with("application/pdf") && path.contains("/assets/");
 
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(if is_html { PANEL_CSP } else { API_CSP }),
+        HeaderValue::from_static(if is_panel_html {
+            PANEL_CSP
+        } else if is_pdf_asset {
+            ASSET_PDF_CSP
+        } else {
+            API_CSP
+        }),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(if is_pdf_asset { "SAMEORIGIN" } else { "DENY" }),
+    );
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -2311,7 +2331,7 @@ mod tests {
     #[test]
     fn adds_hardening_headers() {
         let mut headers = HeaderMap::new();
-        apply_security_headers(&mut headers, true);
+        apply_security_headers(&mut headers, true, "/api/summary");
         assert_eq!(
             headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
@@ -2324,7 +2344,7 @@ mod tests {
         assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
 
         let mut plain = HeaderMap::new();
-        apply_security_headers(&mut plain, false);
+        apply_security_headers(&mut plain, false, "/api/summary");
         assert!(plain.get(header::STRICT_TRANSPORT_SECURITY).is_none());
     }
 
@@ -2336,7 +2356,7 @@ mod tests {
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        apply_security_headers(&mut headers, false);
+        apply_security_headers(&mut headers, false, "/");
         assert_eq!(
             headers.get(header::CONTENT_SECURITY_POLICY).unwrap(),
             PANEL_CSP
@@ -2353,11 +2373,36 @@ mod tests {
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
         );
-        apply_security_headers(&mut asset, false);
+        apply_security_headers(&mut asset, false, "/assets/app.js");
         assert_eq!(
             asset.get(header::CACHE_CONTROL).unwrap(),
             "public, max-age=31536000, immutable"
         );
+    }
+
+    #[test]
+    fn pdf_site_assets_may_be_framed_same_origin() {
+        let mut pdf = HeaderMap::new();
+        pdf.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/pdf"),
+        );
+        apply_security_headers(&mut pdf, false, "/api/websites/site-1/assets/docs/a.pdf");
+        assert_eq!(pdf.get(header::X_FRAME_OPTIONS).unwrap(), "SAMEORIGIN");
+        assert_eq!(
+            pdf.get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            ASSET_PDF_CSP
+        );
+
+        // Uploaded HTML is still never frameable from the console.
+        let mut html = HeaderMap::new();
+        html.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        apply_security_headers(&mut html, false, "/api/websites/site-1/assets/a.html");
+        assert_eq!(html.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(html.get(header::CONTENT_SECURITY_POLICY).unwrap(), API_CSP);
     }
 
     #[test]
