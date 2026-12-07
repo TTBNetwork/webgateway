@@ -1,17 +1,19 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-05（UTC），代码基线 `master` 的 `946afd5`。
+> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `12993fe`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
 
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
-- 当前分支：`master`（`feat/panel-issues` 已 fast-forward 合并）
-- 工作树：**干净**（`946afd5`）
+- 当前分支：`master`
+- 工作树：代码/文档已提交；仅 `CURRENT_SUMMARY.md` 未跟踪（按要求不提交）。
 - 最新提交：
 
 ```text
+12993fe feat(dashboard): add standalone website console and file manager
+6f8466c docs: record static MIME support and the SPA + API hosting recipe
 946afd5 feat: infer more static asset content types
 9e942da feat: match rewrites with FastAPI path converters
 cec0295 feat: support regex rewrites with named-group reuse
@@ -22,12 +24,9 @@ aad69f6 feat(dashboard): preview site assets and upload directories
 cb64632 chore: ignore the local deployment scratch directory
 7a240e2 docs: record preview deployment verification
 4f19219 docs: record the merged master baseline
-7b628af docs: record cache dedupe, access log and hot reload
-9bc821b feat: add access log file sink and hot-reload env/machine id
-7c3cdbc feat: dedupe L2 cache bodies and correct cache age
 ```
 
-- 已 push 到 `origin/master`（同时保留 `origin/feat/panel-issues` 指向同一提交）。
+- 本地 `master` 含 2026-12-07 的站点控制台提交；**尚未 push**，`origin/master` 仍停在 `6f8466c`。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -66,13 +65,15 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   - systemd drop-in `access-log.conf`：`ReadWritePaths=/var/log/webgateway`
 - 最后检查：dashboard/gateway active；health `{"database":"up","schema_version":12,"status":"ok"}`；
   admin 的 `users_client_secrets=0`、`users_totp_pending=0`（TOTP 测试已清理）。
-- 2026-12-05 hmos 站点改为静态托管（preview）：上传 33 个资源 1.33 MiB，backends 指向
-  `https://shenjack.top:10003`；static enabled/spa + rewrites（`/api/changelog`、`/api/v0/*`
-  恒等、`/api/*`→`/api/v0/*`、`/docs`、`/openapi.json`）。实测 SPA 路由、assets、
-  `/api/market_info`、`/api/changelog`、SSE `/api/sync_status/stream` 均正常；
-  原配置/后端备份在 `/root/hmos-{config,backends}.json`，还原 SQL `/root/hmos-restore.sql`。
+- hmos 站点为稳定示例（维护者已确认）：静态托管 + SPA + rewrites（`/api/changelog`、
+  `/api/v0/*` 恒等、`/api/*`→`/api/v0/*`、`/docs`、`/openapi.json`），33 个资源 1.33 MiB，
+  backends 指向 `https://shenjack.top:10003`；SPA 路由、assets、`/api/market_info`、
+  `/api/changelog`、SSE `/api/sync_status/stream` 均正常。**不要自动还原或改写该配置**
+  （备份 `/root/hmos-{config,backends}.json`、`/root/hmos-restore.sql` 仅作应急，不要主动使用）。
 - 2026-12-05 部署（commit `946afd5`，备份 `/opt/webgateway/backup/20261205T180903Z/`）：
   面板 asset `index-8RhsDtIW.js`；静态资源 MIME 推断补充 xml/webmanifest/wasm/字体/媒体等。
+- **2026-12-07 的站点控制台代码未部署**（维护者要求跳过部署）。测试环境当前仍是 `946afd5`
+  的面板/二进制；下次部署时需同时更新 dashboard 二进制（新增 `GET /api/websites/{id}`）和面板。
 - 先前部署（commit `9e942da`，备份 `/opt/webgateway/backup/20261205T174345Z/`）：
   面板 asset `index-CSAlgM3P.js`；FastAPI 转换器实测（storage 站点临时配置）：
   `{file_path:path}` 捕获多段、`{id:int}` 只匹配数字、`{id:uuid}` 校验 UUID，
@@ -145,8 +146,10 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   - `POST /api/auth/totp/confirm` 输入 6 位码后才写入 `users_client_secrets`；
   - 10 分钟过期、5 次错误上限、确认消费 TOTP step 防重放；
   - 面板二维码 + secret/otpauth + 验证码输入；确认前不显示“已绑定”，关闭不再误报成功。
-- U-05：站点配置历史/回滚（`website_versions` + 面板历史弹窗）。
+- U-05：站点配置历史/回滚（`website_versions` + 控制台历史标签）。
 - U-20 SIGHUP 热加载大部分配置；U-32 依赖审计 CI。
+- 2026-12-07：站点列表与编辑解耦，新增独立控制台（配置/文件管理/历史）；文件管理支持
+  单文件/目录上传、文本/图片/PDF/音视频预览、下载与删除，暂不支持在线编辑。
 
 ### 4.2 静态托管
 
@@ -214,6 +217,18 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - `website_versions`：站点完整快照（create/update/delete/rollback），每站点保留 50 条，无 FK。
 - `audit_logs`：控制面审计。
 
+### 4.6 站点控制台与文件管理（2026-12-07）
+
+- 站点列表只保留列表/搜索/新建/删除；点击站点进入 `/websites/{id}`，新建走 `/websites/new`。
+- 控制台三个标签：
+  - **配置**：基础信息、后端匹配规则、路由重写、缓存、健康检查、静态托管、错误页；
+    左侧表单 + 右侧概览（ID/时间/后端数/资源占用），配置保存沿用 admin/service。
+  - **文件管理**：目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
+    下载/删除；16 MiB 配额复用 `website_assets`。暂不支持在线编辑/重命名/移动。
+  - **历史**：站点快照列表与回滚（原弹窗迁移到页面）。
+- 新增 `GET /api/websites/{id}`；只返回持久化配置与时间戳，列表接口继续提供今日统计。
+- 左侧一级菜单保持不变，仅站点菜单高亮与面包屑变化。
+
 ## 5. 关键文件
 
 网关：
@@ -231,7 +246,7 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 面板后端：
 
-- `dashboard/backend/src/websites.rs`：站点 CRUD、静态校验、版本/回滚。
+- `dashboard/backend/src/websites.rs`：站点 CRUD、单站点读取、静态校验、版本/回滚。
 - `dashboard/backend/src/auth.rs`：登录、TOTP、JWT、RBAC。
 - `dashboard/backend/src/router.rs`：API 路由、审计中间件。
 - `dashboard/backend/src/assets.rs`：站点资源。
@@ -240,7 +255,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 前端：
 
 - `dashboard/frontend/src/views/SettingsView.vue`：TOTP 两步绑定/二维码。
-- `dashboard/frontend/src/views/WebsitesView.vue`：站点、静态/路由重写、资源、历史/回滚。
+- `dashboard/frontend/src/views/WebsitesView.vue`：站点列表（入口/删除）。
+- `dashboard/frontend/src/views/WebsiteConsoleView.vue`：独立控制台（配置/文件管理/历史）。
 - `dashboard/frontend/src/api.ts`、`i18n.ts`。
 
 迁移：
@@ -263,8 +279,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - **U-24 / B-28**：OpenAPI 规范 + 接口契约测试。
 - **U-02**：refresh token、每用户 API Key、服务令牌过期。
 - **U-09**：上游 mTLS、客户端证书。
-- **U-11～U-16**：HTTP/3 流式/0-RTT/连接迁移、WS over h3/h2、gRPC-Web、CONNECT-UDP。
-- **U-17**：熔断/跨节点健康状态（站点级健康检查已有）。
+- **U-11～U-16**：HTTP/3 0-RTT/连接迁移、WS over h3/h2、gRPC-Web、CONNECT-UDP。
+  **近期不优先**，先做面板体验/工程化。
 - **U-19**：tracing 导出/集中告警（Prometheus 指标已有）。
 - **U-28**：图表时间范围/导出。
 - **U-29**：前端单测/组件测试/浏览器 E2E。
@@ -291,6 +307,10 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - rewrite 正则使用 Rust `regex`：整段锚定，支持命名组，不支持 lookaround/反向引用；
   可选组未参与匹配时按空串替换。
 - 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
+- 站点文件管理：只做上传/预览/下载/删除，不支持在线编辑、重命名、移动；文本预览上限 1 MiB，
+  超过或二进制类型引导下载；HTML/JS 按文本渲染，PDF 用同源 iframe。
+- 控制台配置保存与文件写入权限分离：admin/service 可保存配置，admin/service/user 可写文件，
+  view 只读。
 - TOTP：服务令牌不能绑定/解绑/确认；管理员 reset 会清理 pending。
 
 ## 7. 恢复后建议的第一步
@@ -318,4 +338,6 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 若继续做技术债，建议从 **U-24 OpenAPI** 或 **U-31 CI 协议 E2E**开始。
+4. 测试环境面板/二进制仍是 `946afd5`；站点控制台代码未部署。需要运行时验证时，部署时同时更新
+   dashboard 二进制（新增 `GET /api/websites/{id}`）与面板，并保留 `gateway.env` 密钥。
+5. 下一步优先 **U-24 OpenAPI** 或站点控制台/文件管理体验收尾；协议 E2E 不着急。

@@ -1177,3 +1177,24 @@
   后端 rule `/robots.txt` 与 rewrite `/wgtest/{name}/*` → `/manifest.json?name={name}&rest=*`：
   `/robots.txt` 200 走后端、`/wgtest/a/b` 返回 manifest JSON、`/wgtest/a` 与 `/manifest.json`
   静态 404、访问日志保留原始路径；测试后配置已还原。
+
+## 2026-12-07
+
+### 站点控制台与文件管理
+- 站点列表不再用大弹窗编辑：新增独立控制台 `/websites/{id}`（新建为 `/websites/new`），
+  左侧一级菜单保持「站点」不变；控制台分「配置 / 文件管理 / 历史」三个标签。
+- 配置页：左侧基础信息、后端匹配规则、路由重写、缓存/健康检查、静态托管、错误页；
+  右侧概览（站点 ID/创建更新时间/后端数/资源占用）；保留未保存提示与离开确认。
+- 历史页：原站点历史弹窗迁移到页面，仍支持分页与回滚。
+- 新增 `GET /api/websites/{id}`：只返回持久化配置与时间戳（不含今日统计），供控制台直接打开/刷新。
+- 文件管理：
+  - 目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
+    下载与删除；复用 `website_assets` 与 16 MiB/站点配额。
+  - 文本预览上限 1 MiB；HTML/JS 按文本渲染，PDF 用同源 iframe；二进制类型引导下载。
+  - 暂不支持在线编辑、重命名、移动（按维护者要求）。
+- 权限沿用原接口：配置保存 admin/service，文件写入 admin/service/user，view 只读。
+- 测试：dashboard 53、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
+  `clippy -D warnings` 通过；前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
+- 按维护者要求**未部署**测试环境；下次部署需同时更新 dashboard 二进制（新 API）和面板。
+- 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；
+  `AGENT.md` 增加站点控制台/文件管理/文档一致性/hmos/协议优先级约束。

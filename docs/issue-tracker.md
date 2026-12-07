@@ -1,8 +1,9 @@
 # WebGateway v2 — Features & Issue Tracker
 
-> 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04
-> 截至提交：master de1da22（原 v2 + 全部 feature 分支已合并；旧原型归档为 v1）  
-> 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions  
+> 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07
+> 截至提交：master `12993fe`（2026-12-07 站点控制台提交；此前基线 `6f8466c`）。旧原型归档为 `v1`，
+> 早期 `feat/*` 分支仍未收敛（U-33）。
+> 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
 > 2026-12-04：维护者本轮提出的面板/错误页问题汇总（优先级、批次、已定决策）见 [issue-summary.md](issue-summary.md)，原始记录见根目录 [issue.md](../issue.md)。
 
@@ -152,7 +153,8 @@
 
 ### 3.3 可靠性 / 可观测性
 
-- U-17 健康检查/失败自动切换（站点级已实现）；熔断、跨节点健康状态未实现
+- U-17 健康检查/失败自动切换（站点级已实现 2026-11-20；熔断与跨节点健康状态已实现 2026-12-03：
+  迁移 0007 `backend_health`、远端 unhealthy 合并、`breaker_cooldown_secs`）
 - U-19 Prometheus /metrics（dashboard/gateway 已实现）；tracing 导出与告警后端未实现
 - U-20 配置热加载（已实现 2026-12-04，2026-12-05 补齐：SIGHUP 应用 bind/ports/HTTP3/metrics、
   限制、限流、upstream TLS、节点身份、缓存上限/快照配置、错误页署名；新增 GATEWAY_ENV_FILE
@@ -564,20 +566,24 @@
 
 ## 5. 当前状态
 
-- 主线：master（de1da22，已快进合并全部 31 个 feature 分支）；旧原型：v1（7ee8c9a）；
-  远端只保留 master 与 v1，feature 分支已删除（2026-11-20）。
-- 测试：网关 130、dashboard 53、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；前端 format/lint/type-check/build 通过
-- 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；2026-12-04 测试环境使用生产数据副本验证；
-  2026-11-20 全部联调/统计/证书/CRUD/可靠性/资源上限/CONNECT/会话安全/健康检查/h3/缓存/统计验证的
-  临时数据已清理（users/websites/certificates/gateways/logs/stats = 0）
-- 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；面板站点/用户编辑页完成；
+> 滚动更新，最后更新 2026-12-07。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
+
+- 主线：master `12993fe`（2026-12-07 站点控制台提交；此前基线 `6f8466c`）。旧原型 `v1` 保留；
+  早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。本地提交尚未 push。
+- 测试：gateway 130、dashboard 53、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
+  前端 format/lint/type-check/build 通过
+- 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；
+  测试环境 `192.168.2.8` 健康检查 200、schema 12；2026-12-04 起使用生产数据只读副本验证。
+- 管理面：站点/网关/用户 CRUD + admin/user/view RBAC + token_version 撤销；
+  站点列表 + 独立控制台（配置/文件管理/历史）；站点资源支持上传/预览/下载/删除；
   会话改为 HttpOnly Cookie + 安全响应头，服务令牌可多值轮换，内部错误统一脱敏；
   dashboard 可直接托管面板（SIGTERM 30s drain），控制面 secret 支持 AES-256-GCM 静态加密；
   dashboard/gateway 提供 Prometheus `/metrics`（默认回环）
 - 运维：`webgateway-mnt` 本地 Unix socket 获取管理员 TOTP（默认验证码，`--secret` 输出 secret+URI）；
   仓库提供 Dockerfile / docker-compose.yml / docker.env.example
-- 面板：登录 TOTP 提示（? 悬浮）+ 顶部 Toast；v1 风格可折叠左侧菜单；DNS 服务商页；站点结构化表单（cache/health/backends）；
-  访问日志详情弹窗；所有列表自动刷新；自定义 Select；设置页可配 ACME 代理；审计日志页（筛选/分页）。
+- 面板：登录 TOTP 提示（? 悬浮）+ 顶部 Toast；v1 风格可折叠左侧菜单；DNS 服务商页；
+  站点列表 + 独立控制台（配置/文件管理/历史，左侧一级菜单不变）；访问日志详情弹窗；
+  所有列表自动刷新；自定义 Select；设置页可配 ACME 代理；审计日志页（筛选/分页）。
 - 网关数据面：默认监听 80/443；每 IP 令牌桶限流、站点级上游健康检查/失败摘除、HTTP/3 流式响应与停机 drain、
   自签名 HTTPS 上游可配置跳过校验；访问日志记录 query 与实际流式响应字节；
   缓存 Vary/HEAD/304（HTTP/1.1·2·3 共用）、资源上限（连接/header/body）、CONNECT 白名单与 Alt-Svc
@@ -668,3 +674,20 @@
   shared DB 集成测试在 `DATABASE_URL` 下 3/3 通过；测试行已清理。
 - 仍未做：h3 WebSocket/gRPC、0-RTT/连接迁移、请求 trailers、缓存持久化与
   stale-while-revalidate。
+
+## 9. 2026-12-07 站点控制台与文件管理
+
+- **独立站点控制台**：站点列表不再用大弹窗承载全部编辑；新增 `/websites/{id}`（编辑）
+  与 `/websites/new`（新建）页面，左侧一级菜单保持「站点」不变。控制台分
+  「配置 / 文件管理 / 历史」三个标签，配置页为左侧表单 + 右侧概览，保留未保存提示与离开确认。
+- **单站点 API**：新增 `GET /api/websites/{id}`（任意已登录角色可读），只返回持久化配置与
+  时间戳，不包含今日流量统计，供控制台直接打开/刷新；列表接口仍是统计数据的来源。
+- **文件管理**：目录过滤 + 路径搜索；上传单文件/整目录；文本、图片、PDF、音频、视频预览；
+  下载与删除；复用 `website_assets` 与 16 MiB/站点配额。当前不支持在线编辑、重命名、移动。
+- **权限**：配置保存沿用 admin/service；文件写入沿用 admin/service/user；view 只读。
+- **验证**：`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace`（dashboard 53、gateway 130、shared 34 + 3 集成）通过；
+  前端 `prettier`、`oxlint`、`eslint`、`vue-tsc`、`vite build` 通过。
+  按维护者要求**未部署**到测试环境，运行时验证留待下次部署。
+- **文档/规则**：修正 `RECOVER-WORKSPACE.md` 基线、本节 U-17 与 §5 当前状态；
+  `AGENT.md` 新增站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
