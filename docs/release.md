@@ -148,6 +148,66 @@ docker image inspect ghcr.io/ttbnetwork/webgateway:0.1.0 \
   --format '{{ index .Config.Labels "org.opencontainers.image.version" }}'
 ```
 
+### 5.1 一键发布并更新 Docker prod
+
+`scripts/release-prod.sh` 把「打 tag → 等 Release workflow → 下载归档 → 备份 prod →
+构建运行时镜像 → 更新 dashboard → 热更新 gateway」串起来：
+
+```bash
+# 交互确认
+scripts/release-prod.sh 0.1.0-preview.11
+
+# 非交互
+scripts/release-prod.sh v0.1.0-preview.11 --yes
+
+# 只发布，不碰 prod
+scripts/release-prod.sh 0.1.0-preview.11 --release-only
+
+# 重试部署已有 release
+scripts/release-prod.sh 0.1.0-preview.11 --deploy-only
+```
+
+默认目标：
+
+```text
+PROD_HOST=root@10.240.0.1
+PROD_DIR=/opt/webgateway
+SSH_KEY=$HOME/.ssh/id_personal
+```
+
+脚本行为：
+
+1. 要求当前在 `master`、工作区干净、`HEAD == origin/master`，且 tag 不存在；
+2. 创建 annotated tag 并 push，轮询 `Release` workflow 直到成功；
+3. 下载 GitHub Release 归档并校验 sha256/VERSION；
+4. 在 prod 备份 `docker-compose.yml`、`.env`、数据库 dump；
+5. 用 prod 上已有的 Debian 13 基础镜像和 CA 镜像构建
+   `webgateway:<version>-release`（不依赖 GHCR pull）；
+6. 更新 `.env` 的 `WEBGATEWAY_IMAGE`，重建 dashboard/mnt-init；
+7. 从镜像提取 gateway 二进制，调用
+   `/opt/webgateway/hot-update-gateway-docker.sh` 热更新，不重建 gateway 容器。
+
+可覆盖：
+
+```bash
+PROD_HOST=root@10.240.0.1 \
+PROD_DIR=/opt/webgateway \
+SSH_KEY=~/.ssh/id_personal \
+BASE_IMAGE=ghcr.milu.moe/ttbnetwork/webgateway/dashboard-backend:latest \
+CA_IMAGE=ghcr.1ms.run/ttbnetwork/webgateway:sha-ee1d81e \
+scripts/release-prod.sh 0.1.0-preview.11 --yes
+```
+
+注意：
+
+- prod 必须已有 `BASE_IMAGE` 和 `CA_IMAGE`；脚本不会联网拉取。
+- Release 资产从 GitHub CDN 下载；网络需要代理时设置
+  `HTTPS_PROXY=http://host:port`（curl 会自动使用）。
+- gateway 容器不重建，所以 `docker compose ps` 里的镜像标签可能仍是旧值，
+  实际二进制已经是新版本；下次重启会使用新镜像。
+- 数据库迁移前的备份路径会在输出中打印；schema 迁移不可自动回退。
+- `--dry-run` 只校验参数并打印计划，不创建 tag、不下载、不改 prod。
+
 ## 6. Release note 格式
 
 格式与 `TTB-Network/python-openbmclapi` 的 release 保持一致，由
