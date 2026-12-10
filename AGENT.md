@@ -68,3 +68,5 @@
 10. **交互组件**：确认操作必须使用 `confirmAction()` + `ConfirmHost`（AppModal），禁止
     `window.confirm`/`window.alert`；悬浮说明使用 `InfoTip`，其气泡必须 Teleport 到 body 并
     按视口定位，不能退回父级 absolute，避免被 overflow/stacking context 裁剪。
+11. **日志地理**：访问日志的 IP 地理位置在查询时用 GeoIP 解析，不写回日志表；GeoIP 数据库
+    仍为可选依赖，缺失时返回 `geo_configured=false` 并显示未知位置。

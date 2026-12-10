@@ -1226,3 +1226,12 @@
   箭头跟随触发点；不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 自动关闭。
 - 测试：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
   shared 34 + 3 集成测试保持通过。
+
+### 日志客户端地理位置（2026-12-10）
+- `/api/logs` 为每条记录附加 `geo: { country, country_name, province, city } | null`，
+  并返回 `geo_configured`；位置在查询时由 GeoLite2-City 解析，不写回日志表。
+- 日志表格在客户端 IP 下方显示「国家 · 省 · 城市」；详情弹窗新增「地理位置」；
+  未配置 GeoIP 时显示明确提示，未知/私网地址显示未知位置。
+- GeoIP 仍为可选依赖（`GEOIP_MMDB` 或默认路径），不随仓库分发。
+- 测试：后端 dashboard 56 / gateway 130 / shared 34 + 3 集成；前端
+  prettier/oxlint/eslint/vue-tsc/vite build 通过。

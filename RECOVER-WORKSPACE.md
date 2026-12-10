@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `29fb90e`（HEAD 以 `git log` 为准）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `43121bc`（HEAD 以 `git log` 为准）。
 > 生产已部署 `v0.1.0-preview.15`（确认弹窗 + 悬浮提示 + 面板统一/OpenAPI）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+43121bc feat(dashboard): show client geolocation in access logs
 00f31ed docs: record production preview.15 deployment
 3c40158 docs: record confirm dialogs and tooltip fixes
 29fb90e feat(dashboard): replace native confirms and fix floating tooltips
@@ -48,8 +49,8 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `00f31ed`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.15`（= `3c40158`），包含确认弹窗与悬浮提示修复。
+- `origin/master` = `5f6a406`；本地 `43121bc` + 文档提交领先（日志地理），尚未 push。
+- 生产环境已部署 `v0.1.0-preview.15`（`3c40158`）；日志地理计划 preview.16。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -285,6 +286,14 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - `InfoTip` 改为 Teleport 到 body 的 fixed 气泡：视口内上下翻转、左右夹取、箭头跟随；
   不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 关闭。
 
+### 4.9 日志客户端地理位置（2026-12-10）
+
+- `/api/logs` 每条记录增加 `geo: {country,country_name,province,city}` 与顶层
+  `geo_configured`；查询时用 GeoLite2-City 解析，不写回日志表。
+- 日志表格 IP 下显示「国家 · 省 · 城市」，详情弹窗新增地理位置；缺失/私网显示未知位置。
+- GeoIP 数据库仍可选（`GEOIP_MMDB` 或默认路径），生产容器默认挂载
+  `./data/geoip:/opt/webgateway/assets/ipdb`。
+
 ## 5. 关键文件
 
 网关：
@@ -304,6 +313,7 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 - `dashboard/backend/src/websites.rs`：站点 CRUD、单站点读取、静态/请求头校验、版本/回滚。
 - `dashboard/backend/openapi.json`：受保护的 OpenAPI 3.1 契约（32 条路径）。
+- `dashboard/backend/src/geoip.rs`：GeoLite2 查询（国家/省/城市），日志与地理图共用。
 - `dashboard/backend/src/auth.rs`：登录、TOTP、JWT、RBAC。
 - `dashboard/backend/src/router.rs`：API 路由、审计中间件。
 - `dashboard/backend/src/assets.rs`：站点资源。
