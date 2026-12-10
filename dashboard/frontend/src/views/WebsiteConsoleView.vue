@@ -80,6 +80,17 @@ const tabIndex = computed({
   },
 })
 const tabDisabled = computed(() => (isNew.value ? [1, 2] : []))
+
+type HeaderMode = 'set' | 'remove'
+const headerMode = ref<HeaderMode>('set')
+const headerModeLabels = computed(() => [t('websites.headersSet'), t('websites.headersRemove')])
+const headerModeIndex = computed({
+  get: () => (headerMode.value === 'set' ? 0 : 1),
+  set: (index: number) => {
+    headerMode.value = index === 1 ? 'remove' : 'set'
+  },
+})
+
 let hydrating = false
 let loadSeq = 0
 
@@ -112,6 +123,10 @@ const form = reactive({
   healthyThreshold: 2,
   healthExtra: {} as Record<string, unknown>,
   rewrites: [] as RewriteDraft[],
+  headersEnabled: false,
+  headerSet: [] as Array<{ name: string; value: string }>,
+  headerRemove: [] as string[],
+  headersExtra: {} as Record<string, unknown>,
   staticEnabled: false,
   staticIndex: '/index.html',
   staticSpa: false,
@@ -210,6 +225,45 @@ function parseMatchMethods(value: string): string[] {
   ]
 }
 
+function defaultHeaderRows(): Array<{ name: string; value: string }> {
+  return [
+    { name: 'X-Real-IP', value: '$remote_addr' },
+    { name: 'X-Forwarded-For', value: '$remote_addr' },
+    { name: 'X-Forwarded-Proto', value: '$scheme' },
+    { name: 'X-Forwarded-Host', value: '$host' },
+  ]
+}
+
+function toggleHeaders(enabled: boolean): void {
+  form.headersEnabled = enabled
+  if (enabled && form.headerSet.length === 0 && form.headerRemove.length === 0) {
+    form.headerSet = defaultHeaderRows()
+  }
+}
+
+function restoreDefaultHeaders(): void {
+  form.headerSet = defaultHeaderRows()
+  form.headerRemove = []
+  form.headersExtra = {}
+  headerMode.value = 'set'
+}
+
+function addHeaderSet(): void {
+  form.headerSet.push({ name: '', value: '' })
+}
+
+function addHeaderRemove(): void {
+  form.headerRemove.push('')
+}
+
+function removeHeaderSet(index: number): void {
+  form.headerSet.splice(index, 1)
+}
+
+function removeHeaderRemove(index: number): void {
+  form.headerRemove.splice(index, 1)
+}
+
 function resetFormValues(): void {
   form.name = ''
   form.hosts = ''
@@ -239,6 +293,10 @@ function resetFormValues(): void {
   form.healthyThreshold = 2
   form.healthExtra = {}
   form.rewrites = []
+  form.headersEnabled = false
+  form.headerSet = []
+  form.headerRemove = []
+  form.headersExtra = {}
   form.staticEnabled = false
   form.staticIndex = '/index.html'
   form.staticSpa = false
@@ -329,12 +387,40 @@ function applySite(item: WebsiteConfig | null): void {
     form.errorPages = Object.entries(errorPages)
       .map(([status, path]) => ({ status: Number(status), path: String(path ?? '') }))
       .filter((row) => Number.isInteger(row.status))
+
+    const headers = config.headers
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+      const headerConfig = headers as Record<string, unknown>
+      const setHeaders = headerConfig.set
+      const removeHeaders = headerConfig.remove
+      form.headersEnabled = true
+      form.headerSet =
+        setHeaders && typeof setHeaders === 'object' && !Array.isArray(setHeaders)
+          ? Object.entries(setHeaders as Record<string, unknown>).map(([name, value]) => ({
+              name,
+              value: String(value ?? ''),
+            }))
+          : []
+      form.headerRemove = Array.isArray(removeHeaders) ? removeHeaders.map(String) : []
+      const headerExtra = { ...headerConfig }
+      delete headerExtra.set
+      delete headerExtra.remove
+      form.headersExtra = headerExtra
+    } else {
+      form.headersEnabled = false
+      form.headerSet = []
+      form.headerRemove = []
+      form.headersExtra = {}
+    }
+    headerMode.value = 'set'
+
     const extra = { ...config }
     delete extra.cache
     delete extra.health_check
     delete extra.error_pages
     delete extra.static
     delete extra.rewrites
+    delete extra.headers
     form.extraConfig = extra
   }
   hydrating = false
@@ -519,6 +605,52 @@ async function submit(): Promise<void> {
     } else {
       delete config.error_pages
     }
+
+    if (form.headersEnabled) {
+      const headerName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+      const setHeaders: Record<string, string> = {}
+      const removeHeaders: string[] = []
+      const seen = new Map<string, 'set' | 'remove'>()
+      for (const row of form.headerSet) {
+        const name = row.name.trim()
+        if (!headerName.test(name)) {
+          throw new Error(t('websites.headersNameInvalid', { name: name || '—' }))
+        }
+        const key = name.toLowerCase()
+        if (seen.has(key)) {
+          throw new Error(t('websites.headersDuplicate', { name }))
+        }
+        seen.set(key, 'set')
+        if (row.value.includes('\r') || row.value.includes('\n')) {
+          throw new Error(t('websites.headersValueInvalid', { name }))
+        }
+        setHeaders[name] = row.value
+      }
+      for (const value of form.headerRemove) {
+        const name = value.trim()
+        if (!headerName.test(name)) {
+          throw new Error(t('websites.headersNameInvalid', { name: name || '—' }))
+        }
+        const key = name.toLowerCase()
+        if (seen.has(key)) {
+          throw new Error(
+            seen.get(key) === 'set'
+              ? t('websites.headersOverlap', { name })
+              : t('websites.headersDuplicate', { name }),
+          )
+        }
+        seen.set(key, 'remove')
+        removeHeaders.push(name)
+      }
+      config.headers = {
+        ...form.headersExtra,
+        set: setHeaders,
+        remove: removeHeaders,
+      }
+    } else {
+      delete config.headers
+    }
+
     if (form.cacheEnabled) {
       config.cache = {
         ...form.cacheExtra,
@@ -1294,6 +1426,105 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+          </section>
+
+          <section class="card console-card">
+            <div class="section-head">
+              <div>
+                <h3 class="label-with-tip">
+                  {{ t('websites.headers') }}
+                  <InfoTip :text="t('websites.headersHint')" />
+                </h3>
+                <p class="field-note">{{ t('websites.headersValueHint') }}</p>
+              </div>
+              <ToggleSwitch
+                :model-value="form.headersEnabled"
+                :label="t('websites.headersEnabled')"
+                @update:model-value="toggleHeaders"
+              />
+            </div>
+
+            <template v-if="form.headersEnabled">
+              <div class="header-editor-head">
+                <SwitchBar
+                  v-model="headerModeIndex"
+                  :data="headerModeLabels"
+                  :aria-label="t('websites.headers')"
+                />
+                <button class="btn small" type="button" @click="restoreDefaultHeaders">
+                  <AppIcon name="refresh" :size="13" />
+                  {{ t('websites.headersRestoreDefaults') }}
+                </button>
+              </div>
+
+              <template v-if="headerMode === 'set'">
+                <div v-if="form.headerSet.length === 0" class="muted small-text">
+                  {{ t('websites.headersEmptySet') }}
+                </div>
+                <div v-else class="header-list">
+                  <div v-for="(row, index) in form.headerSet" :key="index" class="header-row">
+                    <InputEdit
+                      v-model="row.name"
+                      :input-name="'header-name-' + index"
+                      :placeholder="t('websites.headersName')"
+                      input-class="mono"
+                    />
+                    <InputEdit
+                      v-model="row.value"
+                      :input-name="'header-value-' + index"
+                      :placeholder="t('websites.headersValue')"
+                      :title="t('websites.headersValueHint')"
+                      input-class="mono"
+                    />
+                    <button
+                      class="icon-btn"
+                      type="button"
+                      :aria-label="t('websites.delete')"
+                      @click="removeHeaderSet(index)"
+                    >
+                      <AppIcon name="close" :size="15" />
+                    </button>
+                  </div>
+                </div>
+                <button class="btn small" type="button" @click="addHeaderSet">
+                  <AppIcon name="plus" :size="13" />
+                  {{ t('websites.headersAddSet') }}
+                </button>
+              </template>
+
+              <template v-else>
+                <div v-if="form.headerRemove.length === 0" class="muted small-text">
+                  {{ t('websites.headersEmptyRemove') }}
+                </div>
+                <div v-else class="header-list">
+                  <div
+                    v-for="(name, index) in form.headerRemove"
+                    :key="index"
+                    class="header-row header-row-remove"
+                  >
+                    <InputEdit
+                      v-model="form.headerRemove[index]"
+                      :input-name="'header-remove-' + index"
+                      :placeholder="t('websites.headersName')"
+                      input-class="mono"
+                    />
+                    <button
+                      class="icon-btn"
+                      type="button"
+                      :aria-label="t('websites.delete')"
+                      @click="removeHeaderRemove(index)"
+                    >
+                      <AppIcon name="close" :size="15" />
+                    </button>
+                  </div>
+                </div>
+                <button class="btn small" type="button" @click="addHeaderRemove">
+                  <AppIcon name="plus" :size="13" />
+                  {{ t('websites.headersAddRemove') }}
+                </button>
+              </template>
+            </template>
+            <p v-else class="muted small-text">{{ t('websites.headersHint') }}</p>
           </section>
 
           <div class="console-split">

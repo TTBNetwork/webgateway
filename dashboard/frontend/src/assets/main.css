@@ -3465,6 +3465,52 @@ body.modal-open {
   gap: 12px;
 }
 
+.header-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.header-list {
+  display: grid;
+  gap: 8px;
+}
+
+.header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 32px;
+  gap: 8px;
+  align-items: center;
+}
+
+.header-row-remove {
+  grid-template-columns: minmax(0, 1fr) 32px;
+}
+
+@media (max-width: 760px) {
+  .header-row:not(.header-row-remove) {
+    grid-template-columns: minmax(0, 1fr) 32px;
+  }
+
+  .header-row:not(.header-row-remove) .input-edit:nth-child(1) {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .header-row:not(.header-row-remove) .input-edit:nth-child(2) {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .header-row:not(.header-row-remove) .icon-btn {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+    align-self: start;
+  }
+}
+
 .console-side {
   position: sticky;
   top: calc(var(--header-height) + 16px);
