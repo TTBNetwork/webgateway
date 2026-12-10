@@ -1,7 +1,7 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `672bb7b`；`origin/master` = `acc47a9`（HEAD 以 `git log` 为准）。
+> 代码基线：master `672bb7b`；`origin/master` = `70ff092`（HEAD 以 `git log` 为准）。
 > 生产已部署 `v0.1.0-preview.14`（`acc47a9`，面板统一 + 受保护 OpenAPI）。
 > 工作区与 origin 同步。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
@@ -570,7 +570,7 @@
 
 > 滚动更新，最后更新 2026-12-10。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `672bb7b`（`origin/master` = `acc47a9`）。站点控制台 + PDF 预览安全 +
+- 主线：master `672bb7b`（`origin/master` = `70ff092`）。站点控制台 + PDF 预览安全 +
   滑动切换/浮动输入 + 请求头编辑器 + API 校验 + 面板统一/OpenAPI 已完成；
   生产已部署 `v0.1.0-preview.14`（`acc47a9`）；工作区与 origin 同步。
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。

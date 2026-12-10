@@ -13,6 +13,8 @@
 - 最新提交：
 
 ```text
+70ff092 docs: mark OpenAPI and contract test complete
+35e050c docs: record production preview.14 deployment
 acc47a9 docs: record panel consistency and OpenAPI contract
 672bb7b feat(dashboard): unify panel headers and publish protected OpenAPI spec
 effc7ca docs: record production preview.13 deployment
@@ -43,7 +45,7 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `acc47a9`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` = `70ff092`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.14`（= `acc47a9`），包含面板统一与受保护 OpenAPI。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
