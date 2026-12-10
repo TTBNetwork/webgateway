@@ -749,6 +749,7 @@ dependencies = [
  "tracing",
  "url",
  "x509-parser",
+ "xdb-parse",
 ]
 
 [[package]]
@@ -4680,6 +4681,15 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xdb-parse"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c7c50aa4a672631da2f7d4fff81de9f60f29c5a1ed8c1a53d7d3bce0969301d"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

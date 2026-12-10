@@ -14,6 +14,7 @@ axum.workspace = true
 data-encoding = "2.11.1"
 geoip2 = "0.1.8"
 getrandom = "0.4.3"
+xdb-parse = "0.2"
 jiff = "0.2"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }

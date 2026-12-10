@@ -47,11 +47,14 @@ const limitOptions = [
   { value: 200, label: '200' },
 ]
 
-function geoLabel(geo: GeoLocation | null): string {
+function geoLabel(geo: GeoLocation | null, includeIsp = false): string {
   if (!geo) return t('logs.geoUnknown')
-  const parts = [geo.country_name || geo.country, geo.province, geo.city].filter(
-    (part, index, all): part is string => Boolean(part) && all.indexOf(part) === index,
-  )
+  const parts = [
+    geo.country_name || geo.country,
+    geo.province,
+    geo.city,
+    includeIsp ? geo.isp : null,
+  ].filter((part, index, all): part is string => Boolean(part) && all.indexOf(part) === index)
   return parts.join(' · ') || t('logs.geoUnknown')
 }
 
@@ -324,7 +327,7 @@ function resetFilters(): void {
         </div>
         <div>
           <dt>{{ t('logs.geo') }}</dt>
-          <dd>{{ geoLabel(selected.geo) }}</dd>
+          <dd>{{ geoLabel(selected.geo, true) }}</dd>
         </div>
         <div>
           <dt>{{ t('logs.version') }}</dt>

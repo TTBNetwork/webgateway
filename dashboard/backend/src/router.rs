@@ -2101,6 +2101,7 @@ async fn logs(
                     "country_name": region.country_name,
                     "province": region.province,
                     "city": region.city,
+                    "isp": region.isp,
                 })
             });
         items.push(json!({

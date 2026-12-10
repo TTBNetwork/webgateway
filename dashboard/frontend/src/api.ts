@@ -199,6 +199,7 @@ export interface GeoLocation {
   country_name: string | null
   province: string | null
   city: string | null
+  isp: string | null
 }
 
 export interface AccessLog {
