@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `b2fae5e`（HEAD 以 `git log` 为准）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `23260d7`（HEAD 以 `git log` 为准）。
 > 生产已部署 `v0.1.0-preview.12`（含站点控制台/请求头编辑器）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+23260d7 fix(dashboard): validate site request headers at the API boundary
 59b3ab9 docs: record request header editor and production preview.11
 b2fae5e feat(dashboard): add request header editor to site console
 e62116e docs: make recovery baseline HEAD-agnostic
@@ -38,10 +39,9 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `59b3ab9`（已包含 release-prod 脚本、serde_json 修复、控制台 UI、
-  滑动切换/浮动输入与请求头编辑器）。
-- 工作区与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` = `a49b32e`；本地 `23260d7` 领先 1 个提交（请求头 API 校验），尚未 push。
 - 生产环境已部署 `v0.1.0-preview.12`（= `59b3ab9`），包含请求头编辑器。
+- `23260d7` 计划作为 `v0.1.0-preview.13` 发布。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -142,7 +142,7 @@ cargo test --workspace
 当前 master（946afd5 + 本文档提交）：
 
 - gateway **130** tests
-- dashboard **54** tests（含 DB-gated 集成测试）
+- dashboard **55** tests（含 DB-gated 集成测试）
 - shared **34** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 

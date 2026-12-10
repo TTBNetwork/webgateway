@@ -1187,7 +1187,7 @@
   基础信息字段改用 `InputEdit` 浮动标签输入，原 hint 保留为 title 提示。
 - 新增站点请求头编辑器：`config.headers.set/remove`，`SwitchBar` 切换设置/移除，
   `InputEdit` 编辑名称/值；支持 `$remote_addr`/`$scheme`/`$host`，可恢复默认四个头；
-  启用后不再自动补默认头，名称/重复/换行在提交前校验。
+  启用后不再自动补默认头，名称/重复/设置-移除冲突/换行在前端与 dashboard API 两侧校验。
 - 配置页：左侧基础信息、后端匹配规则、路由重写、缓存/健康检查、静态托管、错误页；
   右侧概览（站点 ID/创建更新时间/后端数/资源占用）；保留未保存提示与离开确认。
 - 历史页：原站点历史弹窗迁移到页面，仍支持分页与回滚。
@@ -1200,7 +1200,7 @@
     上传的 HTML 资源仍走 deny-all CSP（不内嵌执行）。
   - 暂不支持在线编辑、重命名、移动（按维护者要求）。
 - 权限沿用原接口：配置保存 admin/service，文件写入 admin/service/user，view 只读。
-- 测试：dashboard 54、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
+- 测试：dashboard 55、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
   `clippy -D warnings` 通过；前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
 - 按维护者要求**未部署**测试环境；下次部署需同时更新 dashboard 二进制（新 API）和面板。
 - 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；
