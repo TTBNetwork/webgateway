@@ -4,7 +4,9 @@ import AppIcon from '../components/AppIcon.vue'
 import AppModal from '../components/AppModal.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InfoTip from '../components/InfoTip.vue'
+import InputEdit from '../components/InputEdit.vue'
 import SelectField from '../components/SelectField.vue'
+import SwitchBar from '../components/SwitchBar.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import {
   api,
@@ -63,6 +65,21 @@ const submitting = ref(false)
 const formError = ref('')
 const dirty = ref(false)
 const activeTab = ref<Tab>('config')
+const TAB_ORDER: Tab[] = ['config', 'files', 'history']
+const tabLabels = computed(() => [
+  t('websites.tabConfig'),
+  t('websites.tabFiles'),
+  t('websites.tabHistory'),
+])
+const tabIndex = computed({
+  get: () => TAB_ORDER.indexOf(activeTab.value),
+  set: (index: number) => {
+    const tab = TAB_ORDER[index]
+    if (!tab || (isNew.value && tab !== 'config')) return
+    activeTab.value = tab
+  },
+})
+const tabDisabled = computed(() => (isNew.value ? [1, 2] : []))
 let hydrating = false
 let loadSeq = 0
 
@@ -1052,6 +1069,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="page-actions">
+        <SwitchBar
+          v-model="tabIndex"
+          :data="tabLabels"
+          :disabled="tabDisabled"
+          :aria-label="t('websites.console')"
+          class="console-switch"
+        />
         <span v-if="dirty" class="dirty-pill">{{ t('websites.dirty') }}</span>
         <button v-if="!isNew" class="btn" type="button" :disabled="loading" @click="refreshSite">
           <AppIcon name="refresh" :size="14" />
@@ -1089,36 +1113,6 @@ onBeforeUnmount(() => {
         <span>{{ t('common.readonly') }}</span>
       </div>
 
-      <nav class="console-tabs" aria-label="Website console">
-        <button
-          type="button"
-          class="console-tab"
-          :class="{ active: activeTab === 'config' }"
-          @click="activeTab = 'config'"
-        >
-          {{ t('websites.tabConfig') }}
-        </button>
-        <button
-          type="button"
-          class="console-tab"
-          :class="{ active: activeTab === 'files' }"
-          :disabled="isNew"
-          @click="activeTab = 'files'"
-        >
-          {{ t('websites.tabFiles') }}
-          <span v-if="!isNew" class="tab-count">{{ formatNumber(assets.length) }}</span>
-        </button>
-        <button
-          type="button"
-          class="console-tab"
-          :class="{ active: activeTab === 'history' }"
-          :disabled="isNew"
-          @click="activeTab = 'history'"
-        >
-          {{ t('websites.tabHistory') }}
-        </button>
-      </nav>
-
       <div v-if="activeTab === 'config'" class="console-layout">
         <fieldset class="console-stack plain-fieldset" :disabled="!canAdmin">
           <section class="card console-card">
@@ -1129,18 +1123,27 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="form-grid">
-              <label class="field">
-                <span class="field-label">{{ t('websites.name') }}</span>
-                <input v-model="form.name" class="input" :placeholder="t('websites.nameHint')" />
-              </label>
-              <label class="field">
-                <span class="field-label">{{ t('websites.ports') }}</span>
-                <input v-model="form.ports" class="input" :placeholder="t('websites.portsHint')" />
-              </label>
-              <label class="field field-wide">
-                <span class="field-label">{{ t('websites.hosts') }}</span>
-                <input v-model="form.hosts" class="input" :placeholder="t('websites.hostsHint')" />
-              </label>
+              <InputEdit
+                v-model="form.name"
+                input-name="website-name"
+                :placeholder="t('websites.name')"
+                :title="t('websites.nameHint')"
+              />
+              <InputEdit
+                v-model="form.ports"
+                input-name="website-ports"
+                :placeholder="t('websites.ports')"
+                :title="t('websites.portsHint')"
+                input-class="mono"
+              />
+              <InputEdit
+                v-model="form.hosts"
+                input-name="website-hosts"
+                wrapper-class="field-wide"
+                :placeholder="t('websites.hosts')"
+                :title="t('websites.hostsHint')"
+                input-class="mono"
+              />
             </div>
           </section>
 

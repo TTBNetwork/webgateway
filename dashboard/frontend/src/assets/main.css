@@ -3412,52 +3412,8 @@ body.modal-open {
   font-size: 12px;
 }
 
-.console-tabs {
-  display: flex;
-  gap: 2px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-}
-
-.console-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.console-switch {
   flex: 0 0 auto;
-  margin-bottom: -1px;
-  padding: 9px 14px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  background: none;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.console-tab:hover:not(:disabled) {
-  color: var(--text);
-}
-
-.console-tab.active {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
-}
-
-.console-tab:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.tab-count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  color: var(--muted);
-  background: var(--panel-soft);
-  font-size: 10px;
-  line-height: 17px;
-  text-align: center;
 }
 
 .console-layout {
