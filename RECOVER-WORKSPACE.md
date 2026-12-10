@@ -322,7 +322,6 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 ### 6.1 较大功能
 
-- **U-24 / B-28**：OpenAPI 规范 + 接口契约测试。
 - **U-02**：refresh token、每用户 API Key、服务令牌过期。
 - **U-09**：上游 mTLS、客户端证书。
 - **U-11～U-16**：HTTP/3 0-RTT/连接迁移、WS over h3/h2、gRPC-Web、CONNECT-UDP。
@@ -388,4 +387,5 @@ curl -sS http://192.168.2.8:3000/health
 
 4. 测试环境面板/二进制仍是 `946afd5`；站点控制台代码未部署。需要运行时验证时，部署时同时更新
    dashboard 二进制（新增 `GET /api/websites/{id}`）与面板，并保留 `gateway.env` 密钥。
-5. 下一步优先 **U-24 OpenAPI** 或站点控制台/文件管理体验收尾；协议 E2E 不着急。
+5. OpenAPI 已完成（`/api/openapi.json`）；下一步优先 **U-29 前端测试** 或 **U-31 协议 E2E**；
+   协议增强不着急。

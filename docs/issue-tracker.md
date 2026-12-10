@@ -167,7 +167,7 @@
 - U-23 多级缓存、跨实例共享缓存（已实现 2026-12-04：L1 内存 + 可选磁盘 L2 共享目录；
   跨实例 Host tombstone 每 5s 失效 L1/L2；L2 容量上限/按 mtime GC；stale-while-revalidate、
   single-flight、单文件持久化已有；2026-12-05 改为 body 内容寻址去重）
-- U-24 OpenAPI / API 文档
+- U-24 OpenAPI / API 文档（已实现 2026-12-10：`GET /api/openapi.json` 受保护，3.1 规范覆盖 32 条路径，设置页可打开）
 
 ### 3.4 前端
 
@@ -562,7 +562,7 @@
   deployment.md 第 11 节。
 - B-26 面板静态托管/SPA fallback（已修复，2026-11-20：`DASHBOARD_STATIC_DIR` 直接托管面板；nginx 仍可作为替代）。
 - B-27 无 CSP/HSTS/X-Frame-Options 等安全响应头（已修复，2026-11-20：API/health 与 dashboard 托管的面板均带安全头；外置 nginx 托管需自行配置）。
-- B-28 无 OpenAPI/接口契约测试，前端类型手工维护。
+- B-28 无 OpenAPI/接口契约测试（OpenAPI 文档与解析测试已实现 2026-12-10；前端类型仍手工维护）。
 
 ---
 
