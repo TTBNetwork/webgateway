@@ -1227,11 +1227,13 @@
 - 测试：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
   shared 34 + 3 集成测试保持通过。
 
-### 日志客户端地理位置（2026-12-10）
-- `/api/logs` 为每条记录附加 `geo: { country, country_name, province, city } | null`，
-  并返回 `geo_configured`；位置在查询时由 GeoLite2-City 解析，不写回日志表。
-- 日志表格在客户端 IP 下方显示「国家 · 省 · 城市」；详情弹窗新增「地理位置」；
-  未配置 GeoIP 时显示明确提示，未知/私网地址显示未知位置。
-- GeoIP 仍为可选依赖（`GEOIP_MMDB` 或默认路径），不随仓库分发。
-- 测试：后端 dashboard 56 / gateway 130 / shared 34 + 3 集成；前端
+### 日志客户端地理位置：中国详细 + 国外国家（2026-12-10）
+- 地理位置改为「ip2region xdb + MMDB」：中国（含港澳台）返回省/市/ISP，
+  非中国只返回国家，避免免费库城市字段造成误报。
+- `/api/logs` 每条记录附加 `geo: { country, country_name, province, city, isp } | null`
+  与顶层 `geo_configured`；查询时解析，不写回日志表。
+- 日志表格 IP 下显示「国家 · 省 · 市」，详情额外显示运营商；未配置/私网显示未知。
+- 新增 `IP2REGION_XDB` / `IP2REGION_XDB_V6`；`GEOIP_MMDB` 作为国家兜底。
+  数据文件不随仓库分发（ip2region Apache/MIT，MMDB 按各自许可）。
+- 测试：dashboard **59**、gateway 130、shared 34 + 3 集成；前端
   prettier/oxlint/eslint/vue-tsc/vite build 通过。

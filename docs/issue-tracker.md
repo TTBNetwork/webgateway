@@ -724,12 +724,15 @@
 - **验证**：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
   shared 34 + 3 集成保持通过。本提交计划随 preview.15 发布。
 
-## 12. 2026-12-10 日志客户端地理位置
+## 12. 2026-12-10 日志客户端地理位置：中国详细 + 国外国家
 
-- **API**：`/api/logs` 每条记录增加 `geo: {country,country_name,province,city} | null`
-  与顶层 `geo_configured`；查询时用 GeoLite2-City 解析，不写回日志表。
-- **面板**：日志表格在客户端 IP 下显示「国家 · 省 · 城市」；详情弹窗新增地理位置；
-  未配置 GeoIP 显示提示，未知/私网 IP 显示未知位置。
-- **部署**：GeoIP 仍可选；生产容器默认挂载 `./data/geoip:/opt/webgateway/assets/ipdb`。
-- **验证**：dashboard 56 / gateway 130 / shared 34 + 3 集成；前端 prettier/oxlint/eslint/
-  vue-tsc/vite build 通过。计划随 preview.16 发布。
+- **API**：`/api/logs` 每条记录增加
+  `geo: {country,country_name,province,city,isp} | null` 与顶层 `geo_configured`；
+  查询时解析，不写回日志表。
+- **中国详情**：ip2region v4/v6 xdb 返回省/市/ISP（港澳台按中国城市处理）；
+  **国外**：只返回国家，MMDB 作为国家兜底，避免免费库城市字段误报。
+- **面板**：IP 下显示「国家 · 省 · 市」，详情额外显示运营商；未配置/私网显示未知。
+- **部署**：`IP2REGION_XDB` / `IP2REGION_XDB_V6` + `GEOIP_MMDB`；数据不随仓库分发，
+  生产默认挂载 `./data/geoip:/opt/webgateway/assets/ipdb`。
+- **验证**：dashboard **59** / gateway 130 / shared 34 + 3 集成；前端
+  prettier/oxlint/eslint/vue-tsc/vite build 通过。计划随 preview.17 发布。

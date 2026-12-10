@@ -83,7 +83,9 @@ pg_dump -Fc --no-owner --dbname="$DATABASE_URL" -f webgateway-$(date -u +%Y%m%dT
 | `SECRET_ENCRYPTION_KEY` | 生产必填 | 32 字节密钥（64 hex 或 base64），加密数据库中的控制面 secret |
 | `SECRET_ENCRYPTION_KEY_PREVIOUS` | 轮换时 | 旧密钥，仅用于解密过渡 |
 | `ACME_EMAIL` | 否 | 证书申请联系邮箱的兜底值 |
-| `GEOIP_MMDB` | 否 | GeoLite2-City.mmdb 路径；设置后概览地理图按国家聚合访问来源。数据库受 MaxMind 许可约束，不随仓库分发；不设置时地图显示“未配置 GeoIP” |
+| `IP2REGION_XDB` | 否 | ip2region v4 xdb 路径；中国省市/ISP 详细定位，缺省自动查找 `data/geoip` / `/opt/webgateway/assets/ipdb` |
+| `IP2REGION_XDB_V6` | 否 | ip2region v6 xdb 路径；可选，提供 IPv6 中国城市定位 |
+| `GEOIP_MMDB` | 否 | GeoLite2/DB-IP MMDB 路径；用于非中国国家兜底与地理图。数据库许可/署名要求见下文；不设置且无 xdb 时地图显示“未配置地理位置” |
 | `RUST_LOG` | 否 | 建议 `dashboard=info,shared=info` |
 
 首次启动要点：
@@ -92,23 +94,30 @@ pg_dump -Fc --no-owner --dbname="$DATABASE_URL" -f webgateway-$(date -u +%Y%m%dT
    生产建议先设置 `DASHBOARD_ADMIN_TOTP_SECRET`（base32）再启动，直接保存到密码管理器。
 2. `DASHBOARD_API_TOKENS` 请生成高熵随机值（例如 `openssl rand -hex 32`），不要复用开发令牌。
 3. 密钥加密见 4.1；未设置 `SECRET_ENCRYPTION_KEY` 时 secret 仍会明文入库。
-4. 地理图需要可选 GeoIP：从 MaxMind 下载 GeoLite2-City.mmdb（需接受其许可），放到
-   `/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb`，并设置
-   `GEOIP_MMDB=/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb`。内网/私有地址不计入国家，
-   会单列为“未知/内网”。地理图支持世界/中国切换：中国地图按 GeoLite2 的省级
-   subdivisions 聚合，港澳台单列。概览时间范围 24h/7d/30d；30d 的覆盖范围受
-   `STATS_RAW_RETENTION_DAYS`（默认 7 天）限制，超过保留期时页面筛选栏会提示。
-   站点范围（全局/仅存在站点/单独站点）会同时作用于总数、地图、QPS 与独立 IP 趋势；
-   时间范围作用于总数、地图与独立 IP 趋势（QPS 保持实时 5 分钟）。
-   开发环境可直接复用 v1 的数据库：
-   `mkdir -p data/geoip && cp old_project/webgateway/dashboard/backend/assets/ipdb/GeoLite2-City.mmdb data/geoip/`。
-   dashboard 会依次尝试 `GEOIP_MMDB`、`data/geoip`、`assets/ipdb`、v1 的
-   `old_project` 路径和 `/opt/webgateway`；生产环境仍建议显式设置 `GEOIP_MMDB`。
-   启动后确认日志出现 `GeoIP database loaded`（Docker：
-   `docker compose logs dashboard | grep 'GeoIP database loaded'`；systemd：
-   `journalctl -u webgateway-dashboard | grep 'GeoIP database loaded'`）。
-   若出现 `GEOIP_MMDB could not be read`，说明文件路径/挂载不对，面板会显示
-   “未配置 GeoIP”，此时先修正文件再重启 dashboard。
+4. 地理位置库可选，推荐「ip2region + MMDB」组合：
+   - **中国城市详情**：从 [ip2region](https://github.com/lionsoul2014/ip2region) 下载
+     `ip2region_v4.xdb` / `ip2region_v6.xdb`（Apache-2.0 OR MIT），放到
+     `/opt/webgateway/assets/ipdb/`，设置
+     `IP2REGION_XDB=/opt/webgateway/assets/ipdb/ip2region_v4.xdb`，
+     IPv6 再设置 `IP2REGION_XDB_V6=.../ip2region_v6.xdb`。
+     中国地址返回省/市/ISP；港澳台按中国城市处理。
+   - **非中国国家兜底**：下载 DB-IP Lite City 或 GeoLite2 City 的 MMDB，设置
+     `GEOIP_MMDB=...`。非中国地址只返回国家，不展示可能不准确的城市；
+     DB-IP Lite 为 CC BY 4.0，需要在展示结果处保留
+     “IP Geolocation by DB-IP”回链；GeoLite2 按 MaxMind 许可使用。
+   - 两者都没有时，地图/日志显示未知；提供 xdb 但没有 MMDB 时，非中国国家由
+     ip2region 返回英文国家名。
+   - 内网/私有地址不计入国家，会单列为“未知/内网”。地理图支持世界/中国切换：
+     中国地图按 ip2region 省级名称聚合，港澳台单列。
+   - 概览时间范围 24h/7d/30d；30d 的覆盖范围受 `STATS_RAW_RETENTION_DAYS`（默认 7 天）
+     限制，超过保留期时页面筛选栏会提示。站点范围（全局/仅存在站点/单独站点）会同时
+     作用于总数、地图、QPS 与独立 IP 趋势；时间范围作用于总数、地图与独立 IP 趋势
+     （QPS 保持实时 5 分钟）。
+   - 开发环境把文件放到 `data/geoip/` 即可；dashboard 会依次尝试环境变量、
+     `data/geoip`、`assets/ipdb`、v1 的 `old_project` 路径和 `/opt/webgateway`。
+   - 启动后确认日志出现 `ip2region xdb loaded` 或 `GeoIP mmdb database loaded`
+     （`docker compose logs dashboard | grep -E 'ip2region|GeoIP mmdb'`）。
+     若出现 `could not be read` / `is invalid`，说明路径或文件不对，先修正再重启。
 
 ### 4.1 密钥静态加密
 
@@ -591,7 +600,8 @@ curl -fsS http://127.0.0.1:3000/health
   `webgateway-mnt` socket。
 - 需要 HTTP/3 时设置 `GATEWAY_HTTP3_PORTS=443`，并取消 compose 中 UDP 443
   映射的注释、在防火墙放行 UDP 443。
-- `GEOIP_DIR` 默认 `./data/geoip`；把 GeoLite2-City.mmdb 放进去即可。
+- `GEOIP_DIR` 默认 `./data/geoip`；把 `ip2region_v4.xdb` / `ip2region_v6.xdb` 与
+  DB-IP/GeoLite2 的 `.mmdb` 放进去即可。
 
 ### 13.3 服务与端口
 

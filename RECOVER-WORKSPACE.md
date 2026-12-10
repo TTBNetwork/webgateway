@@ -290,11 +290,14 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 ### 4.9 日志客户端地理位置（2026-12-10）
 
-- `/api/logs` 每条记录增加 `geo: {country,country_name,province,city}` 与顶层
-  `geo_configured`；查询时用 GeoLite2-City 解析，不写回日志表。
-- 日志表格 IP 下显示「国家 · 省 · 城市」，详情弹窗新增地理位置；缺失/私网显示未知位置。
-- GeoIP 数据库仍可选（`GEOIP_MMDB` 或默认路径），生产容器默认挂载
-  `./data/geoip:/opt/webgateway/assets/ipdb`。
+- 采用「ip2region xdb + MMDB」：中国（含港澳台）返回省/市/ISP；非中国只返回国家，
+  避免免费库城市字段误报；无 xdb 时回退到 MMDB 原有行为。
+- `/api/logs` 每条记录增加 `geo: {country,country_name,province,city,isp}` 与顶层
+  `geo_configured`；查询时解析，不写回日志表。
+- 日志表格 IP 下显示「国家 · 省 · 市」，详情额外显示运营商；缺失/私网显示未知。
+- 新增 `IP2REGION_XDB` / `IP2REGION_XDB_V6`；`GEOIP_MMDB` 作为国家兜底。
+  生产容器默认挂载 `./data/geoip:/opt/webgateway/assets/ipdb`。
+- 测试：dashboard **59**（新增 xdb 行解析/行政区名归一化测试）。
 
 ## 5. 关键文件
 
@@ -315,7 +318,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 - `dashboard/backend/src/websites.rs`：站点 CRUD、单站点读取、静态/请求头校验、版本/回滚。
 - `dashboard/backend/openapi.json`：受保护的 OpenAPI 3.1 契约（32 条路径）。
-- `dashboard/backend/src/geoip.rs`：GeoLite2 查询（国家/省/城市），日志与地理图共用。
+- `dashboard/backend/src/geoip.rs`：ip2region xdb（中国省/市/ISP）+ MMDB 国家兜底，
+  日志与地理图共用。
 - `dashboard/backend/src/auth.rs`：登录、TOTP、JWT、RBAC。
 - `dashboard/backend/src/router.rs`：API 路由、审计中间件。
 - `dashboard/backend/src/assets.rs`：站点资源。
