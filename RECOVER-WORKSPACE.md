@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `d0ced06`。
+> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `c10a13f`。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -12,6 +12,7 @@
 - 最新提交：
 
 ```text
+c10a13f feat(dashboard): add sliding view switch and floating-label input
 d0ced06 fix(dashboard): allow same-origin PDF previews and harden HTML assets
 008e27f docs: add website console rules and refresh status baselines
 12993fe feat(dashboard): add standalone website console and file manager
@@ -222,8 +223,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 ### 4.6 站点控制台与文件管理（2026-12-07）
 
 - 站点列表只保留列表/搜索/新建/删除；点击站点进入 `/websites/{id}`，新建走 `/websites/new`。
-- 控制台三个标签：
-  - **配置**：基础信息、后端匹配规则、路由重写、缓存、健康检查、静态托管、错误页；
+- 控制台三个视图由页面头部 `SwitchBar` 滑动分段控件切换：
+  - **配置**：基础信息（`InputEdit` 浮动标签输入）、后端匹配规则、路由重写、缓存、健康检查、静态托管、错误页；
     左侧表单 + 右侧概览（ID/时间/后端数/资源占用），配置保存沿用 admin/service。
   - **文件管理**：目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
     下载/删除；16 MiB 配额复用 `website_assets`。暂不支持在线编辑/重命名/移动。
@@ -259,6 +260,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - `dashboard/frontend/src/views/SettingsView.vue`：TOTP 两步绑定/二维码。
 - `dashboard/frontend/src/views/WebsitesView.vue`：站点列表（入口/删除）。
 - `dashboard/frontend/src/views/WebsiteConsoleView.vue`：独立控制台（配置/文件管理/历史）。
+- `dashboard/frontend/src/components/SwitchBar.vue`：滑动分段切换（控制台头部/同类视图）。
+- `dashboard/frontend/src/components/InputEdit.vue`：浮动标签输入（基础信息字段）。
 - `dashboard/frontend/src/api.ts`、`i18n.ts`。
 
 迁移：
