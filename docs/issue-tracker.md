@@ -1,8 +1,8 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `43121bc`；`origin/master` = `944b30e`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.16`（`9aeb992`，含日志地理位置）。
+> 代码基线：master `215e215`；`origin/master` = `ab718e2`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.17`（`ab718e2`，中国城市详细 + 国外国家）。
 > 工作区与 origin 同步。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
 > 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
@@ -570,11 +570,12 @@
 
 > 滚动更新，最后更新 2026-12-10。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `43121bc`（`origin/master` = `944b30e`）。站点控制台 + PDF 预览安全 +
+- 主线：master `215e215`（`origin/master` = `ab718e2`）。站点控制台 + PDF 预览安全 +
   滑动切换/浮动输入 + 请求头编辑器 + API 校验 + 面板统一/OpenAPI + 确认弹窗/悬浮提示 +
-  日志地理位置已完成；生产已部署 `v0.1.0-preview.16`（`9aeb992`）；工作区与 origin 同步。
+  日志地理位置（中国城市详细）已完成；生产已部署 `v0.1.0-preview.17`（`ab718e2`）；
+  工作区与 origin 同步。
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。
-- 测试：gateway 130、dashboard 56、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
+- 测试：gateway 130、dashboard 59、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；
   测试环境 `192.168.2.8` 健康检查 200、schema 12；2026-12-04 起使用生产数据只读副本验证。
@@ -735,4 +736,4 @@
 - **部署**：`IP2REGION_XDB` / `IP2REGION_XDB_V6` + `GEOIP_MMDB`；数据不随仓库分发，
   生产默认挂载 `./data/geoip:/opt/webgateway/assets/ipdb`。
 - **验证**：dashboard **59** / gateway 130 / shared 34 + 3 集成；前端
-  prettier/oxlint/eslint/vue-tsc/vite build 通过。计划随 preview.17 发布。
+  prettier/oxlint/eslint/vue-tsc/vite build 通过。已随 preview.17 发布。

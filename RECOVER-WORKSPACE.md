@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `43121bc`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.16`（日志客户端地理位置 + 确认弹窗/悬浮提示 + 面板统一/OpenAPI）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `215e215`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.17`（中国城市详细 + 国外国家、确认弹窗/悬浮提示、面板统一/OpenAPI）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -13,6 +13,8 @@
 - 最新提交：
 
 ```text
+ab718e2 docs: document hybrid China/global geolocation
+215e215 feat(dashboard): use ip2region for detailed China geolocation
 944b30e docs: record production preview.16 deployment
 9aeb992 docs: record log geolocation
 43121bc feat(dashboard): show client geolocation in access logs
@@ -51,8 +53,8 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `944b30e`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.16`（`9aeb992`），包含日志客户端地理位置。
+- `origin/master` = `ab718e2`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- 生产环境已部署 `v0.1.0-preview.17`（`ab718e2`），中国城市详细 + 国外国家。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -125,12 +127,14 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 主机：`root@10.240.0.1`；目录 `/opt/webgateway`；`docker compose`（postgres/dashboard/gateway）。
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`。
-- 2026-12-10 已部署 `v0.1.0-preview.16`（tag `9aeb992`，日志地理 + 确认弹窗/悬浮提示）：
-  - image `webgateway:0.1.0-preview.16-release`；备份
-    `/opt/webgateway/backup/release-0.1.0-preview.16-20261210T190011Z`
+- 2026-12-10 已部署 `v0.1.0-preview.17`（tag `ab718e2`，中国城市详细 + 国外国家）：
+  - image `webgateway:0.1.0-preview.17-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.17-20261210T195746Z`
   - dashboard healthy、gateway healthy、`/health` 200、schema 12；面板资源
-    `assets/index-CYj5pPt5.js`；未授权 `/api/openapi.json` 仍返回 401。
-  - 同日先前部署过 `preview.15`（`3c40158`）、`preview.14`、`preview.13`、`preview.12`、`preview.11`。
+    `assets/index-BYlMDrOq.js`；未授权 `/api/openapi.json` 仍返回 401。
+  - 生产 `data/geoip/` 已放置 `ip2region_v4.xdb` / `ip2region_v6.xdb`，授权日志实测
+    中国 IP 返回省/市/ISP。
+  - 同日先前部署过 `preview.16`（`9aeb992`）、`preview.15`、`preview.14`、`preview.13`、`preview.12`、`preview.11`。
 - 生产 `.env` 含数据库/密钥，权限 0600；不要打印或覆盖。备份目录含 `db.dump` 与 `.env`。
 - 注意：compose 里有历史 orphan 容器 `webgateway-dashboard-frontend/backend`（部署脚本提示但未清理）；
   不要在不确认的情况下 `--remove-orphans`。
