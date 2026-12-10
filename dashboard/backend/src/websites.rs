@@ -8,6 +8,8 @@
 //! never trusted from the client: rollback reloads the stored snapshot and runs
 //! it through the same validation/update path as a normal edit.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,6 +149,7 @@ pub fn validate(input: &WebsiteInput) -> anyhow::Result<()> {
         validate_backend(backend)?;
     }
     validate_rewrites(&input.config, !backends.is_empty())?;
+    validate_headers(&input.config)?;
     Ok(())
 }
 
@@ -169,6 +172,82 @@ fn validate_rewrites(config: &Value, has_backends: bool) -> anyhow::Result<()> {
         if let Err(error) = shared::rewrite::RewriteRule::parse(rule_config) {
             bail!("invalid rewrite rule: {error}");
         }
+    }
+    Ok(())
+}
+
+/// Validate optional site-level request-header rules. The gateway ignores
+/// invalid names/values at runtime; reject them at the API boundary so the
+/// console cannot persist a configuration that silently does something else.
+fn validate_headers(config: &Value) -> anyhow::Result<()> {
+    let Some(headers) = config.get("headers") else {
+        return Ok(());
+    };
+    let headers = headers
+        .as_object()
+        .context("config.headers must be a JSON object")?;
+
+    let mut names: HashMap<String, &'static str> = HashMap::new();
+    if let Some(set) = headers.get("set") {
+        let set = set
+            .as_object()
+            .context("config.headers.set must be a JSON object")?;
+        for (name, value) in set {
+            validate_header_name(name)?;
+            let value = value
+                .as_str()
+                .with_context(|| format!("config.headers.set.{name} must be a string"))?;
+            if value.contains('\r') || value.contains('\n') {
+                bail!("header value for {name} must not contain a newline");
+            }
+            let key = name.to_ascii_lowercase();
+            if names.insert(key, "set").is_some() {
+                bail!("duplicate request header: {name}");
+            }
+        }
+    }
+    if let Some(remove) = headers.get("remove") {
+        let remove = remove
+            .as_array()
+            .context("config.headers.remove must be a JSON array")?;
+        for value in remove {
+            let name = value
+                .as_str()
+                .context("config.headers.remove entries must be strings")?;
+            validate_header_name(name)?;
+            let key = name.to_ascii_lowercase();
+            if names.insert(key, "remove").is_some() {
+                bail!("request header is listed more than once: {name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_header_name(name: &str) -> anyhow::Result<()> {
+    let valid = !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        });
+    if !valid {
+        bail!("invalid request header name: {name}");
     }
     Ok(())
 }
@@ -925,6 +1004,39 @@ mod tests {
 
         site.config = json!({ "rewrites": [{ "match": "/api/*", "methods": [1] }] });
         assert!(validate(&site).is_err());
+    }
+
+    #[test]
+    fn validates_request_headers() {
+        let mut site = input(
+            vec!["example.com"],
+            vec![80],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+        );
+        site.config = json!({
+            "headers": {
+                "set": {
+                    "X-Real-IP": "$remote_addr",
+                    "X-Custom": "node=$host"
+                },
+                "remove": ["X-Internal"]
+            }
+        });
+        assert!(validate(&site).is_ok());
+
+        for config in [
+            json!({ "headers": { "set": { "Bad Header": "v" } } }),
+            json!({ "headers": { "set": { "X-Test": "line\nbreak" } } }),
+            json!({ "headers": { "set": { "X-Test": "a", "x-test": "b" } } }),
+            json!({ "headers": { "set": { "X-Test": "a" }, "remove": ["x-test"] } }),
+            json!({ "headers": { "remove": ["X-Test", "x-test"] } }),
+            json!({ "headers": { "set": [] } }),
+            json!({ "headers": { "remove": "X-Test" } }),
+            json!({ "headers": [] }),
+        ] {
+            site.config = config;
+            assert!(validate(&site).is_err(), "invalid headers were accepted");
+        }
     }
 
     #[test]
