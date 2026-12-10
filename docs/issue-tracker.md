@@ -1,7 +1,7 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `c10a13f`（HEAD `9576c8f`；`origin/master` = `f39cfdd`）。
+> 代码基线：master `c10a13f`；`origin/master` = `f39cfdd`（HEAD 以 `git log` 为准）。
 > 2026-12-09 的 `2c1ca5b`（release-prod 脚本）/`f39cfdd`（serde_json 安全更新）已在 origin。
 > 本地领先 origin 2 个提交（`c10a13f`、`9576c8f`），尚未 push。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
