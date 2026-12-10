@@ -71,6 +71,7 @@ pub fn router(
 
     let read = Router::new()
         .route("/api/summary", get(summary))
+        .route("/api/openapi.json", get(openapi))
         .route("/api/websites", get(websites))
         .route("/api/websites/{id}", get(website))
         .route("/api/certificates", get(certificates))
@@ -1453,6 +1454,14 @@ struct WebsiteQuery {
 /// Single website configuration for the standalone console page. The list
 /// endpoint stays the source of the traffic counters; this one returns only the
 /// persisted configuration so a direct page load is cheap.
+/// The OpenAPI document is protected by the normal auth middleware; it is
+/// embedded at compile time so the API contract cannot drift from the binary.
+async fn openapi() -> Result<Json<Value>, ApiError> {
+    serde_json::from_str(include_str!("../openapi.json"))
+        .map(Json)
+        .map_err(internal)
+}
+
 async fn website(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2326,6 +2335,20 @@ mod tests {
         assert!(is_https(&headers));
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
         assert!(!is_https(&headers));
+    }
+
+    #[test]
+    fn openapi_document_covers_the_console_api() {
+        let document: Value =
+            serde_json::from_str(include_str!("../openapi.json")).expect("OpenAPI JSON must parse");
+        assert_eq!(document["openapi"], "3.1.0");
+        assert_eq!(
+            document["components"]["securitySchemes"]["cookieAuth"]["name"],
+            "wg_session"
+        );
+        assert!(document["paths"]["/api/websites/{id}"]["get"].is_object());
+        assert!(document["paths"]["/api/websites/{id}/assets/{path}"]["put"].is_object());
+        assert!(document["paths"]["/api/openapi.json"]["get"].is_object());
     }
 
     #[test]

@@ -97,11 +97,16 @@ async function remove(item: DnsProvider): Promise<void> {
 <template>
   <div class="page">
     <header class="page-head">
-      <h2>{{ t('dns.title') }}</h2>
-      <button v-if="canAdmin" class="btn primary" type="button" @click="openCreate">
-        <AppIcon name="plus" :size="15" />
-        {{ t('dns.add') }}
-      </button>
+      <div>
+        <h2>{{ t('dns.title') }}</h2>
+        <p class="page-subtitle">{{ t('dns.subtitle') }}</p>
+      </div>
+      <div class="page-actions">
+        <button v-if="canAdmin" class="btn primary" type="button" @click="openCreate">
+          <AppIcon name="plus" :size="15" />
+          {{ t('dns.add') }}
+        </button>
+      </div>
     </header>
 
     <div v-if="error" class="error-banner">

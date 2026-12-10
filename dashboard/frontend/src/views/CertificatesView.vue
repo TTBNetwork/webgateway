@@ -208,11 +208,16 @@ usePolling(load, 20_000)
 <template>
   <div class="page">
     <header class="page-head">
-      <h2>{{ t('certs.title') }}</h2>
-      <button class="btn primary" type="button" @click="openForm">
-        <AppIcon name="plus" :size="15" />
-        {{ t('certs.add') }}
-      </button>
+      <div>
+        <h2>{{ t('certs.title') }}</h2>
+        <p class="page-subtitle">{{ t('certs.subtitle') }}</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn primary" type="button" @click="openForm">
+          <AppIcon name="plus" :size="15" />
+          {{ t('certs.add') }}
+        </button>
+      </div>
     </header>
 
     <div v-if="error" class="error-banner">

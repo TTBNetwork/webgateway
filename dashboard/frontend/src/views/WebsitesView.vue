@@ -150,7 +150,7 @@ usePolling(load)
               <h3>{{ siteTitle(item) }}</h3>
             </button>
             <div class="site-card-actions">
-              <button class="site-detail" type="button" @click="openSite(item)">
+              <button class="btn text small" type="button" @click="openSite(item)">
                 {{ t('websites.open') }}
                 <AppIcon name="arrow" :size="13" />
               </button>

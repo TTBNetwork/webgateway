@@ -139,7 +139,10 @@ function resetFilters(): void {
 <template>
   <div class="page">
     <header class="page-head">
-      <h2>{{ t('logs.title') }}</h2>
+      <div>
+        <h2>{{ t('logs.title') }}</h2>
+        <p class="page-subtitle">{{ t('logs.subtitle') }}</p>
+      </div>
       <div class="page-actions">
         <label class="select-box">
           <span>{{ t('logs.limit') }}</span>

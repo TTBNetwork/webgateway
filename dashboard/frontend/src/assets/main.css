@@ -2030,15 +2030,6 @@ tbody tr:hover {
   flex: 0 0 auto;
 }
 
-.site-detail {
-  padding: 0;
-  border: 0;
-  color: var(--accent);
-  background: none;
-  font-size: 13px;
-  cursor: pointer;
-}
-
 .site-menu {
   position: relative;
 }
@@ -3618,12 +3609,6 @@ body.modal-open {
 
 .site-title-btn:hover h3 {
   color: var(--accent);
-}
-
-.site-detail {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
 }
 
 /* ---------- site file manager ---------- */

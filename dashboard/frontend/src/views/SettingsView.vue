@@ -42,6 +42,7 @@ const sections = computed<Section[]>(() => {
     { id: 'security', key: 'settings.groupSecurity' },
   ]
   if (canAdmin.value) items.push({ id: 'certificate', key: 'settings.groupCertificate' })
+  items.push({ id: 'api', key: 'settings.groupApi' })
   return items
 })
 
@@ -196,7 +197,10 @@ function setLocale(locale: 'zh' | 'en'): void {
 <template>
   <div class="page">
     <header class="page-head">
-      <h2>{{ t('settings.title') }}</h2>
+      <div>
+        <h2>{{ t('settings.title') }}</h2>
+        <p class="page-subtitle">{{ t('settings.subtitle') }}</p>
+      </div>
     </header>
 
     <div class="settings-layout">
@@ -407,6 +411,27 @@ function setLocale(locale: 'zh' | 'en'): void {
             </div>
           </div>
           <p v-if="proxyError" class="form-error">{{ proxyError }}</p>
+        </section>
+
+        <section id="api" class="card settings-panel">
+          <div class="settings-panel-head">
+            <h3>{{ t('settings.groupApi') }}</h3>
+          </div>
+
+          <div class="settings-form">
+            <div class="settings-field">
+              <div class="settings-field-copy">
+                <span class="settings-field-label">{{ t('settings.groupApi') }}</span>
+                <span class="settings-field-desc">{{ t('settings.apiHint') }}</span>
+              </div>
+              <div class="settings-field-control">
+                <a class="btn small" href="/api/openapi.json" target="_blank" rel="noopener">
+                  <AppIcon name="arrow" :size="13" />
+                  {{ t('settings.apiOpen') }}
+                </a>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
     </div>

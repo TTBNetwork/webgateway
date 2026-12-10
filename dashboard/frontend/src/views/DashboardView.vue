@@ -178,7 +178,10 @@ onMounted(() => {
 <template>
   <div class="page">
     <header class="page-head dashboard-head">
-      <h2>{{ t('dashboard.title') }}</h2>
+      <div>
+        <h2>{{ t('dashboard.title') }}</h2>
+        <p class="page-subtitle">{{ t('dashboard.subtitle') }}</p>
+      </div>
       <div class="page-actions dashboard-filters">
         <SelectField v-model="scope" :options="scopeOptions" />
         <SelectField v-model="days" :options="rangeOptions" />

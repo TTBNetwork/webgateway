@@ -74,7 +74,10 @@ onUnmounted(() => {
 <template>
   <div class="page">
     <header class="page-head">
-      <h2>{{ t('gateways.title') }}</h2>
+      <div>
+        <h2>{{ t('gateways.title') }}</h2>
+        <p class="page-subtitle">{{ t('gateways.subtitle') }}</p>
+      </div>
       <div class="page-actions">
         <ToggleSwitch
           v-model="showAll"
