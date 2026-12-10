@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-07（UTC），代码基线 `master` 的 `c10a13f`。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `c10a13f`（HEAD `9576c8f`）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -12,7 +12,11 @@
 - 最新提交：
 
 ```text
+9576c8f docs: record console switch and floating-label input
 c10a13f feat(dashboard): add sliding view switch and floating-label input
+f39cfdd fix(deps): update serde_json for RUSTSEC-2026-0659
+2c1ca5b feat(release): add one-command release and prod deploy script
+768f9a5 docs: record PDF preview policy and latest baseline
 d0ced06 fix(dashboard): allow same-origin PDF previews and harden HTML assets
 008e27f docs: add website console rules and refresh status baselines
 12993fe feat(dashboard): add standalone website console and file manager
@@ -29,7 +33,9 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- 本地 `master` 含 2026-12-07 的站点控制台提交；**尚未 push**，`origin/master` 仍停在 `6f8466c`。
+- `origin/master` = `f39cfdd`（含 2026-12-09 的 `scripts/release-prod.sh`/`docs/release.md` 与
+  `serde_json` RUSTSEC-2026-0659 修复）。
+- 本地领先 `origin/master` **2 个提交**（`c10a13f` 控制台 UI、`9576c8f` 文档），**尚未 push**。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
