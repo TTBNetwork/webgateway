@@ -6,7 +6,7 @@ import AppModal from '../components/AppModal.vue'
 import SelectField from '../components/SelectField.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
-import { api, type AccessLog, type LogFilters } from '../api'
+import { api, type AccessLog, type GeoLocation, type LogFilters } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatBytes, formatDate } from '../format'
 import { t } from '../i18n'
@@ -18,6 +18,7 @@ const limit = ref(50)
 const page = ref(1)
 const total = ref(0)
 const selected = ref<AccessLog | null>(null)
+const geoConfigured = ref<boolean | null>(null)
 
 // Draft filter inputs; applied on submit so typing does not fire a request per
 // keystroke. All filtering happens server-side (A-06).
@@ -45,6 +46,14 @@ const limitOptions = [
   { value: 100, label: '100' },
   { value: 200, label: '200' },
 ]
+
+function geoLabel(geo: GeoLocation | null): string {
+  if (!geo) return t('logs.geoUnknown')
+  const parts = [geo.country_name || geo.country, geo.province, geo.city].filter(
+    (part, index, all): part is string => Boolean(part) && all.indexOf(part) === index,
+  )
+  return parts.join(' · ') || t('logs.geoUnknown')
+}
 
 function headers(value: Record<string, unknown> | null): Array<[string, string]> {
   if (!value) return []
@@ -88,6 +97,7 @@ async function load(): Promise<void> {
     if (sequence !== loadSequence) return
     items.value = result.items
     total.value = result.total
+    geoConfigured.value = result.geo_configured
     if (items.value.length === 0 && page.value > 1) {
       page.value = 1
     }
@@ -157,6 +167,10 @@ function resetFilters(): void {
         </div>
       </div>
     </header>
+
+    <p v-if="geoConfigured === false" class="filter-note">
+      {{ t('logs.geoUnavailable') }}
+    </p>
 
     <form class="card log-filters" @submit.prevent="applyFilters">
       <div class="log-filter-head">
@@ -273,7 +287,10 @@ function resetFilters(): void {
                 <StatusBadge :status="item.status" />
                 <div class="muted small-text">{{ item.http_version }}</div>
               </td>
-              <td class="muted mono">{{ item.remote_addr }}</td>
+              <td>
+                <div class="mono">{{ item.remote_addr }}</div>
+                <div class="muted small-text">{{ geoLabel(item.geo) }}</div>
+              </td>
               <td class="muted mono small-text">
                 {{ formatBytes(item.request_size) }} /
                 {{ item.response_size === null ? '—' : formatBytes(item.response_size) }}
@@ -304,6 +321,10 @@ function resetFilters(): void {
         <div>
           <dt>{{ t('logs.remote') }}</dt>
           <dd class="mono">{{ selected.remote_addr }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('logs.geo') }}</dt>
+          <dd>{{ geoLabel(selected.geo) }}</dd>
         </div>
         <div>
           <dt>{{ t('logs.version') }}</dt>

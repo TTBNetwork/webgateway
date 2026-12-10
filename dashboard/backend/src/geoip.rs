@@ -71,19 +71,26 @@ pub fn configured() -> bool {
 /// Country plus (for China) the first-level province name used by the
 /// ECharts China map. Hong Kong, Macao and Taiwan are surfaced as their own
 /// map regions even though MaxMind stores them as separate country codes.
+/// Log rows also use the localized country/city fields.
 #[derive(Debug, Clone)]
 pub struct Region {
     pub country: String,
+    pub country_name: Option<String>,
     pub province: Option<String>,
+    pub city: Option<String>,
 }
 
 pub fn lookup_region(ip: IpAddr) -> Option<Region> {
     let geo = instance()?;
     let result = geo.reader.lookup(ip).ok()?;
-    let country = result
-        .country
+    let country_record = result.country.as_ref();
+    let country = country_record
         .and_then(|country| country.iso_code)?
         .to_string();
+    let country_name = country_record
+        .and_then(|country| country.names.as_ref())
+        .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
+        .map(str::to_string);
     let province = match country.as_str() {
         "CN" => result
             .subdivisions
@@ -96,7 +103,18 @@ pub fn lookup_region(ip: IpAddr) -> Option<Region> {
         "TW" => Some("台湾".to_string()),
         _ => None,
     };
-    Some(Region { country, province })
+    let city = result
+        .city
+        .as_ref()
+        .and_then(|city| city.names.as_ref())
+        .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
+        .map(str::to_string);
+    Some(Region {
+        country,
+        country_name,
+        province,
+        city,
+    })
 }
 
 /// GeoLite2 returns ISO 3166-2:CN codes (for example GD); ECharts' China

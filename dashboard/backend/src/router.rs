@@ -2090,12 +2090,26 @@ async fn logs(
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         total = row.try_get("total_count").map_err(internal)?;
+        let remote_addr: String = row.try_get("remote_addr").map_err(internal)?;
+        let geo = remote_addr
+            .parse::<std::net::IpAddr>()
+            .ok()
+            .and_then(crate::geoip::lookup_region)
+            .map(|region| {
+                json!({
+                    "country": region.country,
+                    "country_name": region.country_name,
+                    "province": region.province,
+                    "city": region.city,
+                })
+            });
         items.push(json!({
             "id": row.try_get::<String, _>("id").map_err(internal)?,
             "host": row.try_get::<String, _>("host").map_err(internal)?,
             "method": row.try_get::<String, _>("method").map_err(internal)?,
             "path": row.try_get::<String, _>("path").map_err(internal)?,
-            "remote_addr": row.try_get::<String, _>("remote_addr").map_err(internal)?,
+            "remote_addr": remote_addr,
+            "geo": geo,
             "http_version": row.try_get::<String, _>("http_version").map_err(internal)?,
             "website_id": row.try_get::<Option<String>, _>("website_id").map_err(internal)?,
             "request_headers": row
@@ -2120,6 +2134,7 @@ async fn logs(
         "total": total,
         "page": page,
         "page_size": page_size,
+        "geo_configured": crate::geoip::configured(),
     })))
 }
 

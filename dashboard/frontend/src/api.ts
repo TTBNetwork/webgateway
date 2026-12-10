@@ -194,12 +194,20 @@ export interface Gateway {
   online: boolean
 }
 
+export interface GeoLocation {
+  country: string
+  country_name: string | null
+  province: string | null
+  city: string | null
+}
+
 export interface AccessLog {
   id: string
   host: string
   method: string
   path: string
   remote_addr: string
+  geo: GeoLocation | null
   http_version: string
   website_id: string | null
   request_headers: Record<string, unknown> | null
@@ -525,7 +533,7 @@ export const api = {
     for (const [key, value] of optional) {
       if (value !== undefined && value !== '') params.set(key, String(value))
     }
-    return request<Paged<AccessLog>>('logs?' + params.toString())
+    return request<Paged<AccessLog> & { geo_configured: boolean }>('logs?' + params.toString())
   },
   auditLogs: (page: number, pageSize: number, filters: AuditFilters = {}) => {
     const params = new URLSearchParams({
