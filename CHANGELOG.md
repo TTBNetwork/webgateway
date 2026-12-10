@@ -1218,4 +1218,11 @@
 - 增加 OpenAPI 文档解析测试，防止路由增删后规范未同步。
 - 测试：dashboard 56、gateway 130、shared 34 + database_init 2 + stats_rollup 1；
   前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
-
+### 确认弹窗与悬浮提示（2026-12-10）
+- 新增全局确认服务 `confirmAction()` + `ConfirmHost`：所有删除/撤销/重置/回滚/放弃修改等
+  `window.confirm` 全部替换为项目内 `AppModal`，支持标题、危险色、确认/取消文案与异步结果。
+- 覆盖站点、证书、DNS、用户、TOTP 解绑、站点资源删除、历史回滚、未保存离开等操作。
+- `InfoTip` 改为 Teleport 到 body 的 fixed 气泡：按视口自动上下翻转、左右夹取、
+  箭头跟随触发点；不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 自动关闭。
+- 测试：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
+  shared 34 + 3 集成测试保持通过。

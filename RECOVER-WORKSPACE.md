@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `672bb7b`（HEAD 以 `git log` 为准）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `29fb90e`（HEAD 以 `git log` 为准）。
 > 生产已部署 `v0.1.0-preview.14`（面板视觉统一 + 受保护 OpenAPI）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+29fb90e feat(dashboard): replace native confirms and fix floating tooltips
 70ff092 docs: mark OpenAPI and contract test complete
 35e050c docs: record production preview.14 deployment
 acc47a9 docs: record panel consistency and OpenAPI contract
@@ -45,8 +46,8 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `70ff092`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.14`（= `acc47a9`），包含面板统一与受保护 OpenAPI。
+- `origin/master` = `70ff092`；本地 `29fb90e` 领先 1 个提交（确认弹窗/悬浮提示），尚未 push。
+- 生产环境已部署 `v0.1.0-preview.14`（= `acc47a9`）；`29fb90e` 计划发布 preview.15。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -274,6 +275,14 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   `GET /api/openapi.json` 编译期内嵌并经过登录/服务令牌授权。
 - 文档解析测试防止规范与路由脱节。
 
+### 4.8 确认弹窗与悬浮提示（2026-12-10）
+
+- 新增 `confirmAction()`（`src/confirm.ts`）+ `ConfirmHost`（全局 AppModal）：
+  所有 `window.confirm` 已替换，支持标题/危险色/确认取消文案/异步 Promise。
+- 覆盖站点、证书、DNS、用户、TOTP 解绑、资源删除、历史回滚、未保存离开。
+- `InfoTip` 改为 Teleport 到 body 的 fixed 气泡：视口内上下翻转、左右夹取、箭头跟随；
+  不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 关闭。
+
 ## 5. 关键文件
 
 网关：
@@ -305,6 +314,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - `dashboard/frontend/src/views/WebsiteConsoleView.vue`：独立控制台（配置/文件管理/历史）。
 - `dashboard/frontend/src/components/SwitchBar.vue`：滑动分段切换（控制台头部/同类视图）。
 - `dashboard/frontend/src/components/InputEdit.vue`：浮动标签输入（基础信息字段）。
+- `dashboard/frontend/src/confirm.ts` + `components/ConfirmHost.vue`：全局确认弹窗（AppModal）。
+- `dashboard/frontend/src/components/InfoTip.vue`：Teleport/fixed 悬浮说明，视口内翻转与夹取。
 - `dashboard/frontend/src/api.ts`、`i18n.ts`。
 
 迁移：

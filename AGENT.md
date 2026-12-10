@@ -65,3 +65,6 @@
    `SwitchBar` 切换“设置/移除”；不要回退到大弹窗或散落的普通 label 输入。
 9. **OpenAPI**：`dashboard/backend/openapi.json` 是接口契约的事实来源，新增/修改路由时必须同步；
    `GET /api/openapi.json` 必须经过登录/服务令牌授权，不能暴露为公开端点。
+10. **交互组件**：确认操作必须使用 `confirmAction()` + `ConfirmHost`（AppModal），禁止
+    `window.confirm`/`window.alert`；悬浮说明使用 `InfoTip`，其气泡必须 Teleport 到 body 并
+    按视口定位，不能退回父级 absolute，避免被 overflow/stacking context 裁剪。
