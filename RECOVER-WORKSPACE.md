@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+00f31ed docs: record production preview.15 deployment
 3c40158 docs: record confirm dialogs and tooltip fixes
 29fb90e feat(dashboard): replace native confirms and fix floating tooltips
 70ff092 docs: mark OpenAPI and contract test complete
@@ -47,7 +48,7 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `3c40158`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` = `00f31ed`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.15`（= `3c40158`），包含确认弹窗与悬浮提示修复。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
