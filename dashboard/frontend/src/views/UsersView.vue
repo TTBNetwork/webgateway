@@ -5,6 +5,7 @@ import AppModal from '../components/AppModal.vue'
 import EmptyState from '../components/EmptyState.vue'
 import SelectField from '../components/SelectField.vue'
 import { api, type UserSummary } from '../api'
+import { confirmAction } from '../confirm'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatDate } from '../format'
 import { t } from '../i18n'
@@ -77,7 +78,14 @@ async function updateRole(user: UserSummary, role: string): Promise<void> {
 }
 
 async function resetTotp(user: UserSummary): Promise<void> {
-  if (!window.confirm(t('users.resetConfirm', { username: user.username }))) return
+  if (
+    !(await confirmAction({
+      message: t('users.resetConfirm', { username: user.username }),
+      confirmLabel: t('users.resetTotp'),
+      danger: true,
+    }))
+  )
+    return
   error.value = ''
   try {
     const result = await api.resetUserTotp(user.id)
@@ -90,7 +98,14 @@ async function resetTotp(user: UserSummary): Promise<void> {
 }
 
 async function revoke(user: UserSummary): Promise<void> {
-  if (!window.confirm(t('users.revokeConfirm', { username: user.username }))) return
+  if (
+    !(await confirmAction({
+      message: t('users.revokeConfirm', { username: user.username }),
+      confirmLabel: t('users.revoke'),
+      danger: true,
+    }))
+  )
+    return
   error.value = ''
   try {
     await api.revokeUser(user.id)
@@ -101,7 +116,14 @@ async function revoke(user: UserSummary): Promise<void> {
 }
 
 async function remove(user: UserSummary): Promise<void> {
-  if (!window.confirm(t('users.deleteConfirm', { username: user.username }))) return
+  if (
+    !(await confirmAction({
+      message: t('users.deleteConfirm', { username: user.username }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
   error.value = ''
   try {
     await api.deleteUser(user.id)

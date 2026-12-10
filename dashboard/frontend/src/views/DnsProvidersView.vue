@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState.vue'
 import AppModal from '../components/AppModal.vue'
 import SelectField from '../components/SelectField.vue'
 import { api, type DnsProvider } from '../api'
+import { confirmAction } from '../confirm'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage } from '../format'
 import { t } from '../i18n'
@@ -83,7 +84,14 @@ async function submit(): Promise<void> {
 
 async function remove(item: DnsProvider): Promise<void> {
   const label = item.name || item.domains.join(', ') || item.id
-  if (!window.confirm(t('dns.deleteConfirm', { name: label }))) return
+  if (
+    !(await confirmAction({
+      message: t('dns.deleteConfirm', { name: label }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
   try {
     await api.deleteDnsProvider(item.id)
     notifySuccess(t('dns.deleted'))

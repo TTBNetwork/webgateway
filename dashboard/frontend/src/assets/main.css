@@ -2519,6 +2519,38 @@ body.modal-open {
   border-top: 1px solid var(--border);
 }
 
+.confirm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.confirm-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--panel-soft);
+}
+
+.confirm-icon.danger {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.confirm-message {
+  margin: 2px 0 0;
+  color: var(--text);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 /* ---------- toasts ---------- */
 .toast-stack {
   position: fixed;
@@ -2649,11 +2681,11 @@ body.modal-open {
 }
 
 .info-tip-bubble {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  z-index: 90;
-  width: min(320px, 76vw);
+  position: fixed;
+  z-index: 320;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
   padding: 8px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -2663,31 +2695,27 @@ body.modal-open {
   font-size: 12px;
   font-weight: 400;
   line-height: 1.55;
-  visibility: hidden;
-  opacity: 0;
-  transform: translateX(-50%) translateY(4px);
-  transition:
-    opacity 0.15s ease,
-    transform 0.15s ease,
-    visibility 0.15s;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  pointer-events: none;
 }
 
 .info-tip-bubble::after {
   position: absolute;
-  top: 100%;
-  left: 50%;
+  left: var(--tip-arrow, 50%);
   margin-left: -5px;
   border: 5px solid transparent;
-  border-top-color: var(--panel);
   content: '';
 }
 
-.info-tip:hover .info-tip-bubble,
-.info-tip:focus .info-tip-bubble,
-.info-tip:focus-within .info-tip-bubble {
-  visibility: visible;
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
+.info-tip-bubble.is-top::after {
+  top: 100%;
+  border-top-color: var(--panel);
+}
+
+.info-tip-bubble.is-bottom::after {
+  bottom: 100%;
+  border-bottom-color: var(--panel);
 }
 
 /* ---------- login ---------- */

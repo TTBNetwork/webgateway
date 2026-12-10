@@ -6,6 +6,7 @@ import EmptyState from '../components/EmptyState.vue'
 import SelectField from '../components/SelectField.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, type Certificate, type DnsProvider } from '../api'
+import { confirmAction } from '../confirm'
 import { usePolling } from '../composables/usePolling'
 import { daysUntil, errorMessage, formatDate, formatRelative } from '../format'
 import { t } from '../i18n'
@@ -192,7 +193,14 @@ async function reissue(item: Certificate): Promise<void> {
 }
 
 async function remove(item: Certificate): Promise<void> {
-  if (!window.confirm(t('certs.deleteConfirm'))) return
+  if (
+    !(await confirmAction({
+      message: t('certs.deleteConfirm'),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
   error.value = ''
   try {
     await api.deleteCertificate(item.id)

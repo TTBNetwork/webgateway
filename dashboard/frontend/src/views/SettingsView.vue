@@ -4,6 +4,7 @@ import AppIcon from '../components/AppIcon.vue'
 import AppModal from '../components/AppModal.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, type TotpBindResult, type TotpStatus } from '../api'
+import { confirmAction } from '../confirm'
 import { errorMessage, formatDate } from '../format'
 import { t, type MessageKey } from '../i18n'
 import { prefs } from '../prefs'
@@ -156,7 +157,14 @@ function closeBind(): void {
 }
 
 async function unbindTotp(): Promise<void> {
-  if (!window.confirm(t('settings.totpUnbind') + '?')) return
+  if (
+    !(await confirmAction({
+      message: t('settings.totpUnbindConfirm'),
+      confirmLabel: t('settings.totpUnbind'),
+      danger: true,
+    }))
+  )
+    return
   unbinding.value = true
   totpError.value = ''
   try {

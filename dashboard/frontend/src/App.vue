@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, watchEffect } from 'vue'
 import AppLayout from './layouts/AppLayout.vue'
+import ConfirmHost from './components/ConfirmHost.vue'
 import ToastHost from './components/ToastHost.vue'
 import LoginView from './views/LoginView.vue'
 import { api } from './api'
@@ -35,5 +36,6 @@ watchEffect(() => {
   </div>
   <LoginView v-else-if="showLogin" />
   <AppLayout v-else />
+  <ConfirmHost />
   <ToastHost />
 </template>

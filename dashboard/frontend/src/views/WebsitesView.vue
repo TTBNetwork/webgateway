@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import { api, type Website } from '../api'
+import { confirmAction } from '../confirm'
 import { usePolling } from '../composables/usePolling'
 import { errorMessage, formatBytes, formatNumber } from '../format'
 import { t } from '../i18n'
@@ -71,7 +72,14 @@ function removeFromMenu(item: Website, event: MouseEvent): void {
 }
 
 async function remove(item: Website): Promise<void> {
-  if (!window.confirm(t('websites.deleteConfirm', { name: item.name || item.id }))) return
+  if (
+    !(await confirmAction({
+      message: t('websites.deleteConfirm', { name: item.name || item.id }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
   error.value = ''
   try {
     await api.deleteWebsite(item.id)

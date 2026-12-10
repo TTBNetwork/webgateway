@@ -15,6 +15,7 @@ import {
   type WebsiteInput,
   type WebsiteVersion,
 } from '../api'
+import { confirmAction } from '../confirm'
 import { errorMessage, formatBytes, formatDateTime, formatNumber } from '../format'
 import { t } from '../i18n'
 import { navigate, route } from '../router'
@@ -501,13 +502,29 @@ async function loadSite(): Promise<void> {
   }
 }
 
-function goBack(): void {
-  if (dirty.value && !window.confirm(t('websites.discardConfirm'))) return
+async function goBack(): Promise<void> {
+  if (
+    dirty.value &&
+    !(await confirmAction({
+      message: t('websites.discardConfirm'),
+      confirmLabel: t('common.discardChanges'),
+      danger: true,
+    }))
+  )
+    return
   navigate('/websites')
 }
 
-function refreshSite(): void {
-  if (dirty.value && !window.confirm(t('websites.discardConfirm'))) return
+async function refreshSite(): Promise<void> {
+  if (
+    dirty.value &&
+    !(await confirmAction({
+      message: t('websites.discardConfirm'),
+      confirmLabel: t('common.discardChanges'),
+      danger: true,
+    }))
+  )
+    return
   void loadSite()
 }
 
@@ -915,7 +932,14 @@ function markPreviewImageError(): void {
 
 async function removeAsset(item: WebsiteAsset): Promise<void> {
   if (!site.value || !canWriteSites.value) return
-  if (!window.confirm(t('websites.assetDeleteConfirm', { path: item.path }))) return
+  if (
+    !(await confirmAction({
+      message: t('websites.assetDeleteConfirm', { path: item.path }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
   assetError.value = ''
   try {
     await api.deleteWebsiteAsset(site.value.id, item.path)
@@ -1143,7 +1167,14 @@ function goHistoryPage(delta: number): void {
 async function restoreVersion(version: WebsiteVersion): Promise<void> {
   if (!site.value || !canWriteSites.value) return
   const label = version.created_at ? formatDateTime(version.created_at) : version.id
-  if (!window.confirm(t('websites.historyRestoreConfirm', { time: label }))) return
+  if (
+    !(await confirmAction({
+      message: t('websites.historyRestoreConfirm', { time: label }),
+      confirmLabel: t('websites.historyRestore'),
+      danger: true,
+    }))
+  )
+    return
   restoringId.value = version.id
   historyError.value = ''
   try {
