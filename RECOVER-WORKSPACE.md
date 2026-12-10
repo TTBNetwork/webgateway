@@ -1,6 +1,6 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `c10a13f`（HEAD 以 `git log` 为准）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `b2fae5e`（HEAD 以 `git log` 为准）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -12,6 +12,9 @@
 - 最新提交：
 
 ```text
+b2fae5e feat(dashboard): add request header editor to site console
+e62116e docs: make recovery baseline HEAD-agnostic
+78c1354 docs: refresh baseline after release and security commits
 9576c8f docs: record console switch and floating-label input
 c10a13f feat(dashboard): add sliding view switch and floating-label input
 f39cfdd fix(deps): update serde_json for RUSTSEC-2026-0659
@@ -33,9 +36,10 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `f39cfdd`（含 2026-12-09 的 `scripts/release-prod.sh`/`docs/release.md` 与
-  `serde_json` RUSTSEC-2026-0659 修复）。
-- 本地领先 `origin/master` **2 个提交**（`c10a13f` 控制台 UI、`9576c8f` 文档），**尚未 push**。
+- `origin/master` = `e62116e`（已含 2026-12-09 release-prod 脚本/serde_json 修复与
+  2026-12-10 控制台 UI/文档）。
+- 本地领先 `origin/master` **1 个提交**（`b2fae5e` 请求头编辑器），**尚未 push**。
+- 生产环境已部署 `v0.1.0-preview.11`（= `e62116e`）；请求头编辑器尚未发布。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -102,6 +106,19 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   SIGHUP 改 `GATEWAY_ACCESS_LOG_FILE` 后日志切到新文件、恢复后切回；L2 `.objects/<sha256>`
   与 ETag 一致，临时启用某站点缓存验证 HIT → 删除配置项后条目/无引用 body 被回收
   （站点配置已还原）。
+
+### 2.1 生产环境（Docker）
+
+- 主机：`root@10.240.0.1`；目录 `/opt/webgateway`；`docker compose`（postgres/dashboard/gateway）。
+- 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
+  dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`。
+- 2026-12-10 已部署 `v0.1.0-preview.11`（tag `e62116e`）：
+  - image `webgateway:0.1.0-preview.11-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.11-20261210T105400Z`
+  - dashboard healthy、gateway healthy、`/health` 200、schema 12。
+- 生产 `.env` 含数据库/密钥，权限 0600；不要打印或覆盖。备份目录含 `db.dump` 与 `.env`。
+- 注意：compose 里有历史 orphan 容器 `webgateway-dashboard-frontend/backend`（部署脚本提示但未清理）；
+  不要在不确认的情况下 `--remove-orphans`。
 
 ## 3. 构建 / 测试命令
 
@@ -230,7 +247,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 - 站点列表只保留列表/搜索/新建/删除；点击站点进入 `/websites/{id}`，新建走 `/websites/new`。
 - 控制台三个视图由页面头部 `SwitchBar` 滑动分段控件切换：
-  - **配置**：基础信息（`InputEdit` 浮动标签输入）、后端匹配规则、路由重写、缓存、健康检查、静态托管、错误页；
+  - **配置**：基础信息（`InputEdit` 浮动标签输入）、后端匹配规则、路由重写、请求头
+    （`headers.set/remove`，`SwitchBar` 切换设置/移除）、缓存、健康检查、静态托管、错误页；
     左侧表单 + 右侧概览（ID/时间/后端数/资源占用），配置保存沿用 admin/service。
   - **文件管理**：目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
     下载/删除；16 MiB 配额复用 `website_assets`。暂不支持在线编辑/重命名/移动。

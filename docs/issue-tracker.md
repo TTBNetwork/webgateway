@@ -1,9 +1,9 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `c10a13f`；`origin/master` = `f39cfdd`（HEAD 以 `git log` 为准）。
-> 2026-12-09 的 `2c1ca5b`（release-prod 脚本）/`f39cfdd`（serde_json 安全更新）已在 origin。
-> 本地领先 origin 2 个提交（`c10a13f`、`9576c8f`），尚未 push。旧原型归档为 `v1`，
+> 代码基线：master `b2fae5e`；`origin/master` = `e62116e`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.11`（`e62116e`）；请求头编辑器 `b2fae5e` 尚未发布。
+> 本地领先 origin 1 个提交，尚未 push。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
 > 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
@@ -570,8 +570,9 @@
 
 > 滚动更新，最后更新 2026-12-10。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `c10a13f`（HEAD `9576c8f`；`origin/master` = `f39cfdd`，含 release-prod 脚本与
-  serde_json 安全更新）。站点控制台 + PDF 预览安全 + 滑动切换/浮动输入已完成；本地领先 2 个提交，未 push。
+- 主线：master `b2fae5e`（`origin/master` = `e62116e`）。站点控制台 + PDF 预览安全 +
+  滑动切换/浮动输入 + 请求头编辑器已完成；生产已部署 `v0.1.0-preview.11`（`e62116e`），
+  请求头编辑器尚未发布；本地领先 1 个提交，未 push。
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。
 - 测试：gateway 130、dashboard 54、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
@@ -685,6 +686,9 @@
   「配置 / 文件管理 / 历史」三个标签，配置页为左侧表单 + 右侧概览，保留未保存提示与离开确认。
 - **控制台交互**：页面头部使用 `SwitchBar` 滑动分段控件切换「配置/文件管理/历史」；
   基础信息字段使用 `InputEdit` 浮动标签输入（原 hint 保留为 title）。
+- **请求头编辑**：`config.headers.set/remove` 可视化编辑；`SwitchBar` 切换设置/移除，
+  `InputEdit` 编辑名称/值，支持 `$remote_addr`/`$scheme`/`$host`，可恢复默认四个头；
+  启用后不再自动补默认头，提交前校验名称、重复、设置/移除冲突与换行。
 - **单站点 API**：新增 `GET /api/websites/{id}`（任意已登录角色可读），只返回持久化配置与
   时间戳，不包含今日流量统计，供控制台直接打开/刷新；列表接口仍是统计数据的来源。
 - **文件管理**：目录过滤 + 路径搜索；上传单文件/整目录；文本、图片、PDF、音频、视频预览；
