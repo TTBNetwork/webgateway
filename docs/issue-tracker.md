@@ -1,9 +1,9 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `23260d7`；`origin/master` = `67d1dd7`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.13`（`67d1dd7`，含请求头编辑器与 API 校验）。
-> 工作区与 origin 同步。旧原型归档为 `v1`，
+> 代码基线：master `672bb7b`；`origin/master` = `67d1dd7`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.13`（`67d1dd7`）；`672bb7b`（面板统一 + OpenAPI）计划 preview.14。
+> 本地领先 origin 1 个提交。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
 > 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
@@ -570,11 +570,11 @@
 
 > 滚动更新，最后更新 2026-12-10。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `23260d7`（`origin/master` = `67d1dd7`）。站点控制台 + PDF 预览安全 +
-  滑动切换/浮动输入 + 请求头编辑器 + API 校验已完成；生产已部署 `v0.1.0-preview.13`
-  （`67d1dd7`）；工作区与 origin 同步。
+- 主线：master `672bb7b`（`origin/master` = `67d1dd7`）。站点控制台 + PDF 预览安全 +
+  滑动切换/浮动输入 + 请求头编辑器 + API 校验 + 面板统一/OpenAPI 已完成；
+  生产已部署 `v0.1.0-preview.13`（`67d1dd7`）；`672bb7b` 计划 preview.14。
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。
-- 测试：gateway 130、dashboard 55、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
+- 测试：gateway 130、dashboard 56、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；
   测试环境 `192.168.2.8` 健康检查 200、schema 12；2026-12-04 起使用生产数据只读副本验证。
@@ -697,8 +697,20 @@
   `X-Frame-Options: SAMEORIGIN`；上传的 HTML 资源仍走 deny-all CSP，避免同源脚本执行。
 - **权限**：配置保存沿用 admin/service；文件写入沿用 admin/service/user；view 只读。
 - **验证**：`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
-  `cargo test --workspace`（dashboard 55、gateway 130、shared 34 + 3 集成）通过；
+  `cargo test --workspace`（dashboard 56、gateway 130、shared 34 + 3 集成）通过；
   前端 `prettier`、`oxlint`、`eslint`、`vue-tsc`、`vite build` 通过。
   按维护者要求**未部署**到测试环境，运行时验证留待下次部署。
 - **文档/规则**：修正 `RECOVER-WORKSPACE.md` 基线、本节 U-17 与 §5 当前状态；
   `AGENT.md` 新增站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
+## 10. 2026-12-10 面板视觉统一 + OpenAPI
+
+- **页面头部统一**：概览、站点、证书、DNS、节点、访问情况、审计、用户、设置均使用
+  「标题 + 副标题 + page-actions」；站点卡片“打开”改为标准文本按钮。
+- **站点列表菜单**：三点菜单只保留删除，不再出现与独立页面重复的“编辑”入口。
+- **设置 API 文档**：新增「API 文档」分区，链接到受保护的 `/api/openapi.json`。
+- **OpenAPI 3.1**：`dashboard/backend/openapi.json` 覆盖 32 条路径，包含 cookie
+  `wg_session` 与 service bearer 两种安全方案；`GET /api/openapi.json` 经过常规登录/
+  服务令牌授权，编译期内嵌，文档解析测试防止规范与路由脱节。
+- **验证**：dashboard 56、gateway 130、shared 34 + 3 集成；前端 prettier/oxlint/eslint/
+  vue-tsc/vite build 通过。`672bb7b` 计划随 preview.14 发布。
+

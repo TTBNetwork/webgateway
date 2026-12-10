@@ -1200,8 +1200,22 @@
     上传的 HTML 资源仍走 deny-all CSP（不内嵌执行）。
   - 暂不支持在线编辑、重命名、移动（按维护者要求）。
 - 权限沿用原接口：配置保存 admin/service，文件写入 admin/service/user，view 只读。
-- 测试：dashboard 55、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
+- 测试：dashboard 56、gateway 130、shared 34 + database_init 2 + stats_rollup 1；`cargo fmt`、
   `clippy -D warnings` 通过；前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
 - 按维护者要求**未部署**测试环境；下次部署需同时更新 dashboard 二进制（新 API）和面板。
 - 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；
   `AGENT.md` 增加站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
+
+## 2026-12-10
+
+### 面板视觉统一与 OpenAPI（下一轮）
+- 页面头部统一为「标题 + 副标题 + page-actions」：概览、站点、证书、DNS、节点、访问情况、
+  审计日志、用户、设置都补齐副标题与操作区；站点卡片的“打开”改用标准文本按钮。
+- 站点列表三点菜单只保留删除，不再出现与页面编辑重复的“编辑”入口；点击标题/打开进入独立控制台。
+- 设置页新增「API 文档」分区，链接到受保护的 `/api/openapi.json`。
+- 新增 `GET /api/openapi.json`：需要 dashboard 会话或服务令牌；文档编译期内嵌
+  `dashboard/backend/openapi.json`，覆盖 32 条 API 路径与 cookie/bearer 两种安全方案。
+- 增加 OpenAPI 文档解析测试，防止路由增删后规范未同步。
+- 测试：dashboard 56、gateway 130、shared 34 + database_init 2 + stats_rollup 1；
+  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
+

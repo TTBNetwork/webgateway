@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `23260d7`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.13`（站点控制台/请求头编辑器 + API 校验）。
+> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `672bb7b`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.13`（站点控制台/请求头编辑器 + API 校验）；当前代码准备 preview.14。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -13,6 +13,8 @@
 - 最新提交：
 
 ```text
+672bb7b feat(dashboard): unify panel headers and publish protected OpenAPI spec
+effc7ca docs: record production preview.13 deployment
 67d1dd7 docs: record request header API validation
 23260d7 fix(dashboard): validate site request headers at the API boundary
 59b3ab9 docs: record request header editor and production preview.11
@@ -40,8 +42,8 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `67d1dd7`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.13`（= `67d1dd7`），包含请求头编辑器与 API 校验。
+- `origin/master` = `67d1dd7`；本地 `672bb7b` 领先 1 个提交（面板统一 + OpenAPI），尚未 push。
+- 生产环境已部署 `v0.1.0-preview.13`（= `67d1dd7`）；`672bb7b` 计划发布 preview.14。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -141,7 +143,7 @@ cargo test --workspace
 当前 master（946afd5 + 本文档提交）：
 
 - gateway **130** tests
-- dashboard **55** tests（含 DB-gated 集成测试）
+- dashboard **56** tests（含 DB-gated 集成测试）
 - shared **34** unit + **2** database_init + **1** stats
 - 前端：prettier / vue-tsc / oxlint / eslint / vite build 全通过
 
@@ -260,6 +262,15 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - 新增 `GET /api/websites/{id}`；只返回持久化配置与时间戳，列表接口继续提供今日统计。
 - 左侧一级菜单保持不变，仅站点菜单高亮与面包屑变化。
 
+### 4.7 面板视觉统一与 OpenAPI（2026-12-10）
+
+- 所有列表/设置页头部统一为「标题 + 副标题 + page-actions」；站点卡片“打开”使用标准文本按钮；
+  站点三点菜单只保留删除，不出现重复的“编辑”入口。
+- 设置页新增「API 文档」分区，链接受保护的 `/api/openapi.json`。
+- `dashboard/backend/openapi.json`（OpenAPI 3.1，32 条路径）为接口契约；路由
+  `GET /api/openapi.json` 编译期内嵌并经过登录/服务令牌授权。
+- 文档解析测试防止规范与路由脱节。
+
 ## 5. 关键文件
 
 网关：
@@ -277,7 +288,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 
 面板后端：
 
-- `dashboard/backend/src/websites.rs`：站点 CRUD、单站点读取、静态校验、版本/回滚。
+- `dashboard/backend/src/websites.rs`：站点 CRUD、单站点读取、静态/请求头校验、版本/回滚。
+- `dashboard/backend/openapi.json`：受保护的 OpenAPI 3.1 契约（32 条路径）。
 - `dashboard/backend/src/auth.rs`：登录、TOTP、JWT、RBAC。
 - `dashboard/backend/src/router.rs`：API 路由、审计中间件。
 - `dashboard/backend/src/assets.rs`：站点资源。
