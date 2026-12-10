@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+10da56f docs: record production preview.17 deployment
 ab718e2 docs: document hybrid China/global geolocation
 215e215 feat(dashboard): use ip2region for detailed China geolocation
 944b30e docs: record production preview.16 deployment
@@ -53,7 +54,7 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `ab718e2`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` = `10da56f`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.17`（`ab718e2`），中国城市详细 + 国外国家。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
