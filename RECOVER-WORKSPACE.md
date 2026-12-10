@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
 > 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `29fb90e`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.14`（面板视觉统一 + 受保护 OpenAPI）。
+> 生产已部署 `v0.1.0-preview.15`（确认弹窗 + 悬浮提示 + 面板统一/OpenAPI）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+3c40158 docs: record confirm dialogs and tooltip fixes
 29fb90e feat(dashboard): replace native confirms and fix floating tooltips
 70ff092 docs: mark OpenAPI and contract test complete
 35e050c docs: record production preview.14 deployment
@@ -46,8 +47,8 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `70ff092`；本地 `29fb90e` 领先 1 个提交（确认弹窗/悬浮提示），尚未 push。
-- 生产环境已部署 `v0.1.0-preview.14`（= `acc47a9`）；`29fb90e` 计划发布 preview.15。
+- `origin/master` = `3c40158`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- 生产环境已部署 `v0.1.0-preview.15`（= `3c40158`），包含确认弹窗与悬浮提示修复。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
 ## 2. 测试环境
@@ -120,12 +121,12 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 主机：`root@10.240.0.1`；目录 `/opt/webgateway`；`docker compose`（postgres/dashboard/gateway）。
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`。
-- 2026-12-10 已部署 `v0.1.0-preview.14`（tag `acc47a9`，面板统一 + 受保护 OpenAPI）：
-  - image `webgateway:0.1.0-preview.14-release`；备份
-    `/opt/webgateway/backup/release-0.1.0-preview.14-20261210T160828Z`
+- 2026-12-10 已部署 `v0.1.0-preview.15`（tag `3c40158`，确认弹窗 + 悬浮提示）：
+  - image `webgateway:0.1.0-preview.15-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.15-20261210T164458Z`
   - dashboard healthy、gateway healthy、`/health` 200、schema 12；面板资源
-    `assets/index-DDJtjUTQ.js`；未授权 `/api/openapi.json` 返回 401。
-  - 同日先前部署过 `v0.1.0-preview.13`（`67d1dd7`）、`preview.12`、`preview.11`。
+    `assets/index-6gWfrzQC.js`；未授权 `/api/openapi.json` 仍返回 401。
+  - 同日先前部署过 `preview.14`（`acc47a9`）、`preview.13`、`preview.12`、`preview.11`。
 - 生产 `.env` 含数据库/密钥，权限 0600；不要打印或覆盖。备份目录含 `db.dump` 与 `.env`。
 - 注意：compose 里有历史 orphan 容器 `webgateway-dashboard-frontend/backend`（部署脚本提示但未清理）；
   不要在不确认的情况下 `--remove-orphans`。
