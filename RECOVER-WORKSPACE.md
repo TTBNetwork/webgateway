@@ -13,6 +13,7 @@
 - 最新提交：
 
 ```text
+944b30e docs: record production preview.16 deployment
 9aeb992 docs: record log geolocation
 43121bc feat(dashboard): show client geolocation in access logs
 00f31ed docs: record production preview.15 deployment
@@ -50,7 +51,7 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `9aeb992`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` = `944b30e`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.16`（`9aeb992`），包含日志客户端地理位置。
 - 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
 
