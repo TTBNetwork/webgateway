@@ -1,9 +1,9 @@
 # WebGateway v2 — Features & Issue Tracker
 
 > 生成时间：2026-11-19；更新：2026-11-20、2026-12-03、2026-12-04、2026-12-07、2026-12-10
-> 代码基线：master `b2fae5e`；`origin/master` = `e62116e`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.11`（`e62116e`）；请求头编辑器 `b2fae5e` 尚未发布。
-> 本地领先 origin 1 个提交，尚未 push。旧原型归档为 `v1`，
+> 代码基线：master `b2fae5e`；`origin/master` = `59b3ab9`（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.12`（`59b3ab9`，含请求头编辑器）。
+> 工作区与 origin 同步。旧原型归档为 `v1`，
 > 早期 `feat/*` 分支仍未收敛（U-33）。
 > 验证环境：beta PostgreSQL（schema v12）、本地 E2E、GitHub Actions
 > 图例：✅ 已完成并验证；⚠️ 可用但有明确限制；❌ 未实现
@@ -570,9 +570,9 @@
 
 > 滚动更新，最后更新 2026-12-10。历史日期段落保留作为当时的验证记录，不要据此判断当前基线。
 
-- 主线：master `b2fae5e`（`origin/master` = `e62116e`）。站点控制台 + PDF 预览安全 +
-  滑动切换/浮动输入 + 请求头编辑器已完成；生产已部署 `v0.1.0-preview.11`（`e62116e`），
-  请求头编辑器尚未发布；本地领先 1 个提交，未 push。
+- 主线：master `b2fae5e`（`origin/master` = `59b3ab9`）。站点控制台 + PDF 预览安全 +
+  滑动切换/浮动输入 + 请求头编辑器已完成；生产已部署 `v0.1.0-preview.12`（`59b3ab9`）；
+  工作区与 origin 同步。
   早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。
 - 测试：gateway 130、dashboard 54、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
