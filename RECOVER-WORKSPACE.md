@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-11（UTC），代码基线 `master` 的 `8731fe3` + 未提交工作树（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.17`；测试环境已部署 2026-12-11 工作树（文件管理专项/GeoIP 运维/契约）。
+> 工作区恢复摘要。最后更新：2026-12-11（UTC），代码基线 `master` 的 `12476ef`（tag `v0.1.0-preview.18`）。
+> 生产已部署 `v0.1.0-preview.18`（文件管理专项/GeoIP 运维/契约）；测试环境同版本工作树。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -55,7 +55,7 @@ cb64632 chore: ignore the local deployment scratch directory
 ```
 
 - `origin/master` 与本地同步（以 `git log` 为准；仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.17`（`ab718e2`），中国城市详细 + 国外国家。
+- 生产环境已部署 `v0.1.0-preview.18`（`12476ef`），中国城市详细 + 国外国家 + 文件管理专项 + GeoIP 运维/契约。
 - feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
   tag；规则见 `docs/branch-strategy.md`（U-33）。
 
@@ -135,17 +135,23 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 主机：`root@10.240.0.1`；目录 `/opt/webgateway`；`docker compose`（postgres/dashboard/gateway）。
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`。
-- 2026-12-10 已部署 `v0.1.0-preview.17`（tag `ab718e2`，中国城市详细 + 国外国家）：
-  - image `webgateway:0.1.0-preview.17-release`；备份
-    `/opt/webgateway/backup/release-0.1.0-preview.17-20261210T195746Z`
+- **2026-12-11 已部署 `v0.1.0-preview.18`（tag `12476ef`）**：
+  - image `webgateway:0.1.0-preview.18-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.18-20261211T141314Z`
   - dashboard healthy、gateway healthy、`/health` 200、schema 12；面板资源
-    `assets/index-BYlMDrOq.js`；未授权 `/api/openapi.json` 仍返回 401。
-  - 生产 `data/geoip/` 已放置 `ip2region_v4.xdb` / `ip2region_v6.xdb`，授权日志实测
-    中国 IP 返回省/市/ISP。
-  - 同日先前部署过 `preview.16`（`9aeb992`）、`preview.15`、`preview.14`、`preview.13`、`preview.12`、`preview.11`。
+    `assets/index-WL0VyecK.js`；新文件管理/导航守卫/日志 geo 已生效。
+  - GeoIP：`/opt/webgateway/assets/ipdb/` 同时有 `dbip-country-lite.mmdb`（使用中）、
+    `dbip-city-lite.mmdb`、`ip2region_v4/v6.xdb`；`.env` 的 `GEOIP_MMDB` 指向 country，
+    `/api/logs` 返回 `geo_source=ip2region+mmdb`、`geo_database_date=2026-12-11`；
+    dashboard RSS 约 57 MB。
+  - 发布时 GitHub Release 资源下载在本机/生产都超时（SSL EOF/极慢），因此用本地
+    `scripts/package-release.sh --version 0.1.0-preview.18` 生成等价归档，手动上传到
+    `/opt/webgateway/build-prod/` 并执行 release 脚本中的远端部署段；image/VERSION 校验通过。
+  - 历史 orphan 容器 `webgateway-dashboard-frontend/backend` 已于 2026-12-11 备份 inspect 后删除；
+    `webgateway_v1` 项目的 `webgateway-gateway`/`webgateway-pg` 保留。
 - 生产 `.env` 含数据库/密钥，权限 0600；不要打印或覆盖。备份目录含 `db.dump` 与 `.env`。
-- 注意：compose 里有历史 orphan 容器 `webgateway-dashboard-frontend/backend`（部署脚本提示但未清理）；
-  不要在不确认的情况下 `--remove-orphans`。
+- 先前部署过 `preview.17`（`ab718e2`）、`preview.16`、`preview.15`、`preview.14`、`preview.13`、
+  `preview.12`、`preview.11`。
 
 ## 3. 构建 / 测试命令
 

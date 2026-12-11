@@ -758,4 +758,7 @@
 - **环境**：生产两个已退出的旧 dashboard 容器已备份 inspect 后删除；`webgateway_v1` 的
   `webgateway-gateway`/`webgateway-pg` 保留。生产只读浏览器 smoke 通过。
 - **验证**：dashboard 61、gateway 130、shared 34 + 3 集成；cargo fmt/clippy 通过；
-  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；测试环境部署后复跑 smoke（见部署记录）。
+  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；测试环境部署后复跑 smoke。
+- **发布**：commit `12476ef`，tag `v0.1.0-preview.18`；生产已部署
+  `webgateway:0.1.0-preview.18-release`，备份 `release-0.1.0-preview.18-20261211T141314Z`；
+  生产浏览器 smoke 通过；GeoIP country + xdb，RSS 约 57 MB。

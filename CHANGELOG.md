@@ -1255,6 +1255,19 @@
   `If-None-Match: *` 冲突 409 → 正确 ETag 保存 → 移动 → 复制 → 列表 → 批量删除 →
   删除站点；全部通过并清理临时数据。
 
+### 生产 preview.18 发布（2026-12-11）
+- 提交 `12476ef`，tag `v0.1.0-preview.18`；CI（master 与 tag）通过，GitHub Release 产出
+  `webgateway-linux-amd64.tar.gz`。
+- 生产 image `webgateway:0.1.0-preview.18-release`；备份
+  `/opt/webgateway/backup/release-0.1.0-preview.18-20261211T141314Z`；dashboard 重建、
+  gateway 热更新、`/health` 200/schema 12；面板 `assets/index-WL0VyecK.js`。
+- 生产 GeoIP 切到 DB-IP country 2026-12 + ip2region xdb；`geo_source=ip2region+mmdb`、
+  `geo_database_date=2026-12-11`；dashboard RSS 约 57 MB。
+- 生产浏览器 smoke 通过（登录/概览/站点/控制台三视图/文件管理面包屑/日志/设置，0 页面错误）。
+- 发布时 GitHub Release 资源下载在本机与生产均超时（SSL EOF/极慢）；改用本地
+  `package-release.sh --version 0.1.0-preview.18` 生成等价归档，上传后执行 release 脚本的
+  远端部署段；镜像 `/app/VERSION` 与归档 `VERSION` 均校验为 `0.1.0-preview.18`。
+
 ## 2026-12-10
 
 ### 面板视觉统一与 OpenAPI（下一轮）
