@@ -54,7 +54,7 @@ cb64632 chore: ignore the local deployment scratch directory
 4f19219 docs: record the merged master baseline
 ```
 
-- `origin/master` = `10da56f`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
+- `origin/master` 与本地同步（以 `git log` 为准；仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.17`（`ab718e2`），中国城市详细 + 国外国家。
 - feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
   tag；规则见 `docs/branch-strategy.md`（U-33）。
