@@ -180,7 +180,9 @@
 
 - U-31 CI 中跑真实 E2E（DB 已接入；HTTP/2/3、WS、gRPC 仍仅本地）
 - U-32 cargo audit / 依赖安全扫描（已实现 2026-12-04：CI `dependency-audit` job + `cargo audit` + `pnpm audit --prod`；hickory 0.26/url 2.5.9/curve25519 5.1.0/pin-project-lite 0.2.19 升级，PEM 改用 rustls-pki-types）
-- U-33 分支合并策略：当前 13 个 feature 分支逐层堆叠，main 未集成
+- U-33 分支收敛/合并策略（已解决，2026-12-10）：9 个 feature 分支已清理，map 分支内容已由
+  `1bfe02d` 落地并打 `archive/feat/dashboard-map-qps-site`；保留 `master`/`v1`。规则见
+  `docs/branch-strategy.md`，审计用 `scripts/branch-audit.sh`。
 - U-34 PostgreSQL 18 beta + uint128 扩展的生产兼容性方案
 
 ---
@@ -574,7 +576,8 @@
   滑动切换/浮动输入 + 请求头编辑器 + API 校验 + 面板统一/OpenAPI + 确认弹窗/悬浮提示 +
   日志地理位置（中国城市详细）已完成；生产已部署 `v0.1.0-preview.17`（`ab718e2`）；
   工作区与 origin 同步。
-  早期 `feat/*` 分支仍在本地/远端，尚未收敛（U-33）。
+  分支已收敛（U-33）：仅保留 `master`、`v1` 与归档 tag，规则见
+  `docs/branch-strategy.md`。
 - 测试：gateway 130、dashboard 59、shared 34 + 3 集成（含 crypto、stats 回填/分区回收、rewrite 规则）；
   前端 format/lint/type-check/build 通过
 - 数据库：schema v12（0008 面板跟进、0009 审计日志、0010 站点资源、0011 TOTP pending、0012 站点版本）；

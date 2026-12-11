@@ -56,7 +56,8 @@ cb64632 chore: ignore the local deployment scratch directory
 
 - `origin/master` = `10da56f`；本地与 origin 同步（仅 `CURRENT_SUMMARY.md` 未跟踪）。
 - 生产环境已部署 `v0.1.0-preview.17`（`ab718e2`），中国城市详细 + 国外国家。
-- 早期 `feat/*` 分支仍保留在本地/远端，未再合并进 master（U-33）。
+- feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
+  tag；规则见 `docs/branch-strategy.md`（U-33）。
 
 ## 2. 测试环境
 
@@ -371,7 +372,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 ### 6.2 小债 / Bug
 
 - **U-10**：外置 nginx 托管面板时需自行配安全头。
-- **U-33**：约 10 个 feature 分支未合并 master。
+- **U-33**：已收敛（2026-12-10）；仅保留 master/v1，map 分支归档为
+  `archive/feat/dashboard-map-qps-site`。
 
 ### 6.3 已实现项的边界
 

@@ -1237,3 +1237,10 @@
   数据文件不随仓库分发（ip2region Apache/MIT，MMDB 按各自许可）。
 - 测试：dashboard **59**、gateway 130、shared 34 + 3 集成；前端
   prettier/oxlint/eslint/vue-tsc/vite build 通过。
+
+### 分支收敛与合并策略（2026-12-10）
+- 清理 9 个历史 feature 分支（本地/远端）；`feat/dashboard-map-qps-site` 的内容已由
+  `1bfe02d` squash 落地，分支 tip 保留为 `archive/feat/dashboard-map-qps-site` tag。
+- 现仅保留 `master`、冻结的 `v1` 与归档 tag；新增 `docs/branch-strategy.md` 和
+  `scripts/branch-audit.sh`，统一 squash merge、合并即删、已落地分支先归档的规则。
+- U-33 标记为完成。

@@ -71,3 +71,6 @@
 11. **日志地理**：访问日志地理位置在查询时解析，不写回日志表。中国地址用 ip2region
     xdb 返回省/市/ISP；非中国地址只返回国家（MMDB 兜底），避免不准确的城市；数据库
     缺失时返回 `geo_configured=false` 并显示未知位置。
+12. **分支策略**：`master` 是唯一集成分支，`v1` 冻结；feature 分支从最新 master 创建、
+    squash merge、合并后立即删除；已落地但非祖先的分支先打 `archive/<branch>` tag。
+    发布前运行 `scripts/branch-audit.sh`，详见 `docs/branch-strategy.md`。
