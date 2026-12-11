@@ -1267,6 +1267,8 @@
 - 发布时 GitHub Release 资源下载在本机与生产均超时（SSL EOF/极慢）；改用本地
   `package-release.sh --version 0.1.0-preview.18` 生成等价归档，上传后执行 release 脚本的
   远端部署段；镜像 `/app/VERSION` 与归档 `VERSION` 均校验为 `0.1.0-preview.18`。
+- `release-prod.sh` 新增 `--asset PATH` / `RELEASE_ASSET`，可直接复用本地
+  `package-release.sh` 归档（仍校验 sha256 与 VERSION），避免 Release 资源不可达时卡住。
 
 ## 2026-12-10
 

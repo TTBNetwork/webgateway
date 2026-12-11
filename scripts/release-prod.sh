@@ -37,6 +37,7 @@ BASE_IMAGE=${BASE_IMAGE:-ghcr.milu.moe/ttbnetwork/webgateway/dashboard-backend:l
 CA_IMAGE=${CA_IMAGE:-ghcr.1ms.run/ttbnetwork/webgateway:sha-ee1d81e}
 RELEASE_TIMEOUT=${RELEASE_TIMEOUT:-1200}
 GITHUB_TOKEN=${GITHUB_TOKEN:-}
+RELEASE_ASSET=${RELEASE_ASSET:-}
 
 VERSION=""
 RELEASE_ONLY=0
@@ -81,12 +82,13 @@ Options:
   --base-image IMAGE   Docker runtime base image on production
   --ca-image IMAGE     image containing /etc/ssl/certs/ca-certificates.crt
   --timeout SECONDS    release workflow timeout (default 1200)
+  --asset PATH         use a locally built release archive instead of downloading
   --dry-run            validate and print the plan without changing anything
   --yes, -y            do not ask for confirmation
   -h, --help           show this help
 
 Environment overrides: REPO, PROD_HOST, PROD_DIR, SSH_KEY, SSH_OPTS,
-BASE_IMAGE, CA_IMAGE, RELEASE_TIMEOUT, GITHUB_TOKEN.
+BASE_IMAGE, CA_IMAGE, RELEASE_TIMEOUT, GITHUB_TOKEN, RELEASE_ASSET.
 
 Examples:
   scripts/release-prod.sh 0.1.0-preview.11
@@ -128,6 +130,11 @@ while (($#)); do
     --timeout)
       [[ $# -ge 2 ]] || die "--timeout needs a value"
       RELEASE_TIMEOUT=$2
+      shift
+      ;;
+    --asset)
+      [[ $# -ge 2 ]] || die "--asset needs a value"
+      RELEASE_ASSET=$2
       shift
       ;;
     --dry-run) DRY_RUN=1 ;;
@@ -285,13 +292,25 @@ download_release_asset() {
   ASSET_DIR="$ROOT_DIR/.work/releases/$TAG"
   rm -rf -- "$ASSET_DIR"
   mkdir -p "$ASSET_DIR"
-  log "downloading release assets for $TAG"
-  local base="https://github.com/$REPO/releases/download/$TAG"
-  curl -fsSL --retry 3 --retry-delay 2 -o "$ASSET_DIR/webgateway-linux-amd64.tar.gz" \
-    "$base/webgateway-linux-amd64.tar.gz"
-  curl -fsSL --retry 3 --retry-delay 2 -o "$ASSET_DIR/webgateway-linux-amd64.tar.gz.sha256" \
-    "$base/webgateway-linux-amd64.tar.gz.sha256"
-  (cd "$ASSET_DIR" && sha256sum -c webgateway-linux-amd64.tar.gz.sha256)
+  if [[ -n "$RELEASE_ASSET" ]]; then
+    # GitHub release assets can be unreachable from some hosts; the archive
+    # built locally from the same commit is an equivalent deploy input.
+    [[ -f "$RELEASE_ASSET" ]] || die "release asset not found: $RELEASE_ASSET"
+    log "using local release asset $RELEASE_ASSET"
+    cp -f -- "$RELEASE_ASSET" "$ASSET_DIR/webgateway-linux-amd64.tar.gz"
+    if [[ -f "$RELEASE_ASSET.sha256" ]]; then
+      cp -f -- "$RELEASE_ASSET.sha256" "$ASSET_DIR/webgateway-linux-amd64.tar.gz.sha256"
+      (cd "$ASSET_DIR" && sha256sum -c webgateway-linux-amd64.tar.gz.sha256)
+    fi
+  else
+    log "downloading release assets for $TAG"
+    local base="https://github.com/$REPO/releases/download/$TAG"
+    curl -fsSL --retry 3 --retry-delay 2 -o "$ASSET_DIR/webgateway-linux-amd64.tar.gz" \
+      "$base/webgateway-linux-amd64.tar.gz"
+    curl -fsSL --retry 3 --retry-delay 2 -o "$ASSET_DIR/webgateway-linux-amd64.tar.gz.sha256" \
+      "$base/webgateway-linux-amd64.tar.gz.sha256"
+    (cd "$ASSET_DIR" && sha256sum -c webgateway-linux-amd64.tar.gz.sha256)
+  fi
   local archived
   archived=$(tar -xOf "$ASSET_DIR/webgateway-linux-amd64.tar.gz" ./VERSION)
   [[ "$archived" == "$VERSION" ]] \

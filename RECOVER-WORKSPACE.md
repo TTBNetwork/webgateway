@@ -134,7 +134,8 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 
 - 主机：`root@10.240.0.1`；目录 `/opt/webgateway`；`docker compose`（postgres/dashboard/gateway）。
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
-  dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`。
+  dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`；
+  资源下载不可达时用 `--asset release/webgateway-linux-amd64.tar.gz` 复用本地归档。
 - **2026-12-11 已部署 `v0.1.0-preview.18`（tag `12476ef`）**：
   - image `webgateway:0.1.0-preview.18-release`；备份
     `/opt/webgateway/backup/release-0.1.0-preview.18-20261211T141314Z`
