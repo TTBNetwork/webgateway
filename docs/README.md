@@ -6,6 +6,8 @@
 | [release.md](release.md) | 发布流程：版本/tag、检查清单、GitHub Release、镜像标签 |
 | [database.md](database.md) | 数据库 schema、迁移、统计聚合与保留期 |
 | [gateway.md](gateway.md) | 网关生命周期、路由、协议、缓存、限流、指标 |
+| [geoip.md](geoip.md) | GeoIP 数据源、更新脚本、回退、内存与许可 |
+| [smoke-testing.md](smoke-testing.md) | 浏览器 smoke：TOTP 登录、控制台、日志、截图 |
 | [certificates.md](certificates.md) | 证书上传、ACME 签发、DNS provider 与 acmex 补丁 |
 | [e2e-realtime.md](e2e-realtime.md) | Nezha gRPC / MCSManager WebSocket 联调记录 |
 | [features.md](features.md) | 新增 Features 规划：静态托管/Worker、WAF/CC/CVE、媒体转发与现状对照 |

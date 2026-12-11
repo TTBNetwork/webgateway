@@ -15,111 +15,184 @@
 
 use std::{net::IpAddr, path::PathBuf, sync::OnceLock};
 
-use geoip2::{City, Reader};
+use geoip2::{City, Country, Reader};
+
+/// DB-IP/GeoLite2 ship City and Country database types; the same file parses
+/// with exactly one reader type. The dashboard only needs country data outside
+/// China (city detail comes from ip2region), so a country-only DB is enough.
+enum MmdbReader {
+    City(Reader<'static, City<'static>>),
+    Country(Reader<'static, Country<'static>>),
+}
 
 pub struct GeoIp {
-    reader: Option<Reader<'static, City<'static>>>,
+    reader: Option<MmdbReader>,
     // Keeps the leaked mmdb bytes conceptually owned by this instance.
     _mmdb: Option<&'static [u8]>,
     xdb_v4: Option<Vec<u8>>,
     xdb_v6: Option<Vec<u8>>,
+    mmdb_path: Option<PathBuf>,
+    xdb_v4_path: Option<PathBuf>,
+    xdb_v6_path: Option<PathBuf>,
 }
 
 static INSTANCE: OnceLock<Option<GeoIp>> = OnceLock::new();
 
-fn database_path() -> Option<PathBuf> {
+/// Candidate MMDB paths, in priority order: the explicit environment
+/// variable first, then the conventional development and production paths.
+/// Returning every candidate lets an explicitly configured but missing or
+/// corrupt file fall through to the defaults instead of silently disabling
+/// geolocation.
+fn mmdb_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     if let Some(value) = std::env::var_os("GEOIP_MMDB").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(value));
+        paths.push(PathBuf::from(value));
     }
     // Keep v1's database usable without extra setup in this monorepo, while
-    // production deployments should still set GEOIP_MMDB explicitly.
-    [
-        "data/geoip/GeoLite2-City.mmdb",
-        "data/geoip/dbip-city-lite.mmdb",
-        "assets/ipdb/GeoLite2-City.mmdb",
-        "assets/ipdb/dbip-city-lite.mmdb",
-        "old_project/webgateway/dashboard/backend/assets/ipdb/GeoLite2-City.mmdb",
-        "/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb",
-        "/opt/webgateway/assets/ipdb/dbip-city-lite.mmdb",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|candidate| candidate.is_file())
+    // production deployments usually set GEOIP_MMDB explicitly.
+    paths.extend(
+        [
+            // Country-only DB-IP is enough for non-China lookups and keeps the
+            // dashboard RSS low; the city DB (or GeoLite2) is the fallback.
+            "data/geoip/dbip-country-lite.mmdb",
+            "data/geoip/dbip-city-lite.mmdb",
+            "data/geoip/GeoLite2-City.mmdb",
+            "assets/ipdb/dbip-country-lite.mmdb",
+            "assets/ipdb/dbip-city-lite.mmdb",
+            "assets/ipdb/GeoLite2-City.mmdb",
+            "old_project/webgateway/dashboard/backend/assets/ipdb/GeoLite2-City.mmdb",
+            "/opt/webgateway/assets/ipdb/dbip-country-lite.mmdb",
+            "/opt/webgateway/assets/ipdb/dbip-city-lite.mmdb",
+            "/opt/webgateway/assets/ipdb/GeoLite2-City.mmdb",
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
+    dedupe(paths)
 }
 
-fn xdb_path(v6: bool) -> Option<PathBuf> {
+/// Candidate ip2region xdb paths for the requested IP version.
+fn xdb_candidates(v6: bool) -> Vec<PathBuf> {
+    let env = if v6 {
+        "IP2REGION_XDB_V6"
+    } else {
+        "IP2REGION_XDB"
+    };
+    let name = if v6 {
+        "ip2region_v6.xdb"
+    } else {
+        "ip2region_v4.xdb"
+    };
+    let mut paths = Vec::new();
+    if let Some(value) = std::env::var_os(env).filter(|value| !value.is_empty()) {
+        paths.push(PathBuf::from(value));
+    }
+    paths.extend(
+        [
+            format!("data/geoip/{name}"),
+            format!("assets/ipdb/{name}"),
+            format!("/opt/webgateway/assets/ipdb/{name}"),
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
+    dedupe(paths)
+}
+
+fn dedupe(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !unique.iter().any(|existing| existing == &path) {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+fn load_mmdb() -> Option<(MmdbReader, &'static [u8], PathBuf)> {
+    if let Some(value) = std::env::var_os("GEOIP_MMDB").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(value);
+        if !path.is_file() {
+            tracing::warn!(
+                path = %path.display(),
+                "GEOIP_MMDB does not exist; falling back to the default search paths"
+            );
+        }
+    }
+    for path in mmdb_candidates() {
+        if !path.is_file() {
+            continue;
+        }
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = ?error, "GEOIP_MMDB could not be read");
+                continue;
+            }
+        };
+        let leaked: &'static [u8] = Box::leak(data.into_boxed_slice());
+        if let Ok(reader) = Reader::<City>::from_bytes(leaked) {
+            tracing::info!(path = %path.display(), "GeoIP city mmdb database loaded");
+            return Some((MmdbReader::City(reader), leaked, path));
+        }
+        match Reader::<Country>::from_bytes(leaked) {
+            Ok(reader) => {
+                tracing::info!(path = %path.display(), "GeoIP country mmdb database loaded");
+                return Some((MmdbReader::Country(reader), leaked, path));
+            }
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = ?error, "GEOIP_MMDB is not a valid MaxMind/DB-IP database");
+            }
+        }
+    }
+    None
+}
+
+fn load_xdb(v6: bool) -> Option<(Vec<u8>, PathBuf)> {
     let env = if v6 {
         "IP2REGION_XDB_V6"
     } else {
         "IP2REGION_XDB"
     };
     if let Some(value) = std::env::var_os(env).filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(value));
+        let path = PathBuf::from(value);
+        if !path.is_file() {
+            tracing::warn!(
+                path = %path.display(),
+                "configured ip2region xdb does not exist; falling back to the default search paths"
+            );
+        }
     }
-    let name = if v6 {
-        "ip2region_v6.xdb"
-    } else {
-        "ip2region_v4.xdb"
-    };
-    [
-        format!("data/geoip/{name}"),
-        format!("assets/ipdb/{name}"),
-        format!("/opt/webgateway/assets/ipdb/{name}"),
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|candidate| candidate.is_file())
-}
-
-fn load_mmdb() -> Option<(Reader<'static, City<'static>>, &'static [u8])> {
-    let path = database_path()?;
-    let data = match std::fs::read(&path) {
-        Ok(data) => data,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), error = ?error, "GEOIP_MMDB could not be read");
-            return None;
-        }
-    };
-    let leaked: &'static [u8] = Box::leak(data.into_boxed_slice());
-    let reader = match Reader::<City>::from_bytes(leaked) {
-        Ok(reader) => reader,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), error = ?error, "GEOIP_MMDB is not a valid MaxMind/DB-IP database");
-            return None;
-        }
-    };
-    tracing::info!(path = %path.display(), "GeoIP mmdb database loaded");
-    Some((reader, leaked))
-}
-
-fn load_xdb(v6: bool) -> Option<Vec<u8>> {
-    let path = xdb_path(v6)?;
-    let data = match xdb_parse::load_file(path.clone()) {
-        Ok(data) => data,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), error = ?error, "ip2region xdb could not be read");
-            return None;
-        }
-    };
     let expected = if v6 {
         xdb_parse::IpVersion::V6
     } else {
         xdb_parse::IpVersion::V4
     };
-    match xdb_parse::detect_version(&data) {
-        Ok(version) if version == expected => {
-            tracing::info!(path = %path.display(), "ip2region xdb loaded");
-            Some(data)
+    for path in xdb_candidates(v6) {
+        if !path.is_file() {
+            continue;
         }
-        Ok(_) => {
-            tracing::warn!(path = %path.display(), "ip2region xdb has an unexpected IP version");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(path = %path.display(), error = ?error, "ip2region xdb is invalid");
-            None
+        let data = match xdb_parse::load_file(path.clone()) {
+            Ok(data) => data,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = ?error, "ip2region xdb could not be read");
+                continue;
+            }
+        };
+        match xdb_parse::detect_version(&data) {
+            Ok(version) if version == expected => {
+                tracing::info!(path = %path.display(), "ip2region xdb loaded");
+                return Some((data, path));
+            }
+            Ok(_) => {
+                tracing::warn!(path = %path.display(), "ip2region xdb has an unexpected IP version");
+            }
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = ?error, "ip2region xdb is invalid");
+            }
         }
     }
+    None
 }
 
 fn load() -> Option<GeoIp> {
@@ -130,8 +203,16 @@ fn load() -> Option<GeoIp> {
         tracing::warn!("no GeoIP database configured");
         return None;
     }
-    let (reader, _mmdb) = match mmdb {
-        Some((reader, data)) => (Some(reader), Some(data)),
+    let (reader, _mmdb, mmdb_path) = match mmdb {
+        Some((reader, data, path)) => (Some(reader), Some(data), Some(path)),
+        None => (None, None, None),
+    };
+    let (xdb_v4, xdb_v4_path) = match xdb_v4 {
+        Some((data, path)) => (Some(data), Some(path)),
+        None => (None, None),
+    };
+    let (xdb_v6, xdb_v6_path) = match xdb_v6 {
+        Some((data, path)) => (Some(data), Some(path)),
         None => (None, None),
     };
     Some(GeoIp {
@@ -139,6 +220,9 @@ fn load() -> Option<GeoIp> {
         _mmdb,
         xdb_v4,
         xdb_v6,
+        mmdb_path,
+        xdb_v4_path,
+        xdb_v6_path,
     })
 }
 
@@ -146,8 +230,70 @@ fn instance() -> Option<&'static GeoIp> {
     INSTANCE.get_or_init(load).as_ref()
 }
 
-pub fn configured() -> bool {
-    instance().is_some()
+/// Public description of the loaded geolocation data. The API surfaces it so
+/// operators can tell which provider is in use and how old the data is without
+/// reading server logs.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GeoStatus {
+    pub configured: bool,
+    pub source: Option<String>,
+    pub database_date: Option<String>,
+    pub mmdb: Option<String>,
+    pub xdb_v4: Option<String>,
+    pub xdb_v6: Option<String>,
+}
+
+/// Report the loaded provider mix plus the newest database modification date
+/// (UTC, YYYY-MM-DD). Always serializable, including when nothing is loaded.
+pub fn status() -> GeoStatus {
+    let Some(geo) = instance() else {
+        return GeoStatus {
+            configured: false,
+            source: None,
+            database_date: None,
+            mmdb: None,
+            xdb_v4: None,
+            xdb_v6: None,
+        };
+    };
+    let has_ip2region = geo.xdb_v4.is_some() || geo.xdb_v6.is_some();
+    let has_mmdb = geo.reader.is_some();
+    let source = match (has_ip2region, has_mmdb) {
+        (true, true) => Some("ip2region+mmdb".to_string()),
+        (true, false) => Some("ip2region".to_string()),
+        (false, true) => Some("mmdb".to_string()),
+        (false, false) => None,
+    };
+    let database_date = [
+        geo.mmdb_path.as_ref(),
+        geo.xdb_v4_path.as_ref(),
+        geo.xdb_v6_path.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|path| std::fs::metadata(path).ok()?.modified().ok())
+    .max()
+    .and_then(|modified| {
+        let timestamp = jiff::Timestamp::try_from(modified).ok()?;
+        Some(timestamp.strftime("%Y-%m-%d").to_string())
+    });
+    GeoStatus {
+        configured: true,
+        source,
+        database_date,
+        mmdb: geo
+            .mmdb_path
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        xdb_v4: geo
+            .xdb_v4_path
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        xdb_v6: geo
+            .xdb_v6_path
+            .as_ref()
+            .map(|path| path.display().to_string()),
+    }
 }
 
 /// Country plus (for China) the first-level province name used by the
@@ -203,41 +349,62 @@ impl GeoIp {
     }
 
     fn lookup_mmdb(&self, ip: IpAddr) -> Option<Region> {
-        let reader = self.reader.as_ref()?;
-        let result = reader.lookup(ip).ok()?;
-        let country_record = result.country.as_ref();
-        let country = country_record
-            .and_then(|country| country.iso_code)?
-            .to_string();
-        let country_name = country_record
-            .and_then(|country| country.names.as_ref())
-            .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
-            .map(str::to_string);
-        let province = match country.as_str() {
-            "CN" => result
-                .subdivisions
-                .as_ref()?
-                .iter()
-                .find_map(|subdivision| subdivision.iso_code.and_then(china_province))
-                .map(str::to_string),
-            "HK" => Some("香港".to_string()),
-            "MO" => Some("澳门".to_string()),
-            "TW" => Some("台湾".to_string()),
-            _ => None,
-        };
-        let city = result
-            .city
-            .as_ref()
-            .and_then(|city| city.names.as_ref())
-            .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
-            .map(str::to_string);
-        Some(Region {
-            country,
-            country_name,
-            province,
-            city,
-            isp: None,
-        })
+        match self.reader.as_ref()? {
+            MmdbReader::City(reader) => {
+                let result = reader.lookup(ip).ok()?;
+                let country_record = result.country.as_ref();
+                let country = country_record
+                    .and_then(|country| country.iso_code)?
+                    .to_string();
+                let country_name = country_record
+                    .and_then(|country| country.names.as_ref())
+                    .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
+                    .map(str::to_string);
+                let province = match country.as_str() {
+                    "CN" => result
+                        .subdivisions
+                        .as_ref()?
+                        .iter()
+                        .find_map(|subdivision| subdivision.iso_code.and_then(china_province))
+                        .map(str::to_string),
+                    "HK" => Some("香港".to_string()),
+                    "MO" => Some("澳门".to_string()),
+                    "TW" => Some("台湾".to_string()),
+                    _ => None,
+                };
+                let city = result
+                    .city
+                    .as_ref()
+                    .and_then(|city| city.names.as_ref())
+                    .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
+                    .map(str::to_string);
+                Some(Region {
+                    country,
+                    country_name,
+                    province,
+                    city,
+                    isp: None,
+                })
+            }
+            MmdbReader::Country(reader) => {
+                let result = reader.lookup(ip).ok()?;
+                let country_record = result.country.as_ref();
+                let country = country_record
+                    .and_then(|country| country.iso_code)?
+                    .to_string();
+                let country_name = country_record
+                    .and_then(|country| country.names.as_ref())
+                    .and_then(|names| names.get("zh-CN").or_else(|| names.get("en")))
+                    .map(str::to_string);
+                Some(Region {
+                    country,
+                    country_name,
+                    province: None,
+                    city: None,
+                    isp: None,
+                })
+            }
+        }
     }
 }
 
@@ -351,6 +518,7 @@ fn china_province(code: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{china_province, parse_xdb_region, short_china_city, short_china_province};
+    use geoip2::{City, Country, Reader};
 
     #[test]
     fn maps_china_subdivision_codes_to_echarts_names() {
@@ -389,5 +557,93 @@ mod tests {
         assert_eq!(short_china_province("香港特别行政区"), "香港");
         assert_eq!(short_china_city("深圳市"), "深圳");
         assert_eq!(short_china_city("北京市"), "北京");
+    }
+
+    // Optional integration coverage: the data files are deliberately not
+    // committed, so these tests skip when the operator has not installed them.
+    // CI installs nothing and remains green; a release host that mounts the
+    // databases still verifies the real parser output.
+    fn data_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/geoip")
+    }
+
+    #[test]
+    fn real_xdb_resolves_china_and_foreign_addresses() {
+        let path = data_dir().join("ip2region_v4.xdb");
+        if !path.is_file() {
+            eprintln!("skipping: {} is not installed", path.display());
+            return;
+        }
+        let data = xdb_parse::load_file(path).expect("read ip2region v4 xdb");
+        let raw = xdb_parse::search_ip(
+            "114.114.114.114".parse::<std::net::IpAddr>().unwrap(),
+            &data,
+        )
+        .expect("look up a Chinese public address");
+        let region = parse_xdb_region(raw).expect("parse Chinese xdb row");
+        assert_eq!(region.country, "CN", "raw row: {raw}");
+        assert!(
+            region.province.is_some() || region.city.is_some(),
+            "China should include province/city detail: {raw}"
+        );
+
+        let raw = xdb_parse::search_ip("8.8.8.8".parse::<std::net::IpAddr>().unwrap(), &data)
+            .expect("look up a public foreign address");
+        let region = parse_xdb_region(raw).expect("parse foreign xdb row");
+        assert_eq!(region.country.len(), 2, "raw row: {raw}");
+    }
+
+    #[test]
+    fn real_mmdb_resolves_a_country() {
+        let dir = data_dir();
+        let path = [
+            "dbip-country-lite.mmdb",
+            "dbip-city-lite.mmdb",
+            "GeoLite2-City.mmdb",
+        ]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file());
+        let Some(path) = path else {
+            eprintln!("skipping: no MMDB installed under {}", dir.display());
+            return;
+        };
+        let data: &'static [u8] =
+            Box::leak(std::fs::read(&path).expect("read mmdb").into_boxed_slice());
+        // The same file parses as either a City or a Country database.
+        let city = Reader::<City>::from_bytes(data).ok();
+        let country = Reader::<Country>::from_bytes(data).ok();
+        // Some free editions omit individual anycast ranges; accept any of the
+        // well-known public resolvers as proof that country lookup works.
+        let resolved = ["8.8.8.8", "1.1.1.1", "114.114.114.114"]
+            .into_iter()
+            .any(|ip| {
+                let ip = ip.parse::<std::net::IpAddr>().unwrap();
+                let city_hit = city
+                    .as_ref()
+                    .and_then(|reader| reader.lookup(ip).ok())
+                    .is_some_and(|result| {
+                        result
+                            .country
+                            .as_ref()
+                            .and_then(|country| country.iso_code)
+                            .is_some()
+                    });
+                let country_hit = country
+                    .as_ref()
+                    .and_then(|reader| reader.lookup(ip).ok())
+                    .is_some_and(|result| {
+                        result
+                            .country
+                            .as_ref()
+                            .and_then(|country| country.iso_code)
+                            .is_some()
+                    });
+                city_hit || country_hit
+            });
+        assert!(
+            resolved,
+            "MMDB should resolve a country for a public address"
+        );
     }
 }

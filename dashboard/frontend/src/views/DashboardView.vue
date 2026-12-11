@@ -236,6 +236,8 @@ onMounted(() => {
           :nodes="geo?.nodes ?? []"
           :configured="geo?.configured ?? false"
           :unknown="geo?.unknown ?? 0"
+          :source="geo?.source ?? null"
+          :database-date="geo?.database_date ?? null"
         />
 
         <section class="card traffic-card dashboard-ip-card">

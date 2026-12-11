@@ -38,6 +38,13 @@ export interface GeoNode {
 
 export interface GeoSummary {
   configured: boolean
+  source?: string | null
+  database_date?: string | null
+  databases?: {
+    mmdb?: string | null
+    xdb_v4?: string | null
+    xdb_v6?: string | null
+  }
   days: number
   retention_days: number
   countries: Record<string, number>
@@ -263,6 +270,45 @@ export interface WebsiteAssetList {
   quota: number
 }
 
+export interface AssetWriteOptions {
+  /** Require the stored ETag to match (409 on a concurrent edit). */
+  ifMatch?: string
+  /** Refuse to overwrite an existing asset. */
+  ifNoneMatch?: boolean
+}
+
+async function putWebsiteAsset(
+  id: string,
+  path: string,
+  file: Blob,
+  options: AssetWriteOptions = {},
+): Promise<WebsiteAsset> {
+  const headers: Record<string, string> = {}
+  // Let the server infer types it knows better (xml, webmanifest, ...) when
+  // the browser does not provide one.
+  if (file.type) headers['Content-Type'] = file.type
+  if (options.ifMatch) headers['If-Match'] = '"' + options.ifMatch + '"'
+  if (options.ifNoneMatch) headers['If-None-Match'] = '*'
+  const response = await fetch(websiteAssetUrl(id, path), {
+    method: 'PUT',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: file,
+  })
+  if (response.status === 401) {
+    clearSession()
+    navigate('/login', { skipGuard: true })
+    throw new Error('Unauthorized')
+  }
+  if (!response.ok) {
+    const error = new Error(await errorText(response)) as Error & { status?: number }
+    error.status = response.status
+    throw error
+  }
+  return (await response.json()) as WebsiteAsset
+}
+
 export interface AuditLog {
   id: string
   user_id: string | null
@@ -337,7 +383,7 @@ async function send<T>(path: string, method: string, body?: unknown): Promise<T>
 
   if (response.status === 401) {
     clearSession()
-    navigate('/login')
+    navigate('/login', { skipGuard: true })
     throw new Error('Unauthorized')
   }
   if (!response.ok) {
@@ -372,7 +418,7 @@ async function websiteAssetText(id: string, path: string): Promise<string> {
   })
   if (response.status === 401) {
     clearSession()
-    navigate('/login')
+    navigate('/login', { skipGuard: true })
     throw new Error('Unauthorized')
   }
   if (!response.ok) throw new Error(await errorText(response))
@@ -479,26 +525,24 @@ export const api = {
     request<WebsiteAssetList>('websites/' + encodeURIComponent(id) + '/assets'),
   websiteAssetUrl,
   websiteAssetText,
-  uploadWebsiteAsset: async (id: string, path: string, file: File): Promise<WebsiteAsset> => {
-    const headers: Record<string, string> = {}
-    // Let the server infer types it knows better (xml, webmanifest, ...) when
-    // the browser does not provide one.
-    if (file.type) headers['Content-Type'] = file.type
-    const response = await fetch(websiteAssetUrl(id, path), {
-      method: 'PUT',
-      headers,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      body: file,
-    })
-    if (response.status === 401) {
-      clearSession()
-      navigate('/login')
-      throw new Error('Unauthorized')
-    }
-    if (!response.ok) throw new Error(await errorText(response))
-    return (await response.json()) as WebsiteAsset
-  },
+  uploadWebsiteAsset: (id: string, path: string, file: Blob, options: AssetWriteOptions = {}) =>
+    putWebsiteAsset(id, path, file, options),
+  saveWebsiteAssetText: (id: string, path: string, text: string, options: AssetWriteOptions = {}) =>
+    putWebsiteAsset(id, path, new Blob([text], { type: 'text/plain; charset=utf-8' }), options),
+  moveWebsiteAsset: (id: string, from: string, to: string) =>
+    send<WebsiteAsset>('websites/' + encodeURIComponent(id) + '/assets/move', 'POST', {
+      from,
+      to,
+    }),
+  copyWebsiteAsset: (id: string, from: string, to: string) =>
+    send<WebsiteAsset>('websites/' + encodeURIComponent(id) + '/assets/copy', 'POST', {
+      from,
+      to,
+    }),
+  deleteWebsiteAssets: (id: string, paths: string[]) =>
+    send<{ deleted: number }>('websites/' + encodeURIComponent(id) + '/assets/delete', 'POST', {
+      paths,
+    }),
   deleteWebsiteAsset: (id: string, path: string) =>
     send<{ status: string }>(
       'websites/' + encodeURIComponent(id) + '/assets' + assetPathSuffix(path),
@@ -534,7 +578,13 @@ export const api = {
     for (const [key, value] of optional) {
       if (value !== undefined && value !== '') params.set(key, String(value))
     }
-    return request<Paged<AccessLog> & { geo_configured: boolean }>('logs?' + params.toString())
+    return request<
+      Paged<AccessLog> & {
+        geo_configured: boolean
+        geo_source?: string | null
+        geo_database_date?: string | null
+      }
+    >('logs?' + params.toString())
   },
   auditLogs: (page: number, pageSize: number, filters: AuditFilters = {}) => {
     const params = new URLSearchParams({

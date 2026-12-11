@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-10（UTC），代码基线 `master` 的 `215e215`（HEAD 以 `git log` 为准）。
-> 生产已部署 `v0.1.0-preview.17`（中国城市详细 + 国外国家、确认弹窗/悬浮提示、面板统一/OpenAPI）。
+> 工作区恢复摘要。最后更新：2026-12-11（UTC），代码基线 `master` 的 `8731fe3` + 未提交工作树（HEAD 以 `git log` 为准）。
+> 生产已部署 `v0.1.0-preview.17`；测试环境已部署 2026-12-11 工作树（文件管理专项/GeoIP 运维/契约）。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -9,7 +9,7 @@
 - 路径：`/develop/rust/webgateway_v2`
 - 仓库：`git@github.com:TTBNetwork/webgateway.git`
 - 当前分支：`master`
-- 工作树：代码/文档已提交；仅 `CURRENT_SUMMARY.md` 未跟踪（按要求不提交）。
+- 工作树：2026-12-11 的文件管理/GeoIP/契约改动随本次 release 提交；`CURRENT_SUMMARY.md` 仍未跟踪。
 - 最新提交：
 
 ```text
@@ -100,10 +100,16 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   backends 指向 `https://shenjack.top:10003`；SPA 路由、assets、`/api/market_info`、
   `/api/changelog`、SSE `/api/sync_status/stream` 均正常。**不要自动还原或改写该配置**
   （备份 `/root/hmos-{config,backends}.json`、`/root/hmos-restore.sql` 仅作应急，不要主动使用）。
-- 2026-12-05 部署（commit `946afd5`，备份 `/opt/webgateway/backup/20261205T180903Z/`）：
-  面板 asset `index-8RhsDtIW.js`；静态资源 MIME 推断补充 xml/webmanifest/wasm/字体/媒体等。
-- **2026-12-07 的站点控制台代码未部署**（维护者要求跳过部署）。测试环境当前仍是 `946afd5`
-  的面板/二进制；下次部署时需同时更新 dashboard 二进制（新增 `GET /api/websites/{id}`）和面板。
+- **2026-12-11 部署**（工作树 `8731fe3` + 未提交改动，备份
+  `/opt/webgateway/backup/20261211T134443Z/`）：面板 asset `index-WL0VyecK.js`；
+  dashboard/gateway 二进制、`webgateway-mnt` 同步更新；health 200/schema 12。
+- 部署前测试机根分区进入 `emergency_ro`（ext4 错误导致只读，日志无法写入）。已在 Proxmox
+  停止 LXC 110、备份 raw 镜像到 `vm-110-disk-0.raw.bak-20261211`、`fsck.ext4 -f -y` 修复并重启；
+  根分区恢复 `rw`。**剩余空间约 400 MiB，后续部署注意清理旧备份/面板。**
+- **2026-12-11 浏览器 smoke 通过**：TOTP 登录、概览、站点列表、控制台三视图（配置/文件/历史）、
+  文件管理面包屑、访问日志筛选、设置页；无页面/控制台错误。
+- 先前部署（2026-12-05，commit `946afd5`，备份 `/opt/webgateway/backup/20261205T180903Z/`）：
+  面板 asset `index-8RhsDtIW.js`。
 - 先前部署（commit `9e942da`，备份 `/opt/webgateway/backup/20261205T174345Z/`）：
   面板 asset `index-CSAlgM3P.js`；FastAPI 转换器实测（storage 站点临时配置）：
   `{file_path:path}` 捕获多段、`{id:int}` 只匹配数字、`{id:uuid}` 校验 UUID，
@@ -155,7 +161,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-当前 master（946afd5 + 本文档提交）：
+当前 master（`8731fe3` + 2026-12-11 未提交工作树）：
 
 - gateway **130** tests
 - dashboard **56** tests（含 DB-gated 集成测试）
@@ -195,8 +201,9 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   - 面板二维码 + secret/otpauth + 验证码输入；确认前不显示“已绑定”，关闭不再误报成功。
 - U-05：站点配置历史/回滚（`website_versions` + 控制台历史标签）。
 - U-20 SIGHUP 热加载大部分配置；U-32 依赖审计 CI。
-- 2026-12-07：站点列表与编辑解耦，新增独立控制台（配置/文件管理/历史）；文件管理支持
-  单文件/目录上传、文本/图片/PDF/音视频预览、下载与删除，暂不支持在线编辑。
+- 2026-12-07：站点列表与编辑解耦，新增独立控制台（配置/文件管理/历史）。
+- 2026-12-11：文件管理补齐面包屑/目录卡片/类型筛选、重命名/移动/复制/批量删除/下载、
+  拖拽上传、覆盖确认、≤1 MiB 文本在线编辑（ETag 冲突提示）。
 
 ### 4.2 静态托管
 
@@ -271,8 +278,10 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
   - **配置**：基础信息（`InputEdit` 浮动标签输入）、后端匹配规则、路由重写、请求头
     （`headers.set/remove`，`SwitchBar` 切换设置/移除）、缓存、健康检查、静态托管、错误页；
     左侧表单 + 右侧概览（ID/时间/后端数/资源占用），配置保存沿用 admin/service。
-  - **文件管理**：目录过滤 + 路径搜索；单文件/整目录上传；文本、图片、PDF、音频、视频预览；
-    下载/删除；16 MiB 配额复用 `website_assets`。暂不支持在线编辑/重命名/移动。
+  - **文件管理**：面包屑 + 子目录卡片 + 当前目录搜索/类型筛选；单文件/整目录/拖拽上传；
+    文本、图片、PDF、音频、视频预览；下载/删除/批量删除/批量下载；重命名、移动、复制
+    （含递归目录）；空目录用隐藏标记 `.wg-folder`；≤1 MiB 文本在线编辑（保存前 diff，
+    `If-Match` ETag 冲突 409）。16 MiB 配额复用 `website_assets`。
   - **历史**：站点快照列表与回滚（原弹窗迁移到页面）。
 - 新增 `GET /api/websites/{id}`；只返回持久化配置与时间戳，列表接口继续提供今日统计。
 - 左侧一级菜单保持不变，仅站点菜单高亮与面包屑变化。
@@ -390,7 +399,8 @@ cd dashboard/frontend && ./node_modules/.bin/vite build
 - rewrite 正则使用 Rust `regex`：整段锚定，支持命名组，不支持 lookaround/反向引用；
   可选组未参与匹配时按空串替换。
 - 磁盘 serving：内存仍保留资源副本用于错误页/回退；不是“完全零内存”。
-- 站点文件管理：只做上传/预览/下载/删除，不支持在线编辑、重命名、移动；文本预览上限 1 MiB，
+- 站点文件管理：支持上传/预览/下载/删除/重命名/移动/复制/批量操作与 ≤1 MiB 文本在线编辑；
+  文本预览上限 1 MiB，
   超过或二进制类型引导下载；HTML/JS 按文本渲染，PDF 用同源 iframe。
 - 控制台配置保存与文件写入权限分离：admin/service 可保存配置，admin/service/user 可写文件，
   view 只读。
@@ -423,7 +433,8 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 测试环境面板/二进制仍是 `946afd5`；站点控制台代码未部署。需要运行时验证时，部署时同时更新
+4. 测试环境已部署 2026-12-11 工作树（`index-WL0VyecK.js`，备份
+   `20261211T134443Z`）；后续部署时同时更新
    dashboard 二进制（新增 `GET /api/websites/{id}`）与面板，并保留 `gateway.env` 密钥。
 5. OpenAPI 已完成（`/api/openapi.json`）；下一步优先 **U-29 前端测试** 或 **U-31 协议 E2E**；
    协议增强不着急。

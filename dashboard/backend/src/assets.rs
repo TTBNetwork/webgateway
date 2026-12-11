@@ -22,6 +22,7 @@ pub enum AssetError {
     Invalid(String),
     TooLarge,
     Quota,
+    Conflict(String),
     Database(sqlx::Error),
 }
 
@@ -198,12 +199,23 @@ pub async fn get(
     .transpose()
 }
 
-pub async fn put(
+/// Conditional semantics for an asset write. Empty options keep the legacy
+/// unconditional upsert used by directory uploads.
+#[derive(Debug, Default, Clone)]
+pub struct WritePolicy {
+    /// Require the stored ETag to match (optimistic concurrency).
+    pub if_match: Option<String>,
+    /// Refuse to overwrite an existing asset (used by the upload dialog).
+    pub if_none_match: bool,
+}
+
+pub async fn put_checked(
     database: &Database,
     website_id: &str,
     path: &str,
     content: Bytes,
     provided_content_type: Option<&str>,
+    policy: &WritePolicy,
 ) -> Result<AssetMeta, AssetError> {
     let path = normalize_path(path)?;
     let content_type = content_type_for(&path, provided_content_type)?;
@@ -223,12 +235,40 @@ pub async fn put(
         return Err(AssetError::NotFound);
     }
 
-    let previous: Option<i64> =
-        sqlx::query_scalar("SELECT size FROM website_assets WHERE website_id = $1 AND path = $2")
+    let previous =
+        sqlx::query("SELECT size, etag FROM website_assets WHERE website_id = $1 AND path = $2")
             .bind(website_id)
             .bind(&path)
             .fetch_optional(&mut *tx)
             .await?;
+    let previous_size = match &previous {
+        Some(row) => Some(row.try_get::<i64, _>("size")?),
+        None => None,
+    };
+    let previous_etag = match &previous {
+        Some(row) => Some(row.try_get::<String, _>("etag")?),
+        None => None,
+    };
+    if policy.if_none_match && previous.is_some() {
+        return Err(AssetError::Conflict(
+            "an asset already exists at this path".to_string(),
+        ));
+    }
+    if let Some(expected) = &policy.if_match {
+        match &previous_etag {
+            Some(current) if current == expected => {}
+            Some(_) => {
+                return Err(AssetError::Conflict(
+                    "the asset changed since it was read".to_string(),
+                ));
+            }
+            None => {
+                return Err(AssetError::Conflict(
+                    "the asset no longer exists".to_string(),
+                ));
+            }
+        }
+    }
     let usage: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size), 0)::bigint FROM website_assets WHERE website_id = $1",
     )
@@ -236,7 +276,7 @@ pub async fn put(
     .fetch_one(&mut *tx)
     .await?;
     let next_usage = usage
-        .saturating_sub(previous.unwrap_or(0))
+        .saturating_sub(previous_size.unwrap_or(0))
         .saturating_add(size);
     if next_usage > ASSET_QUOTA_BYTES {
         return Err(AssetError::Quota);
@@ -302,6 +342,214 @@ pub async fn delete(database: &Database, website_id: &str, path: &str) -> Result
     }
     tx.commit().await?;
     Ok(deleted > 0)
+}
+
+/// Copy an asset to a new path inside the same site. The destination must not
+/// exist yet; the quota check mirrors uploads.
+pub async fn copy(
+    database: &Database,
+    website_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<AssetMeta, AssetError> {
+    let from = normalize_path(from)?;
+    let to = normalize_path(to)?;
+    if from == to {
+        return Err(AssetError::Invalid(
+            "source and destination are identical".to_string(),
+        ));
+    }
+    let mut tx = database.pool().begin().await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+            .bind(website_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AssetError::NotFound);
+    }
+    let row = sqlx::query(
+        "SELECT content, content_type, etag, size
+           FROM website_assets
+          WHERE website_id = $1 AND path = $2",
+    )
+    .bind(website_id)
+    .bind(&from)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(AssetError::NotFound);
+    };
+    let content: Vec<u8> = row.try_get("content")?;
+    let source_content_type: String = row.try_get("content_type")?;
+    let etag: String = row.try_get("etag")?;
+    let size: i64 = row.try_get("size")?;
+
+    let destination_taken: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM website_assets WHERE website_id = $1 AND path = $2")
+            .bind(website_id)
+            .bind(&to)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if destination_taken.is_some() {
+        return Err(AssetError::Conflict(
+            "an asset already exists at the destination".to_string(),
+        ));
+    }
+    let usage: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(size), 0)::bigint FROM website_assets WHERE website_id = $1",
+    )
+    .bind(website_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if usage.saturating_add(size) > ASSET_QUOTA_BYTES {
+        return Err(AssetError::Quota);
+    }
+
+    let provided = if source_content_type == "application/octet-stream" {
+        None
+    } else {
+        Some(source_content_type.as_str())
+    };
+    let content_type = content_type_for(&to, provided)?;
+    let updated_at: String = sqlx::query_scalar(
+        "INSERT INTO website_assets
+             (website_id, path, content, content_type, etag, size)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .bind(website_id)
+    .bind(&to)
+    .bind(&content)
+    .bind(&content_type)
+    .bind(&etag)
+    .bind(size)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE websites SET updated_at = now() WHERE id = $1")
+        .bind(website_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(AssetMeta {
+        path: to,
+        content_type,
+        etag,
+        size,
+        updated_at,
+    })
+}
+
+/// Rename or move an asset. Folder moves are driven by the caller iterating
+/// the matching paths; the storage model is flat.
+pub async fn move_asset(
+    database: &Database,
+    website_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<AssetMeta, AssetError> {
+    let from = normalize_path(from)?;
+    let to = normalize_path(to)?;
+    if from == to {
+        return Err(AssetError::Invalid(
+            "source and destination are identical".to_string(),
+        ));
+    }
+    let mut tx = database.pool().begin().await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+            .bind(website_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AssetError::NotFound);
+    }
+    let source =
+        sqlx::query("SELECT etag, size FROM website_assets WHERE website_id = $1 AND path = $2")
+            .bind(website_id)
+            .bind(&from)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(source) = source else {
+        return Err(AssetError::NotFound);
+    };
+    let etag: String = source.try_get("etag")?;
+    let size: i64 = source.try_get("size")?;
+    let destination_taken: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM website_assets WHERE website_id = $1 AND path = $2")
+            .bind(website_id)
+            .bind(&to)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if destination_taken.is_some() {
+        return Err(AssetError::Conflict(
+            "an asset already exists at the destination".to_string(),
+        ));
+    }
+    let content_type = content_type_for(&to, None)?;
+    let updated_at: String = sqlx::query_scalar(
+        "UPDATE website_assets
+            SET path = $3, content_type = $4, updated_at = now()
+          WHERE website_id = $1 AND path = $2
+          RETURNING to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .bind(website_id)
+    .bind(&from)
+    .bind(&to)
+    .bind(&content_type)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE websites SET updated_at = now() WHERE id = $1")
+        .bind(website_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(AssetMeta {
+        path: to,
+        content_type,
+        etag,
+        size,
+        updated_at,
+    })
+}
+
+/// Delete several assets in one transaction (batch selection in the console).
+pub async fn delete_many(
+    database: &Database,
+    website_id: &str,
+    paths: &[String],
+) -> Result<usize, AssetError> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let mut normalized = Vec::with_capacity(paths.len());
+    for path in paths {
+        normalized.push(normalize_path(path)?);
+    }
+    let mut tx = database.pool().begin().await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+            .bind(website_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AssetError::NotFound);
+    }
+    let deleted =
+        sqlx::query("DELETE FROM website_assets WHERE website_id = $1 AND path = ANY($2)")
+            .bind(website_id)
+            .bind(&normalized)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if deleted > 0 {
+        sqlx::query("UPDATE websites SET updated_at = now() WHERE id = $1")
+            .bind(website_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(deleted as usize)
 }
 
 #[cfg(test)]

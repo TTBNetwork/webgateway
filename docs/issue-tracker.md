@@ -703,7 +703,7 @@
 - **验证**：`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace`（dashboard 56、gateway 130、shared 34 + 3 集成）通过；
   前端 `prettier`、`oxlint`、`eslint`、`vue-tsc`、`vite build` 通过。
-  按维护者要求**未部署**到测试环境，运行时验证留待下次部署。
+  按维护者要求当时未部署；**2026-12-11 已部署并完成浏览器 smoke**（见 §13）。
 - **文档/规则**：修正 `RECOVER-WORKSPACE.md` 基线、本节 U-17 与 §5 当前状态；
   `AGENT.md` 新增站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
 ## 10. 2026-12-10 面板视觉统一 + OpenAPI
@@ -740,3 +740,22 @@
   生产默认挂载 `./data/geoip:/opt/webgateway/assets/ipdb`。
 - **验证**：dashboard **59** / gateway 130 / shared 34 + 3 集成；前端
   prettier/oxlint/eslint/vue-tsc/vite build 通过。已随 preview.17 发布。
+
+## 13. 2026-12-11 文件管理专项 / GeoIP 运维 / 契约
+
+- **文件管理（P1-12）**：面包屑、当前目录/总数、类型筛选、子目录卡片、新建空目录
+  （隐藏标记 `.wg-folder`）；重命名/移动/复制（含递归目录）、批量删除/下载、拖拽上传、
+  覆盖确认；≤1 MiB 文本在线编辑，保存前 diff 确认，`If-Match` ETag 冲突返回 409。
+  API 新增 `/assets/move`、`/assets/copy`、`/assets/delete`；OpenAPI 同步。
+- **GeoIP（P1-1～P1-7）**：显式路径失败后回退默认路径；`/api/geo` 与 `/api/logs` 增加
+  `source`/`database_date`（日志为 `geo_source`/`geo_database_date`）；新增
+  `scripts/update-geoip.sh`（DB-IP + ip2region，校验/原子替换/manifest）与 `docs/geoip.md`；
+  面板展示数据源/日期与 ip2region、DB-IP 回链；新增数据存在才运行的真实库测试。
+- **契约/前端（P1-8～P1-10）**：OpenAPI 新增 GeoLocation/AccessLog/AccessLogPage/GeoNode/
+  GeoSummary；路由层全局未保存导航守卫（侧栏/面包屑/浏览器后退 + 确认框）；新增
+  `scripts/smoke-browser.mjs` TOTP 登录/控制台/日志/设置浏览器 smoke。
+- **CI（P1-11）**：新增 report-only `branch-audit` job。
+- **环境**：生产两个已退出的旧 dashboard 容器已备份 inspect 后删除；`webgateway_v1` 的
+  `webgateway-gateway`/`webgateway-pg` 保留。生产只读浏览器 smoke 通过。
+- **验证**：dashboard 61、gateway 130、shared 34 + 3 集成；cargo fmt/clippy 通过；
+  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；测试环境部署后复跑 smoke（见部署记录）。

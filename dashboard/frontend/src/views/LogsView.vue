@@ -19,6 +19,8 @@ const page = ref(1)
 const total = ref(0)
 const selected = ref<AccessLog | null>(null)
 const geoConfigured = ref<boolean | null>(null)
+const geoSource = ref<string | null>(null)
+const geoDatabaseDate = ref<string | null>(null)
 
 // Draft filter inputs; applied on submit so typing does not fire a request per
 // keystroke. All filtering happens server-side (A-06).
@@ -101,6 +103,8 @@ async function load(): Promise<void> {
     items.value = result.items
     total.value = result.total
     geoConfigured.value = result.geo_configured
+    geoSource.value = result.geo_source ?? null
+    geoDatabaseDate.value = result.geo_database_date ?? null
     if (items.value.length === 0 && page.value > 1) {
       page.value = 1
     }
@@ -173,6 +177,12 @@ function resetFilters(): void {
 
     <p v-if="geoConfigured === false" class="filter-note">
       {{ t('logs.geoUnavailable') }}
+    </p>
+    <p v-else-if="geoConfigured" class="filter-note">
+      {{ t('logs.geoSource') }}: {{ geoSource || '—' }}
+      <template v-if="geoDatabaseDate">
+        · {{ t('logs.geoDatabaseDate') }}: {{ geoDatabaseDate }}
+      </template>
     </p>
 
     <form class="card log-filters" @submit.prevent="applyFilters">

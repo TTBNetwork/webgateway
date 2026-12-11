@@ -60,8 +60,16 @@ const props = withDefaults(
     nodes: GeoNode[]
     configured?: boolean
     unknown?: number
+    source?: string | null
+    databaseDate?: string | null
   }>(),
-  { provinces: () => ({}), configured: false, unknown: 0 },
+  {
+    provinces: () => ({}),
+    configured: false,
+    unknown: 0,
+    source: null,
+    databaseDate: null,
+  },
 )
 const scope = ref<'world' | 'china'>('world')
 const scopeOptions = computed(() => [
@@ -333,7 +341,28 @@ const option = computed<Record<string, unknown>>(() => {
       <span v-if="!isChina"
         >{{ t('dashboard.geoNodes') }} {{ onlineNodes }} / {{ nodes.length }}</span
       >
-      <span class="geo-attribution">Apache ECharts</span>
+      <span v-if="source || databaseDate" class="geo-dataset">
+        {{ source || t('dashboard.geoUnknown') }}
+        <template v-if="databaseDate"> · {{ databaseDate }}</template>
+      </span>
+      <span class="geo-attribution">
+        <template v-if="source?.includes('ip2region')">
+          <a
+            href="https://github.com/lionsoul2014/ip2region"
+            target="_blank"
+            rel="noopener noreferrer"
+            >ip2region</a
+          >
+          ·
+        </template>
+        <template v-if="source?.includes('mmdb')">
+          <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer"
+            >DB-IP (CC BY 4.0)</a
+          >
+          ·
+        </template>
+        Apache ECharts
+      </span>
     </footer>
   </section>
 </template>

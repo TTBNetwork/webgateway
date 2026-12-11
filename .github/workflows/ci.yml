@@ -208,6 +208,26 @@ jobs:
       - name: Stop PostgreSQL
         if: always()
         run: docker rm -f webgateway-pg || true
+
+  # Report-only: unmerged branches are a workflow signal, not a build gate, so
+  # this job is intentionally absent from ci-success's needs list.
+  branch-audit:
+    name: Branch audit (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Report unmerged feature branches
+        shell: bash
+        run: |
+          git fetch --prune origin || true
+          scripts/branch-audit.sh origin/master | tee "$GITHUB_STEP_SUMMARY" || true
+
   ci-success:
     name: CI success
     if: always()

@@ -3768,6 +3768,153 @@ body.modal-open {
   gap: 2px;
 }
 
+.file-breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.file-crumb {
+  padding: 2px 5px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.file-crumb:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+.file-crumb.current {
+  color: var(--text);
+  font-weight: 600;
+  cursor: default;
+}
+
+.file-crumb-sep {
+  color: var(--muted);
+}
+
+.file-batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+.file-batch > span {
+  margin-right: auto;
+}
+
+.file-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.file-folder-tile {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.file-folder-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.file-folder-open:hover {
+  color: var(--accent);
+}
+
+.file-folder-actions {
+  display: flex;
+  gap: 0;
+}
+
+.file-check-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.file-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.file-row.selected {
+  background: var(--panel-soft);
+}
+
+.file-main.is-dragging {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.file-drop-hint {
+  padding: 8px 10px;
+  border: 1px dashed var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  text-align: center;
+}
+
+.path-dialog,
+.file-editor {
+  display: grid;
+  gap: 10px;
+}
+
+.file-editor-text {
+  width: 100%;
+  min-height: 360px;
+  max-height: 60vh;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.file-editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .icon-btn.danger:hover:not(:disabled) {
   color: var(--danger);
 }

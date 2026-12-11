@@ -1206,6 +1206,55 @@
 - 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；
   `AGENT.md` 增加站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
 
+## 2026-12-11
+
+### 文件管理专项（P1-12）
+- 信息架构：面包屑、当前目录/总文件数、类型筛选（文本/图片/音视频/PDF/其他）、
+  子目录卡片与目录进入；新建空文件夹用隐藏标记 `.wg-folder` 表示，列表不把标记当文件。
+- 操作：重命名、移动、复制（文件与递归目录）、批量选择删除、批量下载、目录删除；
+  上传前/目录上传前显示目标路径并确认覆盖；拖拽文件上传到当前目录。
+- 在线编辑：文本资源（≤1 MiB）在控制台内编辑；保存前显示新增/删除行数确认；
+  使用 `If-Match` ETag 做乐观并发，冲突返回 409 并提示是否强制覆盖。
+- API：新增 `POST /api/websites/{id}/assets/move`、`/copy`、`/delete`；
+  `PUT .../assets/{path}` 支持 `If-Match` 与 `If-None-Match: *`，冲突 409；
+  OpenAPI 同步新增 `AssetMutation`/`AssetDeleteRequest` 与操作路径。
+- 安全边界不变：路径 normalize、每站点 16 MiB、admin/service/user 可写、view 只读；
+  文本编辑仍按纯文本保存，HTML/JS 不作为可执行页面预览。
+- 前端样式：面包屑、批量条、目录卡片、勾选框、拖拽提示、编辑器与路径弹窗；沿用项目 CSS。
+
+### GeoIP 数据源与运维（P1-1～P1-7）
+- GeoIP 加载改为“显式路径失败后继续尝试默认路径”，不再因一个错误的环境变量静默关闭全部地理数据；
+  新增 `geo_source`、`geo_database_date` 与每个数据库实际路径（`/api/geo` 同时返回）。
+- 新增 `scripts/update-geoip.sh`：默认下载 DB-IP **country** Lite（CC BY 4.0，约 8 MB，
+  自动回退前两个月；`MMDB_VARIANT=city` 可换 125 MB 城市库）与 ip2region v4/v6，
+  校验 gzip/MMDB 元数据/xdb 版本，原子替换并生成
+  `geoip-manifest.json`（大小、SHA-256、来源、版本、安装时间）。
+- 新增 `docs/geoip.md`：更新步骤、环境变量、默认搜索顺序、内存与许可署名。
+- 面板地理卡片显示数据源/日期；启用 ip2region/DB-IP 时展示对应回链（DB-IP CC BY 4.0）。
+- 新增可选真实数据测试：只有 `data/geoip` 存在对应文件时才验证中国省市/国外国家/MMDB 国家，
+  CI 未安装数据时自动跳过。
+
+### 契约、导航守卫与 CI（P1-8～P1-11）
+- OpenAPI 增加 `GeoLocation`、`AccessLog`、`AccessLogPage`、`GeoNode`、`GeoSummary`，
+  `/api/logs` 与 `/api/geo` 不再使用不透明 object；契约测试断言这些 schema 与引用。
+- 路由层新增全局 `setNavigationGuard`：站点控制台有未保存修改时，侧栏/面包屑/浏览器后退
+  都走同一确认框；登录失效与主动登出跳过守卫。
+- CI 新增 report-only `branch-audit` job：输出未合并分支但不阻断 `ci-success`。
+- 新增 `scripts/smoke-browser.mjs`（puppeteer-core + 本地 Chrome）：TOTP 登录、
+  概览、站点列表、控制台三视图、访问日志、设置页只读 smoke，输出截图与页面/控制台错误。
+
+### 环境与验证
+- 生产 orphan 容器 `webgateway-dashboard-backend`/`webgateway-dashboard-frontend`
+  （2026-10-02 创建、已退出、无端口/卷）先导出 inspect 备份再删除；`webgateway_v1`
+  项目的 `webgateway-gateway`/`webgateway-pg` 保留（旧 v1 数据卷）。
+- 生产浏览器只读 smoke 通过：登录、概览、站点列表、控制台三视图、日志筛选、设置均无页面错误。
+- 生产/测试 GeoIP 数据更新为 DB-IP country 2026-12 + ip2region v4/v6；生产 dashboard
+  RSS 由约 114 MB 降到约 60 MB（`/api/geo` 70 个国家，chart 正常）。
+- 测试环境部署后浏览器 smoke 通过（新文件管理面包屑/三视图），health 200/schema 12。
+- 文件 API 端到端 smoke：临时站点创建 → 上传 → `If-Match` 冲突 409 →
+  `If-None-Match: *` 冲突 409 → 正确 ETag 保存 → 移动 → 复制 → 列表 → 批量删除 →
+  删除站点；全部通过并清理临时数据。
+
 ## 2026-12-10
 
 ### 面板视觉统一与 OpenAPI（下一轮）

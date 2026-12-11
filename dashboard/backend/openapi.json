@@ -442,7 +442,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/GeoSummary"
                 }
               }
             }
@@ -999,6 +999,24 @@
               "type": "string"
             },
             "description": "Asset path, e.g. /index.html"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Stored ETag for optimistic concurrency; a stale value returns 409"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Use * to refuse overwriting an existing asset"
           }
         ],
         "requestBody": {
@@ -1063,6 +1081,220 @@
               "type": "string"
             },
             "description": "Asset path, e.g. /index.html"
+          }
+        ]
+      }
+    },
+    "/api/websites/{id}/assets/move": {
+      "post": {
+        "summary": "Rename or move a site asset",
+        "tags": [
+          "assets"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetMutation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Destination already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Website ID"
+          }
+        ]
+      }
+    },
+    "/api/websites/{id}/assets/copy": {
+      "post": {
+        "summary": "Copy a site asset",
+        "tags": [
+          "assets"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetMutation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Destination already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Website ID"
+          }
+        ]
+      }
+    },
+    "/api/websites/{id}/assets/delete": {
+      "post": {
+        "summary": "Delete several site assets",
+        "tags": [
+          "assets"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Website ID"
           }
         ]
       }
@@ -1788,7 +2020,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/AccessLogPage"
                 }
               }
             }
@@ -2821,6 +3053,37 @@
           }
         }
       },
+      "AssetMutation": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Existing asset path"
+          },
+          "to": {
+            "type": "string",
+            "description": "New asset path; must not exist"
+          }
+        }
+      },
+      "AssetDeleteRequest": {
+        "type": "object",
+        "required": [
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "WebsiteVersion": {
         "type": "object",
         "properties": {
@@ -3010,6 +3273,215 @@
             ]
           }
         }
+      },
+      "GeoLocation": {
+        "type": "object",
+        "description": "Geolocation resolved at query time; never persisted in the access log tables.",
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "ISO 3166-1 alpha-2 country code"
+          },
+          "country_name": {
+            "type": ["string", "null"]
+          },
+          "province": {
+            "type": ["string", "null"],
+            "description": "First-level province (China only)"
+          },
+          "city": {
+            "type": ["string", "null"],
+            "description": "City (China only)"
+          },
+          "isp": {
+            "type": ["string", "null"],
+            "description": "ISP (China only)"
+          }
+        }
+      },
+      "AccessLog": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "remote_addr": {
+            "type": "string"
+          },
+          "geo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GeoLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "http_version": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": ["string", "null"]
+          },
+          "request_headers": {
+            "type": ["object", "null"],
+            "additionalProperties": true
+          },
+          "response_headers": {
+            "type": ["object", "null"],
+            "additionalProperties": true
+          },
+          "request_size": {
+            "type": "string",
+            "description": "Request body size in bytes as a decimal string (uint128)"
+          },
+          "response_size": {
+            "type": ["string", "null"],
+            "description": "Response body size in bytes as a decimal string (uint128)"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": ["integer", "null"]
+          }
+        }
+      },
+      "AccessLogPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessLog"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "geo_configured": {
+            "type": "boolean"
+          },
+          "geo_source": {
+            "type": ["string", "null"],
+            "description": "ip2region, mmdb or ip2region+mmdb when geolocation is available"
+          },
+          "geo_database_date": {
+            "type": ["string", "null"],
+            "description": "Newest loaded database modification date (UTC, YYYY-MM-DD)"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "geo_configured"
+        ]
+      },
+      "GeoNode": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": ["string", "null"]
+          },
+          "country": {
+            "type": ["string", "null"]
+          },
+          "city": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GeoSummary": {
+        "type": "object",
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": ["string", "null"]
+          },
+          "database_date": {
+            "type": ["string", "null"]
+          },
+          "databases": {
+            "type": "object",
+            "properties": {
+              "mmdb": {
+                "type": ["string", "null"]
+              },
+              "xdb_v4": {
+                "type": ["string", "null"]
+              },
+              "xdb_v6": {
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "days": {
+            "type": "integer"
+          },
+          "retention_days": {
+            "type": "integer"
+          },
+          "countries": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "provinces": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "unknown": {
+            "type": "integer"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GeoNode"
+            }
+          }
+        },
+        "required": [
+          "configured",
+          "days",
+          "retention_days",
+          "countries",
+          "provinces",
+          "unknown",
+          "nodes"
+        ]
       }
     }
   }

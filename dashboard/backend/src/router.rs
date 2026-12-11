@@ -97,6 +97,12 @@ pub fn router(
             "/api/websites/{id}/assets/{*path}",
             put(upload_website_asset).delete(delete_website_asset),
         )
+        .route("/api/websites/{id}/assets/move", post(move_website_asset))
+        .route("/api/websites/{id}/assets/copy", post(copy_website_asset))
+        .route(
+            "/api/websites/{id}/assets/delete",
+            post(batch_delete_website_assets),
+        )
         .route(
             "/api/websites/{id}/versions/{version_id}/rollback",
             post(rollback_website),
@@ -744,9 +750,68 @@ async fn upload_website_asset(
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    assets::put(&state.database, &id, &path, body, content_type)
+    // If-Match drives the inline editor's optimistic concurrency check;
+    // If-None-Match: * lets the upload dialog detect an overwrite.
+    let if_match = headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|value| !value.is_empty() && value != "*");
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim() == "*");
+    let policy = assets::WritePolicy {
+        if_match,
+        if_none_match,
+    };
+    assets::put_checked(&state.database, &id, &path, body, content_type, &policy)
         .await
         .map(Json)
+        .map_err(asset_error)
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetMoveRequest {
+    from: String,
+    to: String,
+}
+
+async fn move_website_asset(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<AssetMoveRequest>,
+) -> Result<Json<assets::AssetMeta>, ApiError> {
+    assets::move_asset(&state.database, &id, &request.from, &request.to)
+        .await
+        .map(Json)
+        .map_err(asset_error)
+}
+
+async fn copy_website_asset(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<AssetMoveRequest>,
+) -> Result<Json<assets::AssetMeta>, ApiError> {
+    assets::copy(&state.database, &id, &request.from, &request.to)
+        .await
+        .map(Json)
+        .map_err(asset_error)
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetDeleteRequest {
+    paths: Vec<String>,
+}
+
+async fn batch_delete_website_assets(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<AssetDeleteRequest>,
+) -> Result<Json<Value>, ApiError> {
+    assets::delete_many(&state.database, &id, &request.paths)
+        .await
+        .map(|deleted| Json(json!({ "deleted": deleted })))
         .map_err(asset_error)
 }
 
@@ -777,6 +842,9 @@ fn asset_error(error: assets::AssetError) -> ApiError {
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(json!({ "error": "asset quota exceeded (16 MiB per site)" })),
         ),
+        assets::AssetError::Conflict(message) => {
+            (StatusCode::CONFLICT, Json(json!({ "error": message })))
+        }
         assets::AssetError::Database(error) => internal(error),
     }
 }
@@ -1807,7 +1875,8 @@ async fn geo(
     let days = normalize_days(query.days);
     let website_id = query.website_id.as_deref();
     let only_sites = query.only_sites.unwrap_or(false);
-    let configured = crate::geoip::configured();
+    let geo_status = crate::geoip::status();
+    let configured = geo_status.configured;
     let mut countries: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut provinces: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut unknown = 0_i64;
@@ -1873,6 +1942,13 @@ async fn geo(
 
     Ok(Json(json!({
         "configured": configured,
+        "source": geo_status.source,
+        "database_date": geo_status.database_date,
+        "databases": {
+            "mmdb": geo_status.mmdb,
+            "xdb_v4": geo_status.xdb_v4,
+            "xdb_v6": geo_status.xdb_v6,
+        },
         "days": days,
         "retention_days": state.raw_retention_days,
         "countries": countries,
@@ -2130,12 +2206,15 @@ async fn logs(
         }));
     }
 
+    let geo_status = crate::geoip::status();
     Ok(Json(json!({
         "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
-        "geo_configured": crate::geoip::configured(),
+        "geo_configured": geo_status.configured,
+        "geo_source": geo_status.source,
+        "geo_database_date": geo_status.database_date,
     })))
 }
 
@@ -2364,7 +2443,37 @@ mod tests {
         );
         assert!(document["paths"]["/api/websites/{id}"]["get"].is_object());
         assert!(document["paths"]["/api/websites/{id}/assets/{path}"]["put"].is_object());
+        for path in ["move", "copy", "delete"] {
+            assert!(
+                document["paths"][format!("/api/websites/{{id}}/assets/{path}")]["post"]
+                    .is_object(),
+                "missing asset {path} endpoint"
+            );
+        }
         assert!(document["paths"]["/api/openapi.json"]["get"].is_object());
+        // Access-log geolocation is part of the contract, not an opaque object.
+        for name in [
+            "GeoLocation",
+            "AccessLog",
+            "AccessLogPage",
+            "GeoNode",
+            "GeoSummary",
+        ] {
+            assert!(
+                document["components"]["schemas"][name].is_object(),
+                "missing schema {name}"
+            );
+        }
+        assert_eq!(
+            document["paths"]["/api/logs"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/AccessLogPage"
+        );
+        assert_eq!(
+            document["paths"]["/api/geo"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/GeoSummary"
+        );
     }
 
     #[test]

@@ -18,7 +18,7 @@ import {
 import { confirmAction } from '../confirm'
 import { errorMessage, formatBytes, formatDateTime, formatNumber } from '../format'
 import { t } from '../i18n'
-import { navigate, route } from '../router'
+import { navigate, route, setNavigationGuard } from '../router'
 import { session } from '../session'
 import { notifySuccess } from '../toast'
 
@@ -45,6 +45,13 @@ interface RewriteDraft {
 type Tab = 'config' | 'files' | 'history'
 type PreviewMode = 'none' | 'image' | 'text' | 'pdf' | 'audio' | 'video' | 'download'
 type UploadMode = 'single' | 'directory'
+type AssetKindFilter = 'all' | 'text' | 'image' | 'media' | 'pdf' | 'other'
+type PathDialogMode = 'folder' | 'rename' | 'move' | 'copy'
+interface PathDialogState {
+  mode: PathDialogMode
+  from: string
+  target: string
+}
 
 const TEXT_PREVIEW_LIMIT = 1024 * 1024
 
@@ -512,7 +519,7 @@ async function goBack(): Promise<void> {
     }))
   )
     return
-  navigate('/websites')
+  await navigate('/websites', { skipGuard: true })
 }
 
 async function refreshSite(): Promise<void> {
@@ -785,6 +792,38 @@ function baseName(path: string): string {
   return index < 0 ? path : path.slice(index + 1)
 }
 
+const FOLDER_MARKER = '.wg-folder'
+const assetKindFilter = ref<AssetKindFilter>('all')
+const selectedPaths = ref<string[]>([])
+const dragActive = ref(false)
+const editorOpen = ref(false)
+const editorPath = ref('')
+const editorEtag = ref('')
+const editorOriginal = ref('')
+const editorText = ref('')
+const editorSaving = ref(false)
+const editorError = ref('')
+const pathDialog = ref<PathDialogState | null>(null)
+const pathDialogError = ref('')
+const pathDialogBusy = ref(false)
+
+const kindOptions = computed<Array<{ value: AssetKindFilter; label: string }>>(() => [
+  { value: 'all', label: t('websites.fileKindAll') },
+  { value: 'text', label: t('websites.fileKindText') },
+  { value: 'image', label: t('websites.fileKindImage') },
+  { value: 'media', label: t('websites.fileKindMedia') },
+  { value: 'pdf', label: t('websites.fileKindPdf') },
+  { value: 'other', label: t('websites.fileKindOther') },
+])
+
+function isFolderMarker(item: WebsiteAsset): boolean {
+  return baseName(item.path) === FOLDER_MARKER
+}
+
+// The marker only exists so an empty folder can be represented; it is never
+// shown as a file and never previewed.
+const visibleAssets = computed(() => assets.value.filter((item) => !isFolderMarker(item)))
+
 const folderOptions = computed<Array<{ value: string; label: string }>>(() => {
   const folders = new Set<string>()
   for (const item of assets.value) {
@@ -806,15 +845,121 @@ const folderOptions = computed<Array<{ value: string; label: string }>>(() => {
   ]
 })
 
+const breadcrumbs = computed<Array<{ label: string; path: string }>>(() => {
+  if (assetFolder.value === '') return [{ label: t('websites.fileAll'), path: '' }]
+  const items: Array<{ label: string; path: string }> = [
+    { label: t('websites.fileRoot'), path: '/' },
+  ]
+  let accumulated = ''
+  for (const part of assetFolder.value.split('/').filter(Boolean)) {
+    accumulated += '/' + part
+    items.push({ label: part, path: accumulated })
+  }
+  return items
+})
+
+// Direct subfolders of the current directory, shown as their own tiles so the
+// console does not require using the folder dropdown for navigation.
+const childFolders = computed<string[]>(() => {
+  const current = assetFolder.value
+  const folders = new Set<string>()
+  for (const item of assets.value) {
+    let folder = directoryOf(item.path)
+    while (folder !== '/') {
+      const parent = directoryOf(folder)
+      if (current === '' ? parent === '/' : parent === current) {
+        folders.add(folder)
+        break
+      }
+      folder = parent
+    }
+  }
+  return [...folders].sort()
+})
+
+function assetKind(item: WebsiteAsset): AssetKindFilter {
+  const type = (item.content_type.split(';')[0] ?? '').trim().toLowerCase()
+  if (type.startsWith('image/')) return 'image'
+  if (type === 'application/pdf') return 'pdf'
+  if (type.startsWith('audio/') || type.startsWith('video/')) return 'media'
+  if (
+    type.startsWith('text/') ||
+    type.includes('json') ||
+    type.includes('xml') ||
+    type.includes('javascript') ||
+    type.includes('yaml')
+  ) {
+    return 'text'
+  }
+  return 'other'
+}
+
 const filteredAssets = computed(() => {
   const needle = assetSearch.value.trim().toLowerCase()
-  return assets.value
+  const kind = assetKindFilter.value
+  return visibleAssets.value
     .filter((item) => {
       if (assetFolder.value && directoryOf(item.path) !== assetFolder.value) return false
+      if (kind !== 'all' && assetKind(item) !== kind) return false
       return !needle || item.path.toLowerCase().includes(needle)
     })
     .sort((left, right) => left.path.localeCompare(right.path))
 })
+
+const currentFileCount = computed(() => filteredAssets.value.length)
+const totalFileCount = computed(() => visibleAssets.value.length)
+const selectedCount = computed(() => selectedPaths.value.length)
+const allSelected = computed(
+  () =>
+    filteredAssets.value.length > 0 &&
+    filteredAssets.value.every((item) => selectedPaths.value.includes(item.path)),
+)
+const someSelected = computed(
+  () =>
+    !allSelected.value &&
+    filteredAssets.value.some((item) => selectedPaths.value.includes(item.path)),
+)
+const editorDirty = computed(() => editorText.value !== editorOriginal.value)
+const editorLineCount = computed(() => (editorText.value ? editorText.value.split('\n').length : 0))
+const pathDialogTitle = computed(() => {
+  switch (pathDialog.value?.mode) {
+    case 'folder':
+      return t('websites.folderNew')
+    case 'rename':
+      return t('websites.fileRename')
+    case 'move':
+      return t('websites.fileMove')
+    case 'copy':
+      return t('websites.fileCopy')
+    default:
+      return ''
+  }
+})
+const pathDialogFrom = computed(() => (pathDialog.value?.from ?? '').replace(/\/+$/, ''))
+
+function isSelected(path: string): boolean {
+  return selectedPaths.value.includes(path)
+}
+
+function toggleSelected(path: string): void {
+  selectedPaths.value = isSelected(path)
+    ? selectedPaths.value.filter((item) => item !== path)
+    : [...selectedPaths.value, path]
+}
+
+function toggleSelectAll(): void {
+  selectedPaths.value = allSelected.value ? [] : filteredAssets.value.map((item) => item.path)
+}
+
+function enterFolder(path: string): void {
+  assetFolder.value = path
+  assetSearch.value = ''
+  selectedPaths.value = []
+}
+
+function goToBreadcrumb(path: string): void {
+  enterFolder(path)
+}
 
 const previewUrl = computed(() =>
   site.value && selectedAsset.value
@@ -842,8 +987,12 @@ function resetAssets(): void {
   assetQuota.value = 16 * 1024 * 1024
   assetError.value = ''
   assetLoading.value = false
-  assetFolder.value = ''
+  assetFolder.value = '/'
   assetSearch.value = ''
+  assetKindFilter.value = 'all'
+  selectedPaths.value = []
+  closeEditor()
+  pathDialog.value = null
   resetPreview()
 }
 
@@ -869,6 +1018,8 @@ async function loadAssets(): Promise<void> {
       if (!current) resetPreview()
       else selectedAsset.value = current
     }
+    const known = new Set(assets.value.map((item) => item.path))
+    selectedPaths.value = selectedPaths.value.filter((path) => known.has(path))
   } catch (reason) {
     assetError.value = errorMessage(reason)
   } finally {
@@ -944,9 +1095,45 @@ async function removeAsset(item: WebsiteAsset): Promise<void> {
   try {
     await api.deleteWebsiteAsset(site.value.id, item.path)
     if (selectedAsset.value?.path === item.path) resetPreview()
+    selectedPaths.value = selectedPaths.value.filter((path) => path !== item.path)
     await loadAssets()
   } catch (reason) {
     assetError.value = errorMessage(reason)
+  }
+}
+
+async function removeSelected(): Promise<void> {
+  if (!site.value || !canWriteSites.value || selectedPaths.value.length === 0) return
+  const paths = [...selectedPaths.value]
+  if (
+    !(await confirmAction({
+      message: t('websites.assetsDeleteConfirm', { count: paths.length }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
+  assetError.value = ''
+  try {
+    await api.deleteWebsiteAssets(site.value.id, paths)
+    if (selectedAsset.value && paths.includes(selectedAsset.value.path)) resetPreview()
+    selectedPaths.value = []
+    notifySuccess(t('websites.assetsDeleted', { count: paths.length }))
+    await loadAssets()
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  }
+}
+
+function downloadSelected(): void {
+  if (!site.value) return
+  for (const path of selectedPaths.value) {
+    const link = document.createElement('a')
+    link.href = api.websiteAssetUrl(site.value.id, path)
+    link.download = baseName(path)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
   }
 }
 
@@ -1026,6 +1213,285 @@ function pickUploadDirectory(event: Event): void {
   assetError.value = ''
 }
 
+// ---- path dialogs (new folder / rename / move / copy) -------------------
+
+function normalizeFolder(value: string): string {
+  let path = value.trim()
+  if (!path.startsWith('/')) path = '/' + path
+  path = path.replace(/\/+$/, '')
+  return path || '/'
+}
+
+function assetsUnder(folder: string): WebsiteAsset[] {
+  const prefix = folder.replace(/\/+$/, '')
+  return assets.value.filter((item) => item.path === prefix || item.path.startsWith(prefix + '/'))
+}
+
+function openPathDialog(mode: PathDialogMode, from = '', target = ''): void {
+  if (!canWriteSites.value || !site.value || isNew.value) return
+  pathDialog.value = { mode, from, target }
+  pathDialogError.value = ''
+}
+
+function closePathDialog(): void {
+  if (pathDialogBusy.value) return
+  pathDialog.value = null
+  pathDialogError.value = ''
+}
+
+async function removeFolder(folder: string): Promise<void> {
+  if (!site.value || !canWriteSites.value) return
+  const items = assetsUnder(folder)
+  if (items.length === 0) return
+  if (
+    !(await confirmAction({
+      message: t('websites.folderDeleteConfirm', { path: folder, count: items.length }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    }))
+  )
+    return
+  assetError.value = ''
+  try {
+    await api.deleteWebsiteAssets(
+      site.value.id,
+      items.map((item) => item.path),
+    )
+    if (assetFolder.value === folder) assetFolder.value = directoryOf(folder)
+    notifySuccess(t('websites.folderDeleted'))
+    await loadAssets()
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  }
+}
+
+async function submitPathDialog(): Promise<void> {
+  const dialog = pathDialog.value
+  if (!dialog || !site.value) return
+  pathDialogBusy.value = true
+  pathDialogError.value = ''
+  try {
+    if (dialog.mode === 'folder') {
+      const folder = normalizeFolder(dialog.target)
+      if (folder === '/') throw new Error(t('websites.folderNameRequired'))
+      if (assets.value.some((item) => item.path === folder + '/' + FOLDER_MARKER)) {
+        throw new Error(t('websites.pathExists'))
+      }
+      await api.uploadWebsiteAsset(
+        site.value.id,
+        folder + '/' + FOLDER_MARKER,
+        new Blob([], { type: 'application/x-webgateway-folder' }),
+        { ifNoneMatch: true },
+      )
+      notifySuccess(t('websites.folderCreated'))
+      pathDialog.value = null
+      enterFolder(folder)
+      await loadAssets()
+      return
+    }
+
+    const isFolder = dialog.from.endsWith('/')
+    const source = dialog.from.replace(/\/+$/, '')
+    const target = normalizeFolder(dialog.target)
+    if (isFolder) {
+      if (target === source || target.startsWith(source + '/')) {
+        throw new Error(t('websites.folderTargetInvalid'))
+      }
+      const items = assetsUnder(source)
+      if (items.length === 0) throw new Error(t('websites.folderEmpty'))
+      const occupied = new Set(assets.value.map((item) => item.path))
+      const destinations = items.map((item) => target + item.path.slice(source.length))
+      if (destinations.some((path) => occupied.has(path))) {
+        throw new Error(t('websites.pathExists'))
+      }
+      for (const [index, item] of items.entries()) {
+        const next = destinations[index] as string
+        if (dialog.mode === 'copy') {
+          await api.copyWebsiteAsset(site.value.id, item.path, next)
+        } else {
+          await api.moveWebsiteAsset(site.value.id, item.path, next)
+        }
+      }
+      notifySuccess(dialog.mode === 'copy' ? t('websites.folderCopied') : t('websites.folderMoved'))
+      pathDialog.value = null
+      enterFolder(target)
+      await loadAssets()
+      return
+    }
+
+    if (source === target) {
+      pathDialog.value = null
+      return
+    }
+    if (dialog.mode === 'copy') {
+      await api.copyWebsiteAsset(site.value.id, source, target)
+    } else {
+      await api.moveWebsiteAsset(site.value.id, source, target)
+    }
+    notifySuccess(dialog.mode === 'copy' ? t('websites.fileCopied') : t('websites.fileMoved'))
+    if (selectedAsset.value?.path === source) resetPreview()
+    pathDialog.value = null
+    await loadAssets()
+  } catch (reason) {
+    pathDialogError.value = errorMessage(reason)
+  } finally {
+    pathDialogBusy.value = false
+  }
+}
+
+// ---- inline text editor --------------------------------------------------
+
+function diffSummary(original: string, next: string): { added: number; removed: number } {
+  const before = original.split('\n')
+  const after = next.split('\n')
+  const counts = new Map<string, number>()
+  for (const line of before) counts.set(line, (counts.get(line) ?? 0) + 1)
+  let added = 0
+  for (const line of after) {
+    const remaining = counts.get(line) ?? 0
+    if (remaining > 0) counts.set(line, remaining - 1)
+    else added += 1
+  }
+  let removed = 0
+  for (const remaining of counts.values()) removed += remaining
+  return { added, removed }
+}
+
+async function openEditor(item: WebsiteAsset): Promise<void> {
+  if (!site.value || !canWriteSites.value) return
+  if (item.size > TEXT_PREVIEW_LIMIT) {
+    assetError.value = t('websites.previewTooLarge')
+    return
+  }
+  editorError.value = ''
+  try {
+    const text = await api.websiteAssetText(site.value.id, item.path)
+    editorPath.value = item.path
+    editorEtag.value = item.etag
+    editorOriginal.value = text
+    editorText.value = text
+    editorOpen.value = true
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  }
+}
+
+function closeEditor(): void {
+  editorOpen.value = false
+  editorPath.value = ''
+  editorEtag.value = ''
+  editorOriginal.value = ''
+  editorText.value = ''
+  editorError.value = ''
+}
+
+async function saveEditor(force = false): Promise<void> {
+  if (!site.value || !editorPath.value || editorSaving.value) return
+  if (!editorDirty.value && !force) {
+    closeEditor()
+    return
+  }
+  if (!force) {
+    const summary = diffSummary(editorOriginal.value, editorText.value)
+    const confirmed = await confirmAction({
+      message: t('websites.editorConfirm', { added: summary.added, removed: summary.removed }),
+      confirmLabel: t('common.save'),
+    })
+    if (!confirmed) return
+  }
+  editorSaving.value = true
+  editorError.value = ''
+  const path = editorPath.value
+  try {
+    await api.saveWebsiteAssetText(
+      site.value.id,
+      path,
+      editorText.value,
+      force ? {} : { ifMatch: editorEtag.value },
+    )
+    notifySuccess(t('websites.editorSaved'))
+    closeEditor()
+    if (selectedAsset.value?.path === path) resetPreview()
+    await loadAssets()
+  } catch (reason) {
+    const status = (reason as { status?: number }).status
+    if (status === 409 && !force) {
+      editorSaving.value = false
+      const overwrite = await confirmAction({
+        message: t('websites.editorConflict'),
+        confirmLabel: t('common.overwrite'),
+        danger: true,
+      })
+      if (overwrite) {
+        await saveEditor(true)
+        return
+      }
+      editorError.value = errorMessage(reason)
+    } else {
+      editorError.value = errorMessage(reason)
+    }
+  } finally {
+    editorSaving.value = false
+  }
+}
+
+// ---- uploads, overwrite handling and drag & drop -------------------------
+
+function conflictStatus(reason: unknown): boolean {
+  return (reason as { status?: number }).status === 409
+}
+
+async function uploadWithOverwrite(path: string, file: Blob): Promise<boolean> {
+  if (!site.value) return false
+  try {
+    await api.uploadWebsiteAsset(site.value.id, path, file, { ifNoneMatch: true })
+    return true
+  } catch (reason) {
+    if (!conflictStatus(reason)) throw reason
+    const overwrite = await confirmAction({
+      message: t('websites.assetOverwriteConfirm', { path }),
+      confirmLabel: t('common.overwrite'),
+      danger: true,
+    })
+    if (!overwrite) return false
+    await api.uploadWebsiteAsset(site.value.id, path, file)
+    return true
+  }
+}
+
+function setDragActive(active: boolean): void {
+  dragActive.value = active && canWriteSites.value && !isNew.value
+}
+
+async function handleDrop(event: DragEvent): Promise<void> {
+  dragActive.value = false
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (!site.value || !canWriteSites.value || isNew.value || files.length === 0) return
+  const folder = assetFolder.value || '/'
+  assetUploading.value = true
+  uploadKind.value = 'directory'
+  uploadDone.value = 0
+  uploadTotal.value = files.length
+  assetError.value = ''
+  let uploaded = 0
+  try {
+    for (const file of files) {
+      const target = joinDirectoryAssetPath(folder, safeName(file.name))
+      if (await uploadWithOverwrite(target, file)) uploaded += 1
+      uploadDone.value = uploaded
+    }
+    if (uploaded > 0) notifySuccess(t('websites.assetDropped', { count: uploaded }))
+    await loadAssets()
+  } catch (reason) {
+    assetError.value = errorMessage(reason)
+  } finally {
+    assetUploading.value = false
+    uploadKind.value = null
+    uploadDone.value = 0
+    uploadTotal.value = 0
+  }
+}
+
 async function uploadSingle(): Promise<void> {
   if (!site.value || !uploadFile.value || assetUploading.value) return
   const path = uploadPath.value.trim()
@@ -1043,7 +1509,8 @@ async function uploadSingle(): Promise<void> {
   uploadTotal.value = 1
   assetError.value = ''
   try {
-    await api.uploadWebsiteAsset(site.value.id, path, uploadFile.value)
+    const uploaded = await uploadWithOverwrite(path, uploadFile.value)
+    if (!uploaded) return
     uploadDone.value = 1
     notifySuccess(t('websites.assetUploaded'))
     uploadOpen.value = false
@@ -1080,6 +1547,22 @@ async function uploadDirectory(): Promise<void> {
     assetError.value = t('websites.assetDirectoryQuota')
     return
   }
+  let conflicts = 0
+  for (const file of files) {
+    const relative = directoryRelativePath(file)
+    if (!relative) continue
+    const target = joinDirectoryAssetPath(uploadDirPath.value, relative)
+    if (existing.has(target) && (existing.get(target) ?? 0) >= 0) conflicts += 1
+  }
+  if (
+    conflicts > 0 &&
+    !(await confirmAction({
+      message: t('websites.directoryOverwriteConfirm', { count: conflicts }),
+      confirmLabel: t('common.overwrite'),
+      danger: true,
+    }))
+  )
+    return
   assetUploading.value = true
   uploadKind.value = 'directory'
   uploadDone.value = 0
@@ -1209,10 +1692,21 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload)
+  // Every same-document navigation (sidebar, breadcrumbs, browser back) goes
+  // through this guard, so unsaved edits are never dropped silently.
+  setNavigationGuard(async () => {
+    if (!dirty.value) return true
+    return await confirmAction({
+      message: t('websites.discardConfirm'),
+      confirmLabel: t('common.discardChanges'),
+      danger: true,
+    })
+  })
   void loadSite()
 })
 
 onBeforeUnmount(() => {
+  setNavigationGuard(null)
   window.removeEventListener('beforeunload', handleBeforeUnload)
   previewSeq += 1
 })
@@ -1820,7 +2314,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else-if="activeTab === 'files'" class="file-layout">
-        <section class="card file-main">
+        <section
+          class="card file-main"
+          :class="{ 'is-dragging': dragActive }"
+          @dragover.prevent="setDragActive(true)"
+          @dragleave.self="setDragActive(false)"
+          @drop.prevent="handleDrop"
+        >
+          <div v-if="dragActive" class="file-drop-hint">{{ t('websites.fileDropHint') }}</div>
           <div class="file-toolbar">
             <div class="file-toolbar-title">
               <h3>{{ t('websites.files') }}</h3>
@@ -1838,6 +2339,18 @@ onBeforeUnmount(() => {
               <div class="file-folder-select">
                 <SelectField v-model="assetFolder" :options="folderOptions" />
               </div>
+              <div class="file-folder-select">
+                <SelectField v-model="assetKindFilter" :options="kindOptions" />
+              </div>
+              <button
+                v-if="canWriteSites"
+                class="btn small"
+                type="button"
+                @click="openPathDialog('folder')"
+              >
+                <AppIcon name="plus" :size="13" />
+                {{ t('websites.folderNew') }}
+              </button>
               <button
                 v-if="canWriteSites"
                 class="btn small primary"
@@ -1859,15 +2372,100 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <nav class="file-breadcrumbs" :aria-label="t('websites.filePath')">
+            <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path || 'all'">
+              <span v-if="index > 0" class="file-crumb-sep">/</span>
+              <button
+                class="file-crumb"
+                :class="{ current: index === breadcrumbs.length - 1 }"
+                type="button"
+                @click="goToBreadcrumb(crumb.path)"
+              >
+                {{ crumb.label }}
+              </button>
+            </template>
+          </nav>
+
           <div class="asset-usage">
             <span>{{
-              t('websites.fileCount', { count: formatNumber(filteredAssets.length) })
+              t('websites.fileCountCurrent', {
+                current: formatNumber(currentFileCount),
+                total: formatNumber(totalFileCount),
+              })
             }}</span>
             <span class="muted small-text">
               {{ formatBytes(assetUsage) }} / {{ formatBytes(assetQuota) }}
             </span>
           </div>
           <div class="asset-bar"><i :style="{ width: assetPercent + '%' }"></i></div>
+
+          <div v-if="selectedCount > 0" class="file-batch">
+            <span>{{ t('websites.filesSelected', { count: formatNumber(selectedCount) }) }}</span>
+            <button class="btn small" type="button" @click="downloadSelected">
+              <AppIcon name="download" :size="13" />
+              {{ t('websites.download') }}
+            </button>
+            <button
+              v-if="canWriteSites"
+              class="btn small danger"
+              type="button"
+              @click="removeSelected"
+            >
+              <AppIcon name="close" :size="13" />
+              {{ t('websites.delete') }}
+            </button>
+            <button class="btn small text" type="button" @click="selectedPaths = []">
+              {{ t('common.cancel') }}
+            </button>
+          </div>
+
+          <div v-if="childFolders.length" class="file-folders">
+            <div v-for="folder in childFolders" :key="folder" class="file-folder-tile">
+              <button class="file-folder-open" type="button" @click="enterFolder(folder)">
+                <AppIcon name="folder" :size="15" />
+                <span class="mono">{{ baseName(folder) }}</span>
+              </button>
+              <span v-if="canWriteSites" class="file-folder-actions" @click.stop>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  :title="t('websites.fileRename')"
+                  :aria-label="t('websites.fileRename')"
+                  @click="openPathDialog('rename', folder + '/', folder)"
+                >
+                  <AppIcon name="file" :size="14" />
+                </button>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  :title="t('websites.fileCopy')"
+                  :aria-label="t('websites.fileCopy')"
+                  @click="openPathDialog('copy', folder + '/', folder)"
+                >
+                  <AppIcon name="copy" :size="14" />
+                </button>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  :title="t('websites.fileMove')"
+                  :aria-label="t('websites.fileMove')"
+                  @click="openPathDialog('move', folder + '/', folder)"
+                >
+                  <AppIcon name="arrow" :size="14" />
+                </button>
+                <button
+                  class="icon-btn danger"
+                  type="button"
+                  :title="t('common.delete')"
+                  :aria-label="t('common.delete')"
+                  @click="removeFolder(folder)"
+                >
+                  <AppIcon name="close" :size="14" />
+                </button>
+              </span>
+            </div>
+          </div>
+
           <div v-if="assetError" class="form-error">{{ assetError }}</div>
           <div v-if="assetLoading" class="muted small-text">{{ t('common.loading') }}…</div>
 
@@ -1877,7 +2475,17 @@ onBeforeUnmount(() => {
 
           <div v-else class="file-table">
             <div class="file-table-head">
-              <span>{{ t('websites.filePath') }}</span>
+              <span class="file-check-cell">
+                <input
+                  type="checkbox"
+                  class="file-check"
+                  :checked="allSelected"
+                  :indeterminate="someSelected"
+                  :aria-label="t('websites.selectAll')"
+                  @change="toggleSelectAll"
+                />
+                <span>{{ t('websites.filePath') }}</span>
+              </span>
               <span>{{ t('websites.fileType') }}</span>
               <span>{{ t('websites.fileSize') }}</span>
               <span>{{ t('websites.fileUpdated') }}</span>
@@ -1887,7 +2495,10 @@ onBeforeUnmount(() => {
               v-for="item in filteredAssets"
               :key="item.path"
               class="file-row"
-              :class="{ active: selectedAsset?.path === item.path }"
+              :class="{
+                active: selectedAsset?.path === item.path,
+                selected: isSelected(item.path),
+              }"
               role="button"
               tabindex="0"
               @click="selectAsset(item)"
@@ -1895,6 +2506,14 @@ onBeforeUnmount(() => {
               @keydown.space.prevent="selectAsset(item)"
             >
               <span class="file-name">
+                <input
+                  type="checkbox"
+                  class="file-check"
+                  :checked="isSelected(item.path)"
+                  :aria-label="t('websites.selectFileLabel', { path: item.path })"
+                  @click.stop
+                  @change="toggleSelected(item.path)"
+                />
                 <AppIcon name="file" :size="15" />
                 <span class="mono">{{ baseName(item.path) }}</span>
                 <small v-if="directoryOf(item.path) !== '/'" class="muted">
@@ -1905,6 +2524,36 @@ onBeforeUnmount(() => {
               <span class="muted small-text">{{ formatBytes(item.size) }}</span>
               <span class="muted small-text file-time">{{ formatDateTime(item.updated_at) }}</span>
               <span class="file-actions" @click.stop @keydown.stop>
+                <button
+                  v-if="canWriteSites"
+                  class="icon-btn"
+                  type="button"
+                  :aria-label="t('websites.fileRename')"
+                  :title="t('websites.fileRename')"
+                  @click="openPathDialog('rename', item.path, item.path)"
+                >
+                  <AppIcon name="file" :size="15" />
+                </button>
+                <button
+                  v-if="canWriteSites"
+                  class="icon-btn"
+                  type="button"
+                  :aria-label="t('websites.fileCopy')"
+                  :title="t('websites.fileCopy')"
+                  @click="openPathDialog('copy', item.path, item.path)"
+                >
+                  <AppIcon name="copy" :size="15" />
+                </button>
+                <button
+                  v-if="canWriteSites"
+                  class="icon-btn"
+                  type="button"
+                  :aria-label="t('websites.fileMove')"
+                  :title="t('websites.fileMove')"
+                  @click="openPathDialog('move', item.path, item.path)"
+                >
+                  <AppIcon name="arrow" :size="15" />
+                </button>
                 <a
                   class="icon-btn"
                   :href="api.websiteAssetUrl(site?.id ?? '', item.path)"
@@ -1937,6 +2586,16 @@ onBeforeUnmount(() => {
                 <span class="mono muted small-text">{{ selectedAsset.path }}</span>
               </div>
               <div class="file-preview-actions">
+                <button
+                  v-if="canWriteSites && previewMode === 'text'"
+                  class="icon-btn"
+                  type="button"
+                  :aria-label="t('websites.editorOpen')"
+                  :title="t('websites.editorOpen')"
+                  @click="openEditor(selectedAsset)"
+                >
+                  <AppIcon name="preview" :size="15" />
+                </button>
                 <a
                   class="icon-btn"
                   :href="previewUrl"
@@ -2008,6 +2667,69 @@ onBeforeUnmount(() => {
             <p class="muted small-text">{{ t('websites.filesHint') }}</p>
           </div>
         </aside>
+
+        <AppModal v-if="pathDialog" :title="pathDialogTitle" @close="closePathDialog">
+          <form class="path-dialog" @submit.prevent="submitPathDialog">
+            <p v-if="pathDialog.mode !== 'folder'" class="muted small-text mono">
+              {{ pathDialogFrom }}
+            </p>
+            <label class="field">
+              <span class="field-label">{{ t('websites.pathTarget') }}</span>
+              <input
+                v-model="pathDialog.target"
+                class="input mono"
+                :placeholder="t('websites.pathPlaceholder')"
+                autofocus
+              />
+            </label>
+            <p class="field-note">{{ t('websites.pathDialogHint') }}</p>
+            <p v-if="pathDialogError" class="form-error">{{ pathDialogError }}</p>
+            <div class="modal-actions">
+              <button class="btn text" type="button" @click="closePathDialog">
+                {{ t('common.cancel') }}
+              </button>
+              <button class="btn primary" type="submit" :disabled="pathDialogBusy">
+                {{ t('common.save') }}
+              </button>
+            </div>
+          </form>
+        </AppModal>
+
+        <AppModal
+          v-if="editorOpen"
+          :title="t('websites.editorTitle', { path: editorPath })"
+          wide
+          @close="closeEditor"
+        >
+          <div class="file-editor">
+            <textarea
+              v-model="editorText"
+              class="input mono file-editor-text"
+              spellcheck="false"
+            ></textarea>
+            <div class="file-editor-meta">
+              <span class="muted small-text">
+                {{ t('websites.previewLines', { count: formatNumber(editorLineCount) }) }}
+              </span>
+              <span v-if="editorDirty" class="dirty-pill">{{ t('common.unsaved') }}</span>
+              <span class="muted small-text mono">ETag {{ editorEtag.slice(0, 12) }}</span>
+            </div>
+            <p v-if="editorError" class="form-error">{{ editorError }}</p>
+            <div class="modal-actions">
+              <button class="btn text" type="button" :disabled="editorSaving" @click="closeEditor">
+                {{ t('common.cancel') }}
+              </button>
+              <button
+                class="btn primary"
+                type="button"
+                :disabled="editorSaving || !editorDirty"
+                @click="saveEditor()"
+              >
+                {{ editorSaving ? t('common.saving') : t('common.save') }}
+              </button>
+            </div>
+          </div>
+        </AppModal>
       </div>
 
       <section v-else class="card console-card history-card">

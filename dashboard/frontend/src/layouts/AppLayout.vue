@@ -189,7 +189,7 @@ async function logout(): Promise<void> {
     // The session may already be invalid; dropping the local state is enough.
   }
   clearSession()
-  navigate('/login')
+  navigate('/login', { skipGuard: true })
 }
 
 function onKeydown(event: KeyboardEvent): void {
