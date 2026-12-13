@@ -776,3 +776,5 @@
 - **发布**：commit `637a888`，tag `v0.1.0-preview.19`；生产已部署，面板 `index-DTwLo0p2.js`；
   生产 WAF UA/IP/CC/关闭/审计 smoke 通过；nftables DNAT 保留外部源 IP（实测 `remote_addr=10.240.0.3`），
   仅宿主机回环请求显示 `172.18.0.1`；IP 规则可直接用 raw，前置 CDN/反代再用 `get_request_ip`。
+- **独立页发布**：commit `fa13b32`，tag `v0.1.0-preview.20`；生产面板 `index-EY9a53cg.js`；
+  浏览器 smoke 覆盖「网站防护」列表与编辑页。

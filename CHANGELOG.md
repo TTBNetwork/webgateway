@@ -1335,3 +1335,7 @@
 - 站点控制台移除内嵌 WAF 表单，头部增加「网站防护」入口；避免两处编辑同一配置。
 - 权限沿用 admin/service 可写、view 只读；未保存离开走全局导航确认。
 - 测试：前端 type-check/lint/build 通过（99 modules）；浏览器 smoke 覆盖列表/编辑页。
+- **发布**：commit `fa13b32`，tag `v0.1.0-preview.20`；生产 image
+  `webgateway:0.1.0-preview.20-release`，备份
+  `release-0.1.0-preview.20-20261213T185156Z`；面板 `index-EY9a53cg.js`；
+  生产浏览器 smoke 覆盖「网站防护」列表与编辑页。
