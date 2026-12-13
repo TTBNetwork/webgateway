@@ -773,4 +773,5 @@
 - **边界**：HTTP/1.1/2/3 覆盖；WebSocket/CONNECT 暂不经过 WAF；不做 JS challenge/CAPTCHA/全局配额。
 - **验证**：gateway 135、dashboard 62；测试环境 UA/IP/CC/关闭/审计端到端 smoke 通过。
 - **发布**：commit `637a888`，tag `v0.1.0-preview.19`；生产已部署，面板 `index-DTwLo0p2.js`；
-  生产 WAF UA/IP/CC/关闭/审计 smoke 通过（Docker NAT 下需用真实客户端 IP 配置 IP 规则）。
+  生产 WAF UA/IP/CC/关闭/审计 smoke 通过；nftables DNAT 保留外部源 IP（实测 `remote_addr=10.240.0.3`），
+  仅宿主机回环请求显示 `172.18.0.1`；IP 规则可直接用 raw，前置 CDN/反代再用 `get_request_ip`。

@@ -1326,3 +1326,5 @@
   `release-0.1.0-preview.19-20261213T183600Z`；面板 `assets/index-DTwLo0p2.js`。
   本次用 `release-prod.sh --asset` 复用本地归档；生产 WAF UA/IP/CC/关闭/审计 smoke 通过，
   `/api/logs` 返回 `geo_source=ip2region+mmdb`、dashboard RSS 约 59 MB。
+- 生产 nftables 将 80/443 DNAT 到 gateway 容器，保留源 IP；外部请求实测
+  `remote_addr=10.240.0.3`，因此 IP 规则可直接用 raw；仅宿主机回环请求显示 `172.18.0.1`。

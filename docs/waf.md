@@ -59,9 +59,11 @@
 
 当前覆盖 HTTP/1.1、HTTP/2 与 HTTP/3。WebSocket/CONNECT 升级在站点解析前分流，**暂不经过 WAF**（试点边界，后续可补）。
 
-生产 Docker 端口映射下，网关看到的客户端 IP 是 Docker 网关（如 `172.18.0.1`）。
-要按真实访客 IP 过滤，需在站点 `get_request_ip` 选择 `xForwardedFor`/`xRealIP`，
-或启用 PROXY protocol；否则 IP 名单匹配的是容器网关地址。
+生产由宿主机 nftables 把 80/443 DNAT 到 gateway 容器（`172.18.0.4`）。DNAT 只改目标地址，
+保留源地址；实测外部请求的 `remote_addr` 是真实来源（例如 `10.240.0.3`），因此 IP 规则可直接
+使用 `raw`。只有从生产宿主机自身访问 `127.0.0.1:80` 这类回环/hairpin 流量会被 Docker
+伪装为 `172.18.0.1`，不能代表外部客户端。若前面还有 CDN/反代，则按
+`get_request_ip`（`xForwardedFor`/`xRealIP`）或 PROXY protocol 取真实 IP。
 
 ## 3. 指标
 

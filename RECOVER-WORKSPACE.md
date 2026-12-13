@@ -147,8 +147,8 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   - 发布使用 `release-prod.sh --asset release/webgateway-linux-amd64.tar.gz`（GitHub Release
     资源下载在本机/生产仍不可靠）；镜像 `/app/VERSION` 校验通过。
   - 生产 WAF smoke：UA 403、IP 403、CC 404/404/429、关闭恢复、访问日志含
-    `X-WebGateway-WAF`；Docker NAT 下客户端 IP 为 `172.18.0.1`，真实 IP 规则需配合
-    `get_request_ip`/PROXY protocol。GeoIP 仍为 country + xdb，RSS 约 59 MB。
+    `X-WebGateway-WAF`；生产 nftables DNAT 保留源 IP，外部请求实测 `remote_addr=10.240.0.3`，
+    IP 规则可直接用 raw；仅宿主机回环请求显示 `172.18.0.1`。GeoIP 仍为 country + xdb，RSS 约 59 MB。
 - 先前部署 `v0.1.0-preview.18`（tag `12476ef`）：
   - image `webgateway:0.1.0-preview.18-release`；备份
     `/opt/webgateway/backup/release-0.1.0-preview.18-20261211T141314Z`
