@@ -9,6 +9,8 @@ import DnsProvidersView from '../views/DnsProvidersView.vue'
 import GatewaysView from '../views/GatewaysView.vue'
 import LogsView from '../views/LogsView.vue'
 import NotFoundView from '../views/NotFoundView.vue'
+import ProtectionConsoleView from '../views/ProtectionConsoleView.vue'
+import ProtectionView from '../views/ProtectionView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import UsersView from '../views/UsersView.vue'
 import WebsiteConsoleView from '../views/WebsiteConsoleView.vue'
@@ -41,6 +43,7 @@ const menuGroups: NavGroup[] = [
     icon: 'websites',
     items: [
       { path: '/websites', key: 'nav.websites' },
+      { path: '/protection', key: 'nav.protection' },
       { path: '/certificates', key: 'nav.certificates' },
       { path: '/dns', key: 'nav.dns' },
     ],
@@ -71,6 +74,7 @@ const menuGroups: NavGroup[] = [
 const views = {
   '/': DashboardView,
   '/websites': WebsitesView,
+  '/protection': ProtectionView,
   '/certificates': CertificatesView,
   '/dns': DnsProvidersView,
   '/gateways': GatewaysView,
@@ -95,12 +99,17 @@ const groups = computed<NavGroup[]>(() =>
 const isWebsiteConsole = computed(
   () => route.path === '/websites/new' || route.path.startsWith('/websites/'),
 )
-// The console is a sub-page of the websites menu, not a new top-level entry.
-// Keeping navPath on /websites preserves the sidebar selection and breadcrumb
-// while the URL addresses a specific site.
-const navPath = computed(() => (isWebsiteConsole.value ? '/websites' : route.path))
+const isProtectionConsole = computed(() => route.path.startsWith('/protection/'))
+// Console pages are sub-pages of their list menu; keeping navPath on the list
+// path preserves the sidebar selection and breadcrumb.
+const navPath = computed(() => {
+  if (isWebsiteConsole.value) return '/websites'
+  if (isProtectionConsole.value) return '/protection'
+  return route.path
+})
 const activeView = computed(() => {
   if (isWebsiteConsole.value) return WebsiteConsoleView
+  if (isProtectionConsole.value) return ProtectionConsoleView
   return views[route.path as keyof typeof views] ?? NotFoundView
 })
 const activeGroup = computed(() =>
@@ -112,6 +121,7 @@ const activeItem = computed(() =>
 const consoleCrumb = computed(() => {
   if (route.path === '/websites/new') return t('websites.createTitle')
   if (isWebsiteConsole.value) return t('websites.console')
+  if (isProtectionConsole.value) return t('protection.console')
   return ''
 })
 const openMenu = ref<MessageKey | null>(null)

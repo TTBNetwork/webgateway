@@ -3900,6 +3900,58 @@ body.modal-open {
   white-space: pre;
 }
 
+.protection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+}
+
+.protection-toolbar .search-box {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.protection-filter {
+  width: 160px;
+}
+
+.protection-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.protection-status {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.protection-status.on {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.protection-action {
+  text-align: right;
+}
+
+.protection-card {
+  max-width: 860px;
+}
+
 .file-editor-text {
   width: 100%;
   min-height: 360px;

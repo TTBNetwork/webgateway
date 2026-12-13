@@ -92,14 +92,6 @@ const tabDisabled = computed(() => (isNew.value ? [1, 2] : []))
 type HeaderMode = 'set' | 'remove'
 const headerMode = ref<HeaderMode>('set')
 const headerModeLabels = computed(() => [t('websites.headersSet'), t('websites.headersRemove')])
-const wafModeOptions = computed(() => [
-  { value: 'deny' as const, label: t('websites.wafModeDeny') },
-  { value: 'allow' as const, label: t('websites.wafModeAllow') },
-])
-const wafStatusOptions = computed(() => [
-  { value: 429, label: '429 Too Many Requests' },
-  { value: 403, label: '403 Forbidden' },
-])
 const headerModeIndex = computed({
   get: () => (headerMode.value === 'set' ? 0 : 1),
   set: (index: number) => {
@@ -143,14 +135,6 @@ const form = reactive({
   headerSet: [] as Array<{ name: string; value: string }>,
   headerRemove: [] as string[],
   headersExtra: {} as Record<string, unknown>,
-  wafEnabled: false,
-  wafIpMode: 'deny' as 'deny' | 'allow',
-  wafIpRules: '',
-  wafUaMode: 'deny' as 'deny' | 'allow',
-  wafUaRules: '',
-  wafCcLimit: 0,
-  wafCcWindow: 60,
-  wafCcStatus: 429,
   staticEnabled: false,
   staticIndex: '/index.html',
   staticSpa: false,
@@ -321,14 +305,6 @@ function resetFormValues(): void {
   form.headerSet = []
   form.headerRemove = []
   form.headersExtra = {}
-  form.wafEnabled = false
-  form.wafIpMode = 'deny'
-  form.wafIpRules = ''
-  form.wafUaMode = 'deny'
-  form.wafUaRules = ''
-  form.wafCcLimit = 0
-  form.wafCcWindow = 60
-  form.wafCcStatus = 429
   form.staticEnabled = false
   form.staticIndex = '/index.html'
   form.staticSpa = false
@@ -446,31 +422,6 @@ function applySite(item: WebsiteConfig | null): void {
     }
     headerMode.value = 'set'
 
-    const waf = config.waf
-    if (waf && typeof waf === 'object' && !Array.isArray(waf)) {
-      const value = waf as Record<string, unknown>
-      form.wafEnabled = Boolean(value.enabled)
-      const ip = (value.ip ?? {}) as Record<string, unknown>
-      form.wafIpMode = ip.mode === 'allow' ? 'allow' : 'deny'
-      form.wafIpRules = Array.isArray(ip.rules) ? ip.rules.map(String).join('\n') : ''
-      const ua = (value.ua ?? {}) as Record<string, unknown>
-      form.wafUaMode = ua.mode === 'allow' ? 'allow' : 'deny'
-      form.wafUaRules = Array.isArray(ua.rules) ? ua.rules.map(String).join('\n') : ''
-      const cc = (value.cc ?? {}) as Record<string, unknown>
-      form.wafCcLimit = Number(cc.limit ?? 0) || 0
-      form.wafCcWindow = Number(cc.window_secs ?? 60) || 60
-      form.wafCcStatus = Number(cc.status) === 403 ? 403 : 429
-    } else {
-      form.wafEnabled = false
-      form.wafIpMode = 'deny'
-      form.wafIpRules = ''
-      form.wafUaMode = 'deny'
-      form.wafUaRules = ''
-      form.wafCcLimit = 0
-      form.wafCcWindow = 60
-      form.wafCcStatus = 429
-    }
-
     const extra = { ...config }
     delete extra.cache
     delete extra.health_check
@@ -478,7 +429,6 @@ function applySite(item: WebsiteConfig | null): void {
     delete extra.static
     delete extra.rewrites
     delete extra.headers
-    delete extra.waf
     form.extraConfig = extra
   }
   hydrating = false
@@ -557,6 +507,11 @@ async function loadSite(): Promise<void> {
   } finally {
     if (seq === loadSeq) loading.value = false
   }
+}
+
+function openProtection(): void {
+  if (!site.value) return
+  void navigate('/protection/' + encodeURIComponent(site.value.id))
 }
 
 async function goBack(): Promise<void> {
@@ -723,30 +678,6 @@ async function submit(): Promise<void> {
       }
     } else {
       delete config.headers
-    }
-
-    if (form.wafEnabled) {
-      const parseRules = (value: string): string[] =>
-        value
-          .split(/\r?\n/)
-          .map((rule) => rule.trim())
-          .filter(Boolean)
-      const waf: Record<string, unknown> = { enabled: true }
-      const ipRules = parseRules(form.wafIpRules)
-      if (ipRules.length > 0) waf.ip = { mode: form.wafIpMode, rules: ipRules }
-      const uaRules = parseRules(form.wafUaRules)
-      if (uaRules.length > 0) waf.ua = { mode: form.wafUaMode, rules: uaRules }
-      const ccLimit = Math.max(0, Math.round(form.wafCcLimit) || 0)
-      if (ccLimit > 0) {
-        waf.cc = {
-          limit: Math.min(1_000_000, ccLimit),
-          window_secs: Math.min(3600, Math.max(1, Math.round(form.wafCcWindow) || 60)),
-          status: form.wafCcStatus === 403 ? 403 : 429,
-        }
-      }
-      config.waf = waf
-    } else {
-      delete config.waf
     }
 
     if (form.cacheEnabled) {
@@ -1808,6 +1739,9 @@ onBeforeUnmount(() => {
           class="console-switch"
         />
         <span v-if="dirty" class="dirty-pill">{{ t('websites.dirty') }}</span>
+        <button v-if="!isNew" class="btn" type="button" @click="openProtection">
+          {{ t('nav.protection') }}
+        </button>
         <button v-if="!isNew" class="btn" type="button" :disabled="loading" @click="refreshSite">
           <AppIcon name="refresh" :size="14" />
           {{ t('common.refresh') }}
@@ -2124,81 +2058,6 @@ onBeforeUnmount(() => {
               </template>
             </template>
             <p v-else class="muted small-text">{{ t('websites.headersHint') }}</p>
-          </section>
-
-          <section class="card console-card" data-testid="waf-section">
-            <div class="section-head">
-              <div>
-                <h3 class="label-with-tip">
-                  {{ t('websites.waf') }}
-                  <InfoTip :text="t('websites.wafHint')" />
-                </h3>
-                <p class="field-note">{{ t('websites.wafSubtitle') }}</p>
-              </div>
-              <ToggleSwitch v-model="form.wafEnabled" :label="t('websites.wafEnabled')" />
-            </div>
-
-            <template v-if="form.wafEnabled">
-              <div class="form-grid">
-                <label class="field">
-                  <span class="field-label">{{ t('websites.wafIpMode') }}</span>
-                  <SelectField v-model="form.wafIpMode" :options="wafModeOptions" />
-                </label>
-                <label class="field">
-                  <span class="field-label">{{ t('websites.wafUaMode') }}</span>
-                  <SelectField v-model="form.wafUaMode" :options="wafModeOptions" />
-                </label>
-              </div>
-
-              <label class="field">
-                <span class="field-label">{{ t('websites.wafIpRules') }}</span>
-                <textarea
-                  v-model="form.wafIpRules"
-                  class="input mono waf-rules"
-                  :placeholder="t('websites.wafIpPlaceholder')"
-                ></textarea>
-                <span class="field-note">{{ t('websites.wafIpHint') }}</span>
-              </label>
-
-              <label class="field">
-                <span class="field-label">{{ t('websites.wafUaRules') }}</span>
-                <textarea
-                  v-model="form.wafUaRules"
-                  class="input mono waf-rules"
-                  :placeholder="t('websites.wafUaPlaceholder')"
-                ></textarea>
-                <span class="field-note">{{ t('websites.wafUaHint') }}</span>
-              </label>
-
-              <div class="form-grid">
-                <label class="field">
-                  <span class="field-label">{{ t('websites.wafCcLimit') }}</span>
-                  <input
-                    v-model.number="form.wafCcLimit"
-                    class="input"
-                    type="number"
-                    min="0"
-                    max="1000000"
-                  />
-                </label>
-                <label class="field">
-                  <span class="field-label">{{ t('websites.wafCcWindow') }}</span>
-                  <input
-                    v-model.number="form.wafCcWindow"
-                    class="input"
-                    type="number"
-                    min="1"
-                    max="3600"
-                  />
-                </label>
-                <label class="field">
-                  <span class="field-label">{{ t('websites.wafCcStatus') }}</span>
-                  <SelectField v-model="form.wafCcStatus" :options="wafStatusOptions" />
-                </label>
-              </div>
-              <p class="field-note">{{ t('websites.wafCcHint') }}</p>
-            </template>
-            <p v-else class="muted small-text">{{ t('websites.wafHint') }}</p>
           </section>
 
           <div class="console-split">

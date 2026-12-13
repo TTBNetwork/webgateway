@@ -183,6 +183,19 @@ try {
   check(Boolean(siteId), 'websites API returned a site')
   await shot(page, '03-websites')
 
+  if (EXPECT_NEW_PANEL) {
+    console.log('[protection]')
+    await page.goto(BASE + '/protection', { waitUntil: 'networkidle2', timeout: TIMEOUT })
+    await waitFor(page, '.protection-toolbar', 'protection toolbar')
+    const protectionRows = await page.$$('table tbody tr')
+    check(protectionRows.length > 0, 'protection page lists sites')
+    if (protectionRows[0]) {
+      await protectionRows[0].click()
+      await waitFor(page, '[data-testid="waf-editor"]', 'protection editor')
+      await shot(page, '04-protection-editor')
+    }
+  }
+
   if (siteId) {
     console.log('[site console]')
     await page.goto(BASE + '/websites/' + encodeURIComponent(siteId), {
@@ -190,12 +203,6 @@ try {
       timeout: TIMEOUT,
     })
     await waitFor(page, '.website-console', 'site console')
-    if (EXPECT_NEW_PANEL) {
-      check(
-        (await page.$$('[data-testid="waf-section"]')).length === 1,
-        'WAF/CC section is present',
-      )
-    }
     await waitFor(page, '.switch-bar-item', 'view switch')
     check((await page.$$eval('.switch-bar-item', (nodes) => nodes.length)) === 3, 'console has three views')
     await shot(page, '04-site-config')

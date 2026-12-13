@@ -1,15 +1,19 @@
 <script setup lang="ts">
 const model = defineModel<boolean>({ required: true })
 
-defineProps<{
-  label: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    label: string
+    disabled?: boolean
+  }>(),
+  { disabled: false },
+)
 </script>
 
 <template>
   <label class="toggle-switch" :class="{ 'is-on': model }">
     <span class="toggle-switch-label">{{ label }}</span>
-    <input v-model="model" type="checkbox" />
+    <input v-model="model" type="checkbox" :disabled="props.disabled" />
     <span class="toggle-switch-track" aria-hidden="true">
       <span class="toggle-switch-thumb"></span>
     </span>

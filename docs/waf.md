@@ -8,6 +8,14 @@
 
 配置保存在 `websites.config.waf`（JSONB），随站点保存/回滚；无新表、无迁移。
 
+管理入口是左侧一级菜单 **「网站防护」**：
+
+- `/protection`：所有站点列表，显示启用状态、IP/UA 规则数与 CC 摘要；
+- `/protection/{id}`：单站点防护编辑页，保存时复用站点 `PUT /api/websites/{id}`，
+  只改 `config.waf`，其余配置原样保留；站点控制台头部也提供入口。
+
+权限沿用站点配置保存：admin/service 可写，view 只读。
+
 ```json
 {
   "waf": {

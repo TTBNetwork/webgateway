@@ -1318,7 +1318,7 @@
 - 新增 `gateway/src/waf.rs`（CIDR/UA 匹配、进程内 CC 计数、内存上限）；
   dashboard API 校验模式、CIDR、规则数量/长度、CC 窗口/状态码；OpenAPI 预览沿用 config object。
 - 指标：`webgateway_waf_blocked_{ip,ua,cc}_total`。
-- 面板新增 WAF/CC 分区（启用开关、IP/UA 模式与规则、CC 上限/窗口/状态码）。
+- 面板新增 WAF/CC 编辑表单（启用开关、IP/UA 模式与规则、CC 上限/窗口/状态码）。
 - 文档：`docs/waf.md`；AGENT 增加 WAF 约束。
 - 测试：gateway **135**、dashboard **62**；WAF 端到端 smoke（UA/IP/CC/关闭/审计）通过。
 - **发布**：commit `637a888`，tag `v0.1.0-preview.19`；生产 image
@@ -1328,3 +1328,10 @@
   `/api/logs` 返回 `geo_source=ip2region+mmdb`、dashboard RSS 约 59 MB。
 - 生产 nftables 将 80/443 DNAT 到 gateway 容器，保留源 IP；外部请求实测
   `remote_addr=10.240.0.3`，因此 IP 规则可直接用 raw；仅宿主机回环请求显示 `172.18.0.1`。
+
+### 独立「网站防护」页（2026-12-13）
+- 新增一级菜单「网站防护」：`/protection` 列表显示所有站点的启用状态、IP/UA 规则数与 CC 摘要；
+  `/protection/{id}` 为单站点防护编辑页（整页，复用站点 PUT，只改 `config.waf`）。
+- 站点控制台移除内嵌 WAF 表单，头部增加「网站防护」入口；避免两处编辑同一配置。
+- 权限沿用 admin/service 可写、view 只读；未保存离开走全局导航确认。
+- 测试：前端 type-check/lint/build 通过（99 modules）；浏览器 smoke 覆盖列表/编辑页。

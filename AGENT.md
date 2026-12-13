@@ -45,7 +45,8 @@
 
 1. **站点管理入口**：站点列表只负责列表、搜索、新建入口与删除；站点配置、后端/重写、
    静态托管、文件管理和历史统一放在独立控制台页 `/websites/{id}`（新建为 `/websites/new`）。
-   左侧一级菜单保持不变，不得为站点子功能新增顶层菜单。
+   **例外**：WAF/CC 独立为一级「网站防护」页 `/protection`（列表）与 `/protection/{id}`
+   （站点防护编辑）；站点控制台头部只提供入口，不再内嵌 WAF 表单。其余一级菜单保持不变。
 2. **文件管理范围**：支持目录树/面包屑/当前目录搜索与类型筛选、单文件/整目录/拖拽上传、
    预览、下载、删除、批量删除/下载、重命名、移动、复制、新建文件夹，以及 1 MiB 以内的
    文本在线编辑（保存前确认 diff，基于 ETag 的冲突提示）。空目录用隐藏标记 `.wg-folder`
@@ -77,5 +78,6 @@
     squash merge、合并后立即删除；已落地但非祖先的分支先打 `archive/<branch>` tag。
     发布前运行 `scripts/branch-audit.sh`，详见 `docs/branch-strategy.md`。
 13. **WAF/CC 试点**：配置放 `websites.config.waf`（`enabled`/`ip`/`ua`/`cc`），不新增表；
+    管理入口是独立一级「网站防护」页，列表展示启用状态/规则数，详情页编辑并复用站点 PUT；
     IP/UA 命中返回 403，CC 超限返回 403/429；拒绝写入访问日志并带 `X-WebGateway-WAF`。
     暂不做 JS challenge/CAPTCHA/全局配额，WebSocket/CONNECT 暂不覆盖；详见 `docs/waf.md`。
