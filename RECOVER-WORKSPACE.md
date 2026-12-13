@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-11（UTC），代码基线 `master` 的 `12476ef`（tag `v0.1.0-preview.18`）。
-> 生产已部署 `v0.1.0-preview.18`（文件管理专项/GeoIP 运维/契约）；测试环境同版本工作树。
+> 工作区恢复摘要。最后更新：2026-12-13（UTC），代码基线 `master` 的 `637a888`（tag `v0.1.0-preview.19`）。
+> 生产已部署 `v0.1.0-preview.19`（文件管理/GeoIP/契约 + WAF/CC 试点）；测试环境同版本工作树。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -55,7 +55,7 @@ cb64632 chore: ignore the local deployment scratch directory
 ```
 
 - `origin/master` 与本地同步（以 `git log` 为准；仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.18`（`12476ef`），中国城市详细 + 国外国家 + 文件管理专项 + GeoIP 运维/契约。
+- 生产环境已部署 `v0.1.0-preview.19`（`637a888`），文件管理专项 + GeoIP 运维/契约 + WAF/CC 试点。
 - feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
   tag；规则见 `docs/branch-strategy.md`（U-33）。
 
@@ -100,8 +100,11 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   backends 指向 `https://shenjack.top:10003`；SPA 路由、assets、`/api/market_info`、
   `/api/changelog`、SSE `/api/sync_status/stream` 均正常。**不要自动还原或改写该配置**
   （备份 `/root/hmos-{config,backends}.json`、`/root/hmos-restore.sql` 仅作应急，不要主动使用）。
-- **2026-12-11 部署**（工作树 `8731fe3` + 未提交改动，备份
-  `/opt/webgateway/backup/20261211T134443Z/`）：面板 asset `index-WL0VyecK.js`；
+- **2026-12-13 部署**（工作树 `b64dea0` + WAF，备份
+  `/opt/webgateway/backup/20261213T183118Z/`）：面板 asset `index-DTwLo0p2.js`；
+  dashboard/gateway 新二进制；WAF UA/IP/CC/关闭/审计 smoke 通过。
+- 先前 2026-12-11 部署（备份 `/opt/webgateway/backup/20261211T134443Z/`）：
+  面板 asset `index-WL0VyecK.js`；
   dashboard/gateway 二进制、`webgateway-mnt` 同步更新；health 200/schema 12。
 - 部署前测试机根分区进入 `emergency_ro`（ext4 错误导致只读，日志无法写入）。已在 Proxmox
   停止 LXC 110、备份 raw 镜像到 `vm-110-disk-0.raw.bak-20261211`、`fsck.ext4 -f -y` 修复并重启；
@@ -136,7 +139,17 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`；
   资源下载不可达时用 `--asset release/webgateway-linux-amd64.tar.gz` 复用本地归档。
-- **2026-12-11 已部署 `v0.1.0-preview.18`（tag `12476ef`）**：
+- **2026-12-13 已部署 `v0.1.0-preview.19`（tag `637a888`）**：
+  - image `webgateway:0.1.0-preview.19-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.19-20261213T183600Z`
+  - dashboard/gateway healthy、`/health` 200、schema 12；面板 `assets/index-DTwLo0p2.js`；
+    新增 WAF/CC 控制台分区。
+  - 发布使用 `release-prod.sh --asset release/webgateway-linux-amd64.tar.gz`（GitHub Release
+    资源下载在本机/生产仍不可靠）；镜像 `/app/VERSION` 校验通过。
+  - 生产 WAF smoke：UA 403、IP 403、CC 404/404/429、关闭恢复、访问日志含
+    `X-WebGateway-WAF`；Docker NAT 下客户端 IP 为 `172.18.0.1`，真实 IP 规则需配合
+    `get_request_ip`/PROXY protocol。GeoIP 仍为 country + xdb，RSS 约 59 MB。
+- 先前部署 `v0.1.0-preview.18`（tag `12476ef`）：
   - image `webgateway:0.1.0-preview.18-release`；备份
     `/opt/webgateway/backup/release-0.1.0-preview.18-20261211T141314Z`
   - dashboard healthy、gateway healthy、`/health` 200、schema 12；面板资源
@@ -440,8 +453,7 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 测试环境已部署 2026-12-11 工作树（`index-WL0VyecK.js`，备份
-   `20261211T134443Z`）；后续部署时同时更新
-   dashboard 二进制（新增 `GET /api/websites/{id}`）与面板，并保留 `gateway.env` 密钥。
-5. OpenAPI 已完成（`/api/openapi.json`）；下一步优先 **U-29 前端测试** 或 **U-31 协议 E2E**；
-   协议增强不着急。
+4. 测试环境已部署 2026-12-13 工作树（`index-DTwLo0p2.js`，备份
+   `20261213T183118Z`）；部署时同时更新 dashboard 二进制与面板，并保留 `gateway.env` 密钥。
+5. WAF/CC 试点已上线；下一步优先 **U-29 前端单测/Playwright CI**，再按发布节奏做
+   U-28/U-02/U-08/U-09/U-34 与协议 E2E；协议增强不着急。

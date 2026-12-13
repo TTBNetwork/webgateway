@@ -59,6 +59,10 @@
 
 当前覆盖 HTTP/1.1、HTTP/2 与 HTTP/3。WebSocket/CONNECT 升级在站点解析前分流，**暂不经过 WAF**（试点边界，后续可补）。
 
+生产 Docker 端口映射下，网关看到的客户端 IP 是 Docker 网关（如 `172.18.0.1`）。
+要按真实访客 IP 过滤，需在站点 `get_request_ip` 选择 `xForwardedFor`/`xRealIP`，
+或启用 PROXY protocol；否则 IP 名单匹配的是容器网关地址。
+
 ## 3. 指标
 
 `/metrics`（默认回环）新增：

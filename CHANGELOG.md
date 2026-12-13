@@ -1321,3 +1321,8 @@
 - 面板新增 WAF/CC 分区（启用开关、IP/UA 模式与规则、CC 上限/窗口/状态码）。
 - 文档：`docs/waf.md`；AGENT 增加 WAF 约束。
 - 测试：gateway **135**、dashboard **62**；WAF 端到端 smoke（UA/IP/CC/关闭/审计）通过。
+- **发布**：commit `637a888`，tag `v0.1.0-preview.19`；生产 image
+  `webgateway:0.1.0-preview.19-release`，备份
+  `release-0.1.0-preview.19-20261213T183600Z`；面板 `assets/index-DTwLo0p2.js`。
+  本次用 `release-prod.sh --asset` 复用本地归档；生产 WAF UA/IP/CC/关闭/审计 smoke 通过，
+  `/api/logs` 返回 `geo_source=ip2region+mmdb`、dashboard RSS 约 59 MB。
