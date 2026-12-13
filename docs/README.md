@@ -7,6 +7,7 @@
 | [database.md](database.md) | 数据库 schema、迁移、统计聚合与保留期 |
 | [gateway.md](gateway.md) | 网关生命周期、路由、协议、缓存、限流、指标 |
 | [geoip.md](geoip.md) | GeoIP 数据源、更新脚本、回退、内存与许可 |
+| [waf.md](waf.md) | 站点级 WAF/CC 试点：IP/UA 名单、每 IP 限速、审计与回滚 |
 | [smoke-testing.md](smoke-testing.md) | 浏览器 smoke：TOTP 登录、控制台、日志、截图 |
 | [certificates.md](certificates.md) | 证书上传、ACME 签发、DNS provider 与 acmex 补丁 |
 | [e2e-realtime.md](e2e-realtime.md) | Nezha gRPC / MCSManager WebSocket 联调记录 |

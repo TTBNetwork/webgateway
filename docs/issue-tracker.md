@@ -762,3 +762,13 @@
 - **发布**：commit `12476ef`，tag `v0.1.0-preview.18`；生产已部署
   `webgateway:0.1.0-preview.18-release`，备份 `release-0.1.0-preview.18-20261211T141314Z`；
   生产浏览器 smoke 通过；GeoIP country + xdb，RSS 约 57 MB。
+
+## 14. 2026-12-13 WAF/CC 最小试点
+
+- **配置**：`websites.config.waf`（`enabled`/`ip`/`ua`/`cc`），随站点历史保存/回滚，无新表。
+- **网关**：IP/CIDR 与 UA 子串黑/白名单、每站点+每 IP 固定窗口 CC；
+  IP/UA 命中 403，CC 超限 403/429；响应头 `X-WebGateway-WAF`，CC 带 `Retry-After`。
+- **面板**：站点控制台“WAF / CC”分区，支持模式、规则多行输入、CC 上限/窗口/状态码。
+- **审计/指标**：拒绝写访问日志（可过滤响应头）；`webgateway_waf_blocked_{ip,ua,cc}_total`。
+- **边界**：HTTP/1.1/2/3 覆盖；WebSocket/CONNECT 暂不经过 WAF；不做 JS challenge/CAPTCHA/全局配额。
+- **验证**：gateway 135、dashboard 62；测试环境 UA/IP/CC/关闭/审计端到端 smoke 通过。

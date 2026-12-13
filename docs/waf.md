@@ -1,0 +1,89 @@
+# WAF / CC 最小试点
+
+> 最后更新：2026-12-11；范围：站点级 IP/CIDR、User-Agent 名单与每 IP 限速。
+
+这是可回滚的最小闭环，不是完整 WAF 平台。目标：配置能生效、误杀可控、可从访问日志审计。
+
+## 1. 配置
+
+配置保存在 `websites.config.waf`（JSONB），随站点保存/回滚；无新表、无迁移。
+
+```json
+{
+  "waf": {
+    "enabled": true,
+    "ip": {
+      "mode": "deny",
+      "rules": ["192.0.2.0/24", "2001:db8::/32", "203.0.113.7"]
+    },
+    "ua": {
+      "mode": "deny",
+      "rules": ["BadBot", "curl"]
+    },
+    "cc": {
+      "limit": 60,
+      "window_secs": 60,
+      "status": 429
+    }
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `enabled` | 必须为 `true` 才启用；否则整段忽略 |
+| `ip.mode` | `deny`（默认，命中即拒绝）或 `allow`（仅允许命中） |
+| `ip.rules` | IPv4/IPv6 或 CIDR；单条 ≤64 字符，最多 100 条 |
+| `ua.mode` | 同上；`allow` 时缺少 UA 也会被拒绝 |
+| `ua.rules` | 不区分大小写的子串；单条 ≤256 字符，最多 100 条 |
+| `cc.limit` | 每站点 + 每客户端 IP 在窗口内的请求上限；0 关闭 |
+| `cc.window_secs` | 固定窗口，1–3600 秒，默认 60 |
+| `cc.status` | 超限响应，403 或 429，默认 429 |
+
+空规则段不会生效；显式 `enabled=false` 等价于关闭。
+
+## 2. 执行顺序与响应
+
+请求解析出站点与客户端 IP 后，在限流、静态、缓存和上游之前依次检查：
+
+1. **IP** 名单 → 403；
+2. **UA** 名单 → 403；
+3. **CC** 固定窗口 → 配置的 403/429。
+
+拒绝响应：
+
+- 普通文本/HTML 错误页（与网关其它错误一致，不套用站点自定义错误页）；
+- 响应头 `X-WebGateway-WAF: ip|ua|cc`；
+- CC 额外带 `Retry-After: <window_secs>`；
+- 访问日志正常落库（状态码 + 响应头），可按 `X-WebGateway-WAF` 过滤审计。
+
+当前覆盖 HTTP/1.1、HTTP/2 与 HTTP/3。WebSocket/CONNECT 升级在站点解析前分流，**暂不经过 WAF**（试点边界，后续可补）。
+
+## 3. 指标
+
+`/metrics`（默认回环）新增：
+
+```text
+webgateway_waf_blocked_ip_total
+webgateway_waf_blocked_ua_total
+webgateway_waf_blocked_cc_total
+```
+
+## 4. 审计与回滚
+
+- 配置保存/回滚本身进入 `audit_logs`（已有 POST/PUT 审计），并保留站点历史版本；
+- 误杀时把 `enabled` 设为 false、删除对应规则或回滚站点历史即可；网关 10 秒内同步；
+- CC 计数在网关进程内，按站点保存；重启或配置变更会清零。
+
+## 5. 验证建议
+
+1. 在测试站点配置 `ua.deny=["BadBot"]`，用该 UA 请求应 403，响应头含 `X-WebGateway-WAF: ua`；
+2. 配置 `ip.deny=["<测试出口 IP>/32"]`，请求应 403；
+3. 配置 `cc.limit=2, window_secs=60`，连续第 3 个请求应 429（或 403）；
+4. 查看访问日志响应头/状态码与上述 metrics；
+5. 关闭 `enabled` 后请求恢复。
+
+## 6. 非目标
+
+完整规则引擎、JS challenge/CAPTCHA、全局配额、复杂 CC 画像、WebSocket/CONNECT 覆盖、
+按路径/方法匹配、规则热重载（依赖站点配置同步）。

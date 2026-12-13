@@ -1206,6 +1206,44 @@
 - 文档：修正 `RECOVER-WORKSPACE.md` 基线、`docs/issue-tracker.md` 当前状态与 U-17 矛盾；
   `AGENT.md` 增加站点控制台/文件管理/文档一致性/hmos/协议优先级约束。
 
+## 2026-12-10
+
+### 面板视觉统一与 OpenAPI（下一轮）
+- 页面头部统一为「标题 + 副标题 + page-actions」：概览、站点、证书、DNS、节点、访问情况、
+  审计日志、用户、设置都补齐副标题与操作区；站点卡片的“打开”改用标准文本按钮。
+- 站点列表三点菜单只保留删除，不再出现与页面编辑重复的“编辑”入口；点击标题/打开进入独立控制台。
+- 设置页新增「API 文档」分区，链接到受保护的 `/api/openapi.json`。
+- 新增 `GET /api/openapi.json`：需要 dashboard 会话或服务令牌；文档编译期内嵌
+  `dashboard/backend/openapi.json`，覆盖 32 条 API 路径与 cookie/bearer 两种安全方案。
+- 增加 OpenAPI 文档解析测试，防止路由增删后规范未同步。
+- 测试：dashboard 56、gateway 130、shared 34 + database_init 2 + stats_rollup 1；
+  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
+### 确认弹窗与悬浮提示（2026-12-10）
+- 新增全局确认服务 `confirmAction()` + `ConfirmHost`：所有删除/撤销/重置/回滚/放弃修改等
+  `window.confirm` 全部替换为项目内 `AppModal`，支持标题、危险色、确认/取消文案与异步结果。
+- 覆盖站点、证书、DNS、用户、TOTP 解绑、站点资源删除、历史回滚、未保存离开等操作。
+- `InfoTip` 改为 Teleport 到 body 的 fixed 气泡：按视口自动上下翻转、左右夹取、
+  箭头跟随触发点；不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 自动关闭。
+- 测试：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
+  shared 34 + 3 集成测试保持通过。
+
+### 日志客户端地理位置：中国详细 + 国外国家（2026-12-10）
+- 地理位置改为「ip2region xdb + MMDB」：中国（含港澳台）返回省/市/ISP，
+  非中国只返回国家，避免免费库城市字段造成误报。
+- `/api/logs` 每条记录附加 `geo: { country, country_name, province, city, isp } | null`
+  与顶层 `geo_configured`；查询时解析，不写回日志表。
+- 日志表格 IP 下显示「国家 · 省 · 市」，详情额外显示运营商；未配置/私网显示未知。
+- 新增 `IP2REGION_XDB` / `IP2REGION_XDB_V6`；`GEOIP_MMDB` 作为国家兜底。
+  数据文件不随仓库分发（ip2region Apache/MIT，MMDB 按各自许可）。
+- 测试：dashboard **59**、gateway 130、shared 34 + 3 集成；前端
+  prettier/oxlint/eslint/vue-tsc/vite build 通过。
+
+### 分支收敛与合并策略（2026-12-10）
+- 清理 9 个历史 feature 分支（本地/远端）；`feat/dashboard-map-qps-site` 的内容已由
+  `1bfe02d` squash 落地，分支 tip 保留为 `archive/feat/dashboard-map-qps-site` tag。
+- 现仅保留 `master`、冻结的 `v1` 与归档 tag；新增 `docs/branch-strategy.md` 和
+  `scripts/branch-audit.sh`，统一 squash merge、合并即删、已落地分支先归档的规则。
+- U-33 标记为完成。
 ## 2026-12-11
 
 ### 文件管理专项（P1-12）
@@ -1270,41 +1308,16 @@
 - `release-prod.sh` 新增 `--asset PATH` / `RELEASE_ASSET`，可直接复用本地
   `package-release.sh` 归档（仍校验 sha256 与 VERSION），避免 Release 资源不可达时卡住。
 
-## 2026-12-10
+## 2026-12-13
 
-### 面板视觉统一与 OpenAPI（下一轮）
-- 页面头部统一为「标题 + 副标题 + page-actions」：概览、站点、证书、DNS、节点、访问情况、
-  审计日志、用户、设置都补齐副标题与操作区；站点卡片的“打开”改用标准文本按钮。
-- 站点列表三点菜单只保留删除，不再出现与页面编辑重复的“编辑”入口；点击标题/打开进入独立控制台。
-- 设置页新增「API 文档」分区，链接到受保护的 `/api/openapi.json`。
-- 新增 `GET /api/openapi.json`：需要 dashboard 会话或服务令牌；文档编译期内嵌
-  `dashboard/backend/openapi.json`，覆盖 32 条 API 路径与 cookie/bearer 两种安全方案。
-- 增加 OpenAPI 文档解析测试，防止路由增删后规范未同步。
-- 测试：dashboard 56、gateway 130、shared 34 + database_init 2 + stats_rollup 1；
-  前端 prettier/oxlint/eslint/vue-tsc/vite build 通过。
-### 确认弹窗与悬浮提示（2026-12-10）
-- 新增全局确认服务 `confirmAction()` + `ConfirmHost`：所有删除/撤销/重置/回滚/放弃修改等
-  `window.confirm` 全部替换为项目内 `AppModal`，支持标题、危险色、确认/取消文案与异步结果。
-- 覆盖站点、证书、DNS、用户、TOTP 解绑、站点资源删除、历史回滚、未保存离开等操作。
-- `InfoTip` 改为 Teleport 到 body 的 fixed 气泡：按视口自动上下翻转、左右夹取、
-  箭头跟随触发点；不再被 card/overflow/stacking context 裁剪，滚动/缩放/Escape 自动关闭。
-- 测试：前端 prettier/oxlint/eslint/vue-tsc/vite build 通过；dashboard 56 / gateway 130 /
-  shared 34 + 3 集成测试保持通过。
-
-### 日志客户端地理位置：中国详细 + 国外国家（2026-12-10）
-- 地理位置改为「ip2region xdb + MMDB」：中国（含港澳台）返回省/市/ISP，
-  非中国只返回国家，避免免费库城市字段造成误报。
-- `/api/logs` 每条记录附加 `geo: { country, country_name, province, city, isp } | null`
-  与顶层 `geo_configured`；查询时解析，不写回日志表。
-- 日志表格 IP 下显示「国家 · 省 · 市」，详情额外显示运营商；未配置/私网显示未知。
-- 新增 `IP2REGION_XDB` / `IP2REGION_XDB_V6`；`GEOIP_MMDB` 作为国家兜底。
-  数据文件不随仓库分发（ip2region Apache/MIT，MMDB 按各自许可）。
-- 测试：dashboard **59**、gateway 130、shared 34 + 3 集成；前端
-  prettier/oxlint/eslint/vue-tsc/vite build 通过。
-
-### 分支收敛与合并策略（2026-12-10）
-- 清理 9 个历史 feature 分支（本地/远端）；`feat/dashboard-map-qps-site` 的内容已由
-  `1bfe02d` squash 落地，分支 tip 保留为 `archive/feat/dashboard-map-qps-site` tag。
-- 现仅保留 `master`、冻结的 `v1` 与归档 tag；新增 `docs/branch-strategy.md` 和
-  `scripts/branch-audit.sh`，统一 squash merge、合并即删、已落地分支先归档的规则。
-- U-33 标记为完成。
+### WAF/CC 最小试点（P2）
+- 站点配置新增 `websites.config.waf`（无新表/迁移）：`enabled`、IP/CIDR 名单、
+  User-Agent 子串名单、每站点+每客户端 IP 的固定窗口 CC。
+- 网关在限流/静态/缓存/上游之前执行：IP/UA 命中 403，CC 超限 403 或 429；
+  响应带 `X-WebGateway-WAF: ip|ua|cc`，CC 带 `Retry-After`，拒绝正常写访问日志。
+- 新增 `gateway/src/waf.rs`（CIDR/UA 匹配、进程内 CC 计数、内存上限）；
+  dashboard API 校验模式、CIDR、规则数量/长度、CC 窗口/状态码；OpenAPI 预览沿用 config object。
+- 指标：`webgateway_waf_blocked_{ip,ua,cc}_total`。
+- 面板新增 WAF/CC 分区（启用开关、IP/UA 模式与规则、CC 上限/窗口/状态码）。
+- 文档：`docs/waf.md`；AGENT 增加 WAF 约束。
+- 测试：gateway **135**、dashboard **62**；WAF 端到端 smoke（UA/IP/CC/关闭/审计）通过。

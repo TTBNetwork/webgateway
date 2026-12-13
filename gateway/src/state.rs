@@ -947,6 +947,8 @@ pub struct Site {
     pub connect: Option<ConnectConfig>,
     /// Site-level path rewrites applied before static lookup.
     pub rewrites: Vec<RewriteRule>,
+    /// Optional site-level WAF/CC rules (None when disabled/empty).
+    pub waf: Option<crate::waf::Waf>,
     /// Status code -> asset path for site-level custom error pages.
     pub error_pages: HashMap<u16, String>,
     /// Assets loaded from PostgreSQL for this site, keyed by normalized path.
@@ -987,6 +989,7 @@ impl Site {
             upstream_tls,
             connect,
             rewrites: Vec::new(),
+            waf: None,
             error_pages: HashMap::new(),
             assets: HashMap::new(),
             published_dir: None,

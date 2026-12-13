@@ -128,6 +128,18 @@ pub async fn handle(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
+    if let Some(response) = waf_response(
+        &state,
+        &site,
+        &request_log,
+        client_ip,
+        user_agent.as_deref(),
+        request_version,
+        error_presentation,
+    ) {
+        return response;
+    }
+
     if let Some(response) = rate_limit_response(
         &state,
         &request_log,
@@ -610,6 +622,18 @@ pub async fn handle_h3(
     let client_ip = site.client_ip.resolve(peer, None, &headers);
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
+
+    if let Some(response) = h3_waf_response(
+        &state,
+        &site,
+        &request_log,
+        client_ip,
+        user_agent.as_deref(),
+        version,
+        error_presentation,
+    ) {
+        return response;
+    }
 
     if let Some(response) =
         h3_rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
@@ -2379,6 +2403,101 @@ fn h3_rate_limit_response(
     );
     if let Some(value) = retry_after_header(retry_after) {
         response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    Some(response)
+}
+
+const WAF_FORBIDDEN_BODY: &str = "Forbidden";
+const WAF_CC_BODY: &str = "Too Many Requests";
+
+fn waf_headers(decision: &crate::waf::WafDecision) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static("x-webgateway-waf"),
+        HeaderValue::from_static(decision.reason),
+    );
+    if let Some(seconds) = decision.retry_after
+        && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
+    {
+        headers.insert(header::RETRY_AFTER, value);
+    }
+    headers
+}
+
+/// Evaluate site-level WAF/CC rules before rate limiting, static serving or the
+/// upstream. The rejection is written as a normal access-log response with an
+/// `X-WebGateway-WAF` marker so it can be audited from the log table.
+pub(crate) fn waf_response(
+    state: &AppState,
+    site: &Site,
+    request_log: &crate::access::RequestLog,
+    client_ip: IpAddr,
+    user_agent: Option<&str>,
+    version: Version,
+    presentation: Presentation,
+) -> Option<Response<ProxyBody>> {
+    let decision = site.waf.as_ref()?.check(client_ip, user_agent)?;
+    crate::metrics::record_waf_blocked(decision.reason);
+    let status = StatusCode::from_u16(decision.status).unwrap_or(StatusCode::FORBIDDEN);
+    let extra = waf_headers(&decision);
+    let body = if status == StatusCode::TOO_MANY_REQUESTS {
+        WAF_CC_BODY
+    } else {
+        WAF_FORBIDDEN_BODY
+    };
+    event!(
+        Level::DEBUG,
+        client = %client_ip,
+        reason = decision.reason,
+        status = status.as_u16(),
+        site = %site.id,
+        "request blocked by site WAF"
+    );
+    log_event(
+        state,
+        request_log,
+        status,
+        &extra,
+        Some(body.len() as u64),
+        version,
+    );
+    let mut response = text_response(status, body, state, presentation);
+    for (name, value) in extra.iter() {
+        response.headers_mut().insert(name.clone(), value.clone());
+    }
+    Some(response)
+}
+
+/// HTTP/3 variant of `waf_response`.
+fn h3_waf_response(
+    state: &AppState,
+    site: &Site,
+    request_log: &crate::access::RequestLog,
+    client_ip: IpAddr,
+    user_agent: Option<&str>,
+    version: Version,
+    presentation: Presentation,
+) -> Option<Response<GatewayBody>> {
+    let decision = site.waf.as_ref()?.check(client_ip, user_agent)?;
+    crate::metrics::record_waf_blocked(decision.reason);
+    let status = StatusCode::from_u16(decision.status).unwrap_or(StatusCode::FORBIDDEN);
+    let extra = waf_headers(&decision);
+    let body = if status == StatusCode::TOO_MANY_REQUESTS {
+        WAF_CC_BODY
+    } else {
+        WAF_FORBIDDEN_BODY
+    };
+    log_event(
+        state,
+        request_log,
+        status,
+        &extra,
+        Some(body.len() as u64),
+        version,
+    );
+    let mut response = h3_text_response(state, status, body, version, presentation);
+    for (name, value) in extra.iter() {
+        response.headers_mut().insert(name.clone(), value.clone());
     }
     Some(response)
 }

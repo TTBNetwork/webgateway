@@ -150,7 +150,115 @@ pub fn validate(input: &WebsiteInput) -> anyhow::Result<()> {
     }
     validate_rewrites(&input.config, !backends.is_empty())?;
     validate_headers(&input.config)?;
+    validate_waf(&input.config)?;
     Ok(())
+}
+
+/// Validate the optional site-level WAF/CC pilot configuration. The gateway
+/// skips invalid rules defensively, but the API boundary rejects them so a
+/// console save can never persist a rule that silently does nothing.
+fn validate_waf(config: &Value) -> anyhow::Result<()> {
+    let Some(waf) = config.get("waf") else {
+        return Ok(());
+    };
+    let waf = waf
+        .as_object()
+        .context("config.waf must be a JSON object")?;
+    if let Some(enabled) = waf.get("enabled") {
+        enabled
+            .as_bool()
+            .context("config.waf.enabled must be a boolean")?;
+    }
+    if let Some(ip) = waf.get("ip") {
+        validate_waf_rules(ip, "config.waf.ip", true)?;
+    }
+    if let Some(ua) = waf.get("ua") {
+        validate_waf_rules(ua, "config.waf.ua", false)?;
+    }
+    if let Some(cc) = waf.get("cc") {
+        let cc = cc
+            .as_object()
+            .context("config.waf.cc must be a JSON object")?;
+        let limit = cc
+            .get("limit")
+            .and_then(Value::as_u64)
+            .context("config.waf.cc.limit must be an integer")?;
+        if limit == 0 || limit > 1_000_000 {
+            bail!("config.waf.cc.limit must be between 1 and 1000000");
+        }
+        if let Some(window) = cc.get("window_secs") {
+            let window = window
+                .as_u64()
+                .context("config.waf.cc.window_secs must be an integer")?;
+            if window == 0 || window > 3600 {
+                bail!("config.waf.cc.window_secs must be between 1 and 3600");
+            }
+        }
+        if let Some(status) = cc.get("status") {
+            let status = status
+                .as_u64()
+                .context("config.waf.cc.status must be an integer")?;
+            if status != 403 && status != 429 {
+                bail!("config.waf.cc.status must be 403 or 429");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_waf_rules(value: &Value, field: &str, cidr: bool) -> anyhow::Result<()> {
+    let object = value
+        .as_object()
+        .with_context(|| format!("{field} must be a JSON object"))?;
+    if let Some(mode) = object.get("mode") {
+        let mode = mode
+            .as_str()
+            .with_context(|| format!("{field}.mode must be deny or allow"))?;
+        if mode != "deny" && mode != "allow" {
+            bail!("{field}.mode must be deny or allow");
+        }
+    }
+    let Some(rules) = object.get("rules") else {
+        return Ok(());
+    };
+    let rules = rules
+        .as_array()
+        .with_context(|| format!("{field}.rules must be a JSON array"))?;
+    if rules.len() > 100 {
+        bail!("{field}.rules must contain at most 100 rules");
+    }
+    for rule in rules {
+        let rule = rule
+            .as_str()
+            .with_context(|| format!("{field}.rules entries must be strings"))?;
+        let trimmed = rule.trim();
+        let max = if cidr { 64 } else { 256 };
+        if trimmed.is_empty() || trimmed.chars().count() > max {
+            bail!("{field}.rules contains an empty or overlong rule");
+        }
+        if cidr && !is_cidr(trimmed) {
+            bail!("{field}.rules contains an invalid CIDR: {trimmed}");
+        }
+    }
+    Ok(())
+}
+
+fn is_cidr(raw: &str) -> bool {
+    let (address, prefix) = match raw.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (raw, None),
+    };
+    let Ok(address) = address.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let max = if address.is_ipv4() { 32 } else { 128 };
+    match prefix {
+        None => true,
+        Some(prefix) => prefix
+            .trim()
+            .parse::<u8>()
+            .is_ok_and(|prefix| prefix <= max),
+    }
 }
 
 /// Validate optional site-level path rewrites. The gateway applies the first
@@ -1036,6 +1144,54 @@ mod tests {
         ] {
             site.config = config;
             assert!(validate(&site).is_err(), "invalid headers were accepted");
+        }
+    }
+
+    #[test]
+    fn validates_waf_rules() {
+        let mut site = input(
+            vec!["example.com"],
+            vec![80],
+            json!([{ "url": "http://127.0.0.1:9000" }]),
+        );
+        site.config = json!({
+            "waf": {
+                "enabled": true,
+                "ip": { "mode": "deny", "rules": ["192.0.2.0/24", "2001:db8::/32", "203.0.113.7"] },
+                "ua": { "mode": "deny", "rules": ["BadBot", "curl"] },
+                "cc": { "limit": 60, "window_secs": 60, "status": 429 }
+            }
+        });
+        assert!(validate(&site).is_ok());
+
+        site.config = json!({
+            "waf": {
+                "enabled": true,
+                "ip": { "mode": "allow", "rules": ["10.0.0.0/8"] },
+                "cc": { "limit": 10, "window_secs": 1, "status": 403 }
+            }
+        });
+        assert!(validate(&site).is_ok());
+
+        for config in [
+            json!({ "waf": [] }),
+            json!({ "waf": { "enabled": "yes" } }),
+            json!({ "waf": { "ip": { "mode": "block" } } }),
+            json!({ "waf": { "ip": { "rules": ["192.0.2.0/33"] } } }),
+            json!({ "waf": { "ip": { "rules": ["not-a-cidr"] } } }),
+            json!({ "waf": { "ip": { "rules": [""] } } }),
+            json!({ "waf": { "ip": { "rules": "192.0.2.1" } } }),
+            json!({ "waf": { "ua": { "rules": [""] } } }),
+            json!({ "waf": { "ua": { "rules": "curl" } } }),
+            json!({ "waf": { "cc": { "limit": 0 } } }),
+            json!({ "waf": { "cc": { "limit": 1000001 } } }),
+            json!({ "waf": { "cc": { "limit": 10, "window_secs": 0 } } }),
+            json!({ "waf": { "cc": { "limit": 10, "window_secs": 3601 } } }),
+            json!({ "waf": { "cc": { "limit": 10, "status": 500 } } }),
+            json!({ "waf": { "cc": { "limit": 10, "status": "429" } } }),
+        ] {
+            site.config = config;
+            assert!(validate(&site).is_err(), "invalid WAF config was accepted");
         }
     }
 

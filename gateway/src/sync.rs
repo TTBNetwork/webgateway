@@ -80,6 +80,8 @@ struct WebsiteConfigRow {
     r#static: StaticConfig,
     #[serde(default)]
     rewrites: Vec<RewriteRuleConfig>,
+    #[serde(default)]
+    waf: Option<crate::waf::WafConfig>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -310,6 +312,7 @@ pub async fn sync_once(
         );
         site.updated_at = row.updated_at;
         site.rewrites = rewrites;
+        site.waf = config.waf.and_then(crate::waf::Waf::parse);
         site.error_pages = error_pages;
         site.assets = assets_by_site.remove(&site.id).unwrap_or_default();
         site.static_config = config.r#static.sanitized();

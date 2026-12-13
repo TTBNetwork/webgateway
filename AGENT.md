@@ -76,3 +76,6 @@
 12. **分支策略**：`master` 是唯一集成分支，`v1` 冻结；feature 分支从最新 master 创建、
     squash merge、合并后立即删除；已落地但非祖先的分支先打 `archive/<branch>` tag。
     发布前运行 `scripts/branch-audit.sh`，详见 `docs/branch-strategy.md`。
+13. **WAF/CC 试点**：配置放 `websites.config.waf`（`enabled`/`ip`/`ua`/`cc`），不新增表；
+    IP/UA 命中返回 403，CC 超限返回 403/429；拒绝写入访问日志并带 `X-WebGateway-WAF`。
+    暂不做 JS challenge/CAPTCHA/全局配额，WebSocket/CONNECT 暂不覆盖；详见 `docs/waf.md`。

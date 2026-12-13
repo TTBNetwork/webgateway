@@ -53,6 +53,9 @@ static REQUESTS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static SYNC_SUCCESS: AtomicU64 = AtomicU64::new(0);
 static SYNC_FAILURES: AtomicU64 = AtomicU64::new(0);
 static RATE_LIMITED: AtomicU64 = AtomicU64::new(0);
+static WAF_BLOCKED_IP: AtomicU64 = AtomicU64::new(0);
+static WAF_BLOCKED_UA: AtomicU64 = AtomicU64::new(0);
+static WAF_BLOCKED_CC: AtomicU64 = AtomicU64::new(0);
 static HEALTH_CHECK_SUCCESS: AtomicU64 = AtomicU64::new(0);
 static HEALTH_CHECK_FAILURES: AtomicU64 = AtomicU64::new(0);
 
@@ -86,6 +89,16 @@ pub fn record_sync_result(success: bool) {
 
 pub fn record_rate_limited() {
     bump(&RATE_LIMITED);
+}
+
+/// Count one WAF rejection by rule family (`ip`, `ua` or `cc`).
+pub fn record_waf_blocked(reason: &str) {
+    match reason {
+        "ip" => bump(&WAF_BLOCKED_IP),
+        "ua" => bump(&WAF_BLOCKED_UA),
+        "cc" => bump(&WAF_BLOCKED_CC),
+        _ => {}
+    }
 }
 
 pub fn record_health_check(success: bool) {
@@ -232,6 +245,9 @@ pub(crate) struct Snapshot {
     sync_failures: u64,
     rate_limited: u64,
     rate_limit_tracked: u64,
+    waf_blocked_ip: u64,
+    waf_blocked_ua: u64,
+    waf_blocked_cc: u64,
     health_check_success: u64,
     health_check_failures: u64,
     backends_unhealthy: u64,
@@ -400,6 +416,21 @@ pub(crate) fn format_metrics(snapshot: &Snapshot) -> String {
     );
     counter(
         &mut out,
+        "webgateway_waf_blocked_ip_total",
+        snapshot.waf_blocked_ip,
+    );
+    counter(
+        &mut out,
+        "webgateway_waf_blocked_ua_total",
+        snapshot.waf_blocked_ua,
+    );
+    counter(
+        &mut out,
+        "webgateway_waf_blocked_cc_total",
+        snapshot.waf_blocked_cc,
+    );
+    counter(
+        &mut out,
         "webgateway_health_check_success_total",
         snapshot.health_check_success,
     );
@@ -494,6 +525,9 @@ fn snapshot(state: &AppState) -> Snapshot {
         sync_failures: SYNC_FAILURES.load(Ordering::Relaxed),
         rate_limited: RATE_LIMITED.load(Ordering::Relaxed),
         rate_limit_tracked: state.rate_limiter.tracked_ips() as u64,
+        waf_blocked_ip: WAF_BLOCKED_IP.load(Ordering::Relaxed),
+        waf_blocked_ua: WAF_BLOCKED_UA.load(Ordering::Relaxed),
+        waf_blocked_cc: WAF_BLOCKED_CC.load(Ordering::Relaxed),
         health_check_success: HEALTH_CHECK_SUCCESS.load(Ordering::Relaxed),
         health_check_failures: HEALTH_CHECK_FAILURES.load(Ordering::Relaxed),
         backends_unhealthy: state.backend_health.unhealthy_count() as u64,
@@ -599,6 +633,9 @@ mod tests {
             sync_failures: 2,
             rate_limited: 4,
             rate_limit_tracked: 8,
+            waf_blocked_ip: 1,
+            waf_blocked_ua: 2,
+            waf_blocked_cc: 3,
             health_check_success: 11,
             health_check_failures: 2,
             backends_unhealthy: 1,
@@ -618,6 +655,9 @@ mod tests {
         assert!(text.contains("webgateway_cache_bytes 42\n"));
         assert!(text.contains("# TYPE webgateway_static_hits_total counter"));
         assert!(text.contains("webgateway_static_hits_total 5\n"));
+        assert!(text.contains("webgateway_waf_blocked_ip_total 1\n"));
+        assert!(text.contains("webgateway_waf_blocked_ua_total 2\n"));
+        assert!(text.contains("webgateway_waf_blocked_cc_total 3\n"));
         assert!(text.contains("webgateway_static_not_modified_total 2\n"));
         assert!(text.contains("webgateway_static_not_found_total 3\n"));
         assert!(text.contains("webgateway_static_range_total 4\n"));

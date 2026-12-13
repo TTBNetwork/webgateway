@@ -20,6 +20,7 @@ mod state;
 mod sync;
 mod tls;
 mod upgrade;
+mod waf;
 
 use std::{
     collections::BTreeSet,

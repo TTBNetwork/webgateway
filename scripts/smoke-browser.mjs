@@ -190,6 +190,12 @@ try {
       timeout: TIMEOUT,
     })
     await waitFor(page, '.website-console', 'site console')
+    if (EXPECT_NEW_PANEL) {
+      check(
+        (await page.$$('[data-testid="waf-section"]')).length === 1,
+        'WAF/CC section is present',
+      )
+    }
     await waitFor(page, '.switch-bar-item', 'view switch')
     check((await page.$$eval('.switch-bar-item', (nodes) => nodes.length)) === 3, 'console has three views')
     await shot(page, '04-site-config')
