@@ -1354,3 +1354,10 @@
 - 浏览器 smoke 增加网站防护列表/编辑页/拒绝记录与日志 WAF 筛选检查。
 - 测试：gateway 135、dashboard 62、前端 Vitest 13；fmt/clippy、prettier/oxlint/eslint/
   vue-tsc/vite build 通过。
+- **依赖修复**：ecdsa 0.17.0 → 0.17.1（RUSTSEC-2026-0675，P-521 签名 nonce 复用）；
+  修复后 `dependency-audit` 重新通过。
+- **发布**：commit `1cc7c8b`，tag `v0.1.0-preview.22`；生产 image
+  `webgateway:0.1.0-preview.22-release`，备份
+  `release-0.1.0-preview.22-20261214T175334Z`；面板 `index-Ck3sdd92.js`；
+  生产浏览器 smoke 通过，`/api/waf/summary` 与 `/api/logs?blocked=true` 返回 IP/UA/CC 明细。
+- 中间 tag `v0.1.0-preview.21` 因 ecdsa advisory 的 CI 失败未部署，已删除该 tag 与 GitHub Release。

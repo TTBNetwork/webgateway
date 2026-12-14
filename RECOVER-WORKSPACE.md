@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-13（UTC），代码基线 `master` 的 `fa13b32`（tag `v0.1.0-preview.20`）。
-> 生产已部署 `v0.1.0-preview.20`（文件管理/GeoIP/契约 + 独立「网站防护」WAF/CC）；测试环境同版本工作树。
+> 工作区恢复摘要。最后更新：2026-12-14（UTC），代码基线 `master` 的 `1cc7c8b`（tag `v0.1.0-preview.22`）。
+> 生产已部署 `v0.1.0-preview.22`（网站防护页 + WAF 拦截可见性/日志筛选 + 前端单测/CI + ecdsa 修复）；测试环境同版本工作树。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -55,7 +55,7 @@ cb64632 chore: ignore the local deployment scratch directory
 ```
 
 - `origin/master` 与本地同步（以 `git log` 为准；仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.20`（`fa13b32`），文件管理专项 + GeoIP 运维/契约 + 独立「网站防护」WAF/CC 页。
+- 生产环境已部署 `v0.1.0-preview.22`（`1cc7c8b`），网站防护页 + WAF 拦截可见性/日志筛选 + ecdsa 安全修复。
 - feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
   tag；规则见 `docs/branch-strategy.md`（U-33）。
 
@@ -100,7 +100,10 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   backends 指向 `https://shenjack.top:10003`；SPA 路由、assets、`/api/market_info`、
   `/api/changelog`、SSE `/api/sync_status/stream` 均正常。**不要自动还原或改写该配置**
   （备份 `/root/hmos-{config,backends}.json`、`/root/hmos-restore.sql` 仅作应急，不要主动使用）。
-- **2026-12-13 部署**（工作树 `fa13b32` + 网站防护页，备份
+- **2026-12-14 部署**（工作树 `c9b60aa` + 日志可见性/前端单测，备份
+  `/opt/webgateway/backup/20261214T174000Z/`）：面板 asset `index-Ck3sdd92.js`；
+  新增 `/api/waf/summary`、`/api/logs` WAF 过滤；浏览器 smoke 通过。
+- 2026-12-13 部署（工作树 `fa13b32` + 网站防护页，备份
   `/opt/webgateway/backup/20261213T184636Z/`）：面板 asset `index-EY9a53cg.js`；
   dashboard/gateway 新二进制；浏览器 smoke 覆盖 `/protection` 列表与编辑页。
 - 先前 WAF 部署（工作树 `b64dea0` + WAF，备份 `20261213T183118Z`）：
@@ -141,7 +144,14 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`；
   资源下载不可达时用 `--asset release/webgateway-linux-amd64.tar.gz` 复用本地归档。
-- **2026-12-13 已部署 `v0.1.0-preview.20`（tag `fa13b32`）**：
+- **2026-12-14 已部署 `v0.1.0-preview.22`（tag `1cc7c8b`）**：
+  - image `webgateway:0.1.0-preview.22-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.22-20261214T175334Z`
+  - dashboard/gateway healthy、`/health` 200、schema 12；面板 `assets/index-Ck3sdd92.js`；
+    网站防护列表显示 24h IP/UA/CC 拦截数，编辑页显示最近拒绝记录；访问日志支持 WAF 过滤/原因徽标。
+  - `ecdsa` 升级 0.17.1（RUSTSEC-2026-0675），CI `dependency-audit` 通过；新增 `frontend-test` job。
+  - 生产浏览器 smoke 通过；`/api/waf/summary` 与 `/api/logs?blocked=true` 返回明细。
+- 2026-12-13 已部署 `v0.1.0-preview.20`（tag `fa13b32`）：
   - image `webgateway:0.1.0-preview.20-release`；备份
     `/opt/webgateway/backup/release-0.1.0-preview.20-20261213T185156Z`
   - dashboard/gateway healthy、`/health` 200、schema 12；面板 `assets/index-EY9a53cg.js`；
@@ -462,7 +472,7 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 测试环境已部署 2026-12-13 工作树（`index-EY9a53cg.js`，备份
-   `20261213T184636Z`）；部署时同时更新 dashboard 二进制与面板，并保留 `gateway.env` 密钥。
+4. 测试环境已部署 2026-12-14 工作树（`index-Ck3sdd92.js`，备份
+   `20261214T174000Z`）；部署时同时更新 dashboard 二进制与面板，并保留 `gateway.env` 密钥。
 5. WAF/CC 试点已上线；下一步优先 **U-29 前端单测/Playwright CI**，再按发布节奏做
    U-28/U-02/U-08/U-09/U-34 与协议 E2E；协议增强不着急。

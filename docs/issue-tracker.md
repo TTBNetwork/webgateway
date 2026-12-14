@@ -788,3 +788,5 @@
 - **原因**：ip/ua/cc 三类规则；不包含 SQLi/XSS 漏洞特征检测。
 - **测试**：前端新增 Vitest 13 个单测（`src/lib/files.test.ts`、`src/lib/waf.test.ts`）；
   CI 增加 `frontend-test` job。
+- **发布**：commit `1cc7c8b`，tag `v0.1.0-preview.22`（含 ecdsa 0.17.1 安全修复）；
+  生产面板 `index-Ck3sdd92.js`，WAF 汇总/拦截日志接口已实测。
