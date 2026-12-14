@@ -3952,6 +3952,55 @@ body.modal-open {
   max-width: 860px;
 }
 
+.waf-reason {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.waf-reason.ip {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  color: var(--danger);
+}
+
+.waf-reason.ua {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  color: var(--warning);
+}
+
+.waf-reason.cc {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+.waf-reason.none {
+  color: var(--muted);
+}
+
+.waf-reason-row {
+  margin: 2px 0;
+}
+
+.protection-event-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.protection-events-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .file-editor-text {
   width: 100%;
   min-height: 360px;

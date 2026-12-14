@@ -16,6 +16,20 @@ import {
   type WebsiteVersion,
 } from '../api'
 import { confirmAction } from '../confirm'
+import {
+  FOLDER_MARKER,
+  assetKind,
+  baseName,
+  diffSummary,
+  directoryOf,
+  directoryRelativePath,
+  isFolderMarker,
+  joinDirectoryAssetPath,
+  joinPath,
+  normalizeFolder,
+  safeName,
+  type AssetKindFilter,
+} from '../lib/files'
 import { errorMessage, formatBytes, formatDateTime, formatNumber } from '../format'
 import { t } from '../i18n'
 import { navigate, route, setNavigationGuard } from '../router'
@@ -45,7 +59,6 @@ interface RewriteDraft {
 type Tab = 'config' | 'files' | 'history'
 type PreviewMode = 'none' | 'image' | 'text' | 'pdf' | 'audio' | 'video' | 'download'
 type UploadMode = 'single' | 'directory'
-type AssetKindFilter = 'all' | 'text' | 'image' | 'media' | 'pdf' | 'other'
 type PathDialogMode = 'folder' | 'rename' | 'move' | 'copy'
 interface PathDialogState {
   mode: PathDialogMode
@@ -787,17 +800,6 @@ const uploadDirTotal = computed(() =>
 )
 const historyPages = computed(() => Math.max(1, Math.ceil(historyTotal.value / historyPageSize)))
 
-function directoryOf(path: string): string {
-  const index = path.lastIndexOf('/')
-  return index <= 0 ? '/' : path.slice(0, index)
-}
-
-function baseName(path: string): string {
-  const index = path.lastIndexOf('/')
-  return index < 0 ? path : path.slice(index + 1)
-}
-
-const FOLDER_MARKER = '.wg-folder'
 const assetKindFilter = ref<AssetKindFilter>('all')
 const selectedPaths = ref<string[]>([])
 const dragActive = ref(false)
@@ -821,13 +823,9 @@ const kindOptions = computed<Array<{ value: AssetKindFilter; label: string }>>((
   { value: 'other', label: t('websites.fileKindOther') },
 ])
 
-function isFolderMarker(item: WebsiteAsset): boolean {
-  return baseName(item.path) === FOLDER_MARKER
-}
-
 // The marker only exists so an empty folder can be represented; it is never
 // shown as a file and never previewed.
-const visibleAssets = computed(() => assets.value.filter((item) => !isFolderMarker(item)))
+const visibleAssets = computed(() => assets.value.filter((item) => !isFolderMarker(item.path)))
 
 const folderOptions = computed<Array<{ value: string; label: string }>>(() => {
   const folders = new Set<string>()
@@ -882,30 +880,13 @@ const childFolders = computed<string[]>(() => {
   return [...folders].sort()
 })
 
-function assetKind(item: WebsiteAsset): AssetKindFilter {
-  const type = (item.content_type.split(';')[0] ?? '').trim().toLowerCase()
-  if (type.startsWith('image/')) return 'image'
-  if (type === 'application/pdf') return 'pdf'
-  if (type.startsWith('audio/') || type.startsWith('video/')) return 'media'
-  if (
-    type.startsWith('text/') ||
-    type.includes('json') ||
-    type.includes('xml') ||
-    type.includes('javascript') ||
-    type.includes('yaml')
-  ) {
-    return 'text'
-  }
-  return 'other'
-}
-
 const filteredAssets = computed(() => {
   const needle = assetSearch.value.trim().toLowerCase()
   const kind = assetKindFilter.value
   return visibleAssets.value
     .filter((item) => {
       if (assetFolder.value && directoryOf(item.path) !== assetFolder.value) return false
-      if (kind !== 'all' && assetKind(item) !== kind) return false
+      if (kind !== 'all' && assetKind(item.content_type) !== kind) return false
       return !needle || item.path.toLowerCase().includes(needle)
     })
     .sort((left, right) => left.path.localeCompare(right.path))
@@ -1162,24 +1143,6 @@ function closeUpload(): void {
   uploadOpen.value = false
 }
 
-function safeName(name: string): string {
-  const clean = Array.from(name)
-    .map((character) => {
-      const code = character.codePointAt(0) ?? 0
-      return character === '/' || character === '\\' || code < 0x20 || code === 0x7f
-        ? '_'
-        : character
-    })
-    .join('')
-  return clean || 'file'
-}
-
-function joinPath(base: string, relative: string): string {
-  const cleanBase = base === '/' ? '' : base.replace(/\/+$/, '')
-  const cleanRelative = relative.replace(/^\/+/, '')
-  return cleanBase + '/' + cleanRelative
-}
-
 function pickUploadFile(event: Event): void {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0] ?? null
@@ -1189,29 +1152,6 @@ function pickUploadFile(event: Event): void {
   }
 }
 
-function normalizeDirectoryBase(value: string): string {
-  let base = value.trim()
-  if (!base) return '/'
-  if (!base.startsWith('/')) base = '/' + base
-  base = base.replace(/\/+$/, '')
-  return base || '/'
-}
-
-function directoryRelativePath(file: File): string {
-  const raw = (
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-  ).replace(/\\/g, '/')
-  const parts = raw.split('/').filter(Boolean)
-  if (parts.length > 1) parts.shift()
-  return parts.join('/')
-}
-
-function joinDirectoryAssetPath(base: string, relative: string): string {
-  const cleanBase = normalizeDirectoryBase(base)
-  const cleanRelative = relative.replace(/^\/+/, '')
-  return cleanBase === '/' ? '/' + cleanRelative : cleanBase + '/' + cleanRelative
-}
-
 function pickUploadDirectory(event: Event): void {
   const input = event.target as HTMLInputElement
   uploadDirFiles.value = Array.from(input.files ?? [])
@@ -1219,13 +1159,6 @@ function pickUploadDirectory(event: Event): void {
 }
 
 // ---- path dialogs (new folder / rename / move / copy) -------------------
-
-function normalizeFolder(value: string): string {
-  let path = value.trim()
-  if (!path.startsWith('/')) path = '/' + path
-  path = path.replace(/\/+$/, '')
-  return path || '/'
-}
 
 function assetsUnder(folder: string): WebsiteAsset[] {
   const prefix = folder.replace(/\/+$/, '')
@@ -1345,22 +1278,6 @@ async function submitPathDialog(): Promise<void> {
 }
 
 // ---- inline text editor --------------------------------------------------
-
-function diffSummary(original: string, next: string): { added: number; removed: number } {
-  const before = original.split('\n')
-  const after = next.split('\n')
-  const counts = new Map<string, number>()
-  for (const line of before) counts.set(line, (counts.get(line) ?? 0) + 1)
-  let added = 0
-  for (const line of after) {
-    const remaining = counts.get(line) ?? 0
-    if (remaining > 0) counts.set(line, remaining - 1)
-    else added += 1
-  }
-  let removed = 0
-  for (const remaining of counts.values()) removed += remaining
-  return { added, removed }
-}
 
 async function openEditor(item: WebsiteAsset): Promise<void> {
   if (!site.value || !canWriteSites.value) return

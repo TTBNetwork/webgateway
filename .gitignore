@@ -11,6 +11,8 @@ run/
 
 # Local deployment scratch
 .work/
+# Local pnpm package store used for offline installs
+.pnpm-store/
 
 # Generated Docker release archive (scripts/package-release.sh)
 release/

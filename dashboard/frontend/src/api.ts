@@ -53,6 +53,19 @@ export interface GeoSummary {
   nodes: GeoNode[]
 }
 
+export interface WafCount {
+  ip: number
+  ua: number
+  cc: number
+  total: number
+}
+
+export interface WafSummary {
+  days: number
+  totals: WafCount
+  sites: Record<string, WafCount>
+}
+
 export interface Summary {
   websites: number
   certificates: number
@@ -216,6 +229,7 @@ export interface AccessLog {
   path: string
   remote_addr: string
   geo: GeoLocation | null
+  waf_reason: string | null
   http_version: string
   website_id: string | null
   request_headers: Record<string, unknown> | null
@@ -339,6 +353,8 @@ export interface LogFilters {
   website_id?: string
   invalid_host?: boolean
   header?: string
+  blocked?: boolean
+  waf?: string
   from?: string
   to?: string
 }
@@ -572,6 +588,8 @@ export const api = {
       ['website_id', filters.website_id],
       ['invalid_host', filters.invalid_host === true ? 'true' : undefined],
       ['header', filters.header],
+      ['blocked', filters.blocked === true ? 'true' : undefined],
+      ['waf', filters.waf],
       ['from', filters.from],
       ['to', filters.to],
     ]
@@ -586,6 +604,7 @@ export const api = {
       }
     >('logs?' + params.toString())
   },
+  wafSummary: (days = 1) => request<WafSummary>('waf/summary?days=' + String(days)),
   auditLogs: (page: number, pageSize: number, filters: AuditFilters = {}) => {
     const params = new URLSearchParams({
       page: String(page),

@@ -4,10 +4,12 @@ import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import InfoTip from '../components/InfoTip.vue'
 import SelectField from '../components/SelectField.vue'
+import StatusBadge from '../components/StatusBadge.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
-import { api, type WebsiteConfig } from '../api'
+import { api, type AccessLog, type WafCount, type WebsiteConfig } from '../api'
 import { confirmAction } from '../confirm'
 import { errorMessage, formatDateTime } from '../format'
+import { applyWafToConfig, emptyWafForm, wafFromConfig, type WafForm } from '../lib/waf'
 import { t } from '../i18n'
 import { navigate, route, setNavigationGuard } from '../router'
 import { session } from '../session'
@@ -24,17 +26,12 @@ const loading = ref(true)
 const error = ref('')
 const saving = ref(false)
 const dirty = ref(false)
+const stats = ref<WafCount>({ ip: 0, ua: 0, cc: 0, total: 0 })
+const blockedLogs = ref<AccessLog[]>([])
+const blockedTotal = ref(0)
+const blockedLoading = ref(false)
 
-const form = reactive({
-  enabled: false,
-  ipMode: 'deny',
-  ipRules: '',
-  uaMode: 'deny',
-  uaRules: '',
-  ccLimit: 0,
-  ccWindow: 60,
-  ccStatus: 429,
-})
+const form = reactive<WafForm>(emptyWafForm())
 
 const canWrite = computed(() => ['admin', 'service'].includes(session.user?.role ?? ''))
 const wafModeOptions = computed(() => [
@@ -55,27 +52,6 @@ watch(
   { deep: true, flush: 'sync' },
 )
 
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
-}
-
-function applyWaf(config: unknown): void {
-  const waf = objectValue(objectValue(config).waf)
-  const ip = objectValue(waf.ip)
-  const ua = objectValue(waf.ua)
-  const cc = objectValue(waf.cc)
-  form.enabled = Boolean(waf.enabled)
-  form.ipMode = ip.mode === 'allow' ? 'allow' : 'deny'
-  form.ipRules = Array.isArray(ip.rules) ? ip.rules.map(String).join('\n') : ''
-  form.uaMode = ua.mode === 'allow' ? 'allow' : 'deny'
-  form.uaRules = Array.isArray(ua.rules) ? ua.rules.map(String).join('\n') : ''
-  form.ccLimit = Number(cc.limit ?? 0) || 0
-  form.ccWindow = Number(cc.window_secs ?? 60) || 60
-  form.ccStatus = Number(cc.status) === 403 ? 403 : 429
-}
-
 async function load(): Promise<void> {
   if (!siteId.value) return
   loading.value = true
@@ -84,7 +60,7 @@ async function load(): Promise<void> {
     const result = await api.website(siteId.value)
     hydrating = true
     site.value = result
-    applyWaf(result.config)
+    Object.assign(form, wafFromConfig(result.config))
     hydrating = false
     dirty.value = false
   } catch (reason) {
@@ -93,36 +69,48 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
+  if (site.value) void loadEvents()
 }
 
-function splitRules(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .map((rule) => rule.trim())
-    .filter(Boolean)
+async function loadEvents(): Promise<void> {
+  if (!siteId.value) return
+  blockedLoading.value = true
+  try {
+    const [summary, logs] = await Promise.all([
+      api.wafSummary(1).catch(() => null),
+      api.logsPage(20, 1, { website_id: siteId.value, blocked: true }),
+    ])
+    stats.value = summary?.sites[siteId.value] ?? { ip: 0, ua: 0, cc: 0, total: 0 }
+    blockedLogs.value = logs.items
+    blockedTotal.value = logs.total
+  } catch {
+    // Keep the previous event list; the editor remains usable.
+  } finally {
+    blockedLoading.value = false
+  }
+}
+
+function wafReasonLabel(reason: string | null): string {
+  switch (reason) {
+    case 'ip':
+      return t('logs.wafIp')
+    case 'ua':
+      return t('logs.wafUa')
+    case 'cc':
+      return t('logs.wafCc')
+    default:
+      return t('logs.wafNone')
+  }
+}
+
+function userAgent(log: AccessLog): string {
+  const value = log.request_headers?.['user-agent']
+  return typeof value === 'string' ? value : '—'
 }
 
 async function save(): Promise<void> {
   if (!site.value || !canWrite.value || saving.value) return
-  const config = { ...objectValue(site.value.config) }
-  if (form.enabled) {
-    const waf: Record<string, unknown> = { enabled: true }
-    const ipRules = splitRules(form.ipRules)
-    if (ipRules.length > 0) waf.ip = { mode: form.ipMode, rules: ipRules }
-    const uaRules = splitRules(form.uaRules)
-    if (uaRules.length > 0) waf.ua = { mode: form.uaMode, rules: uaRules }
-    const ccLimit = Math.max(0, Math.round(form.ccLimit) || 0)
-    if (ccLimit > 0) {
-      waf.cc = {
-        limit: Math.min(1_000_000, ccLimit),
-        window_secs: Math.min(3600, Math.max(1, Math.round(form.ccWindow) || 60)),
-        status: form.ccStatus === 403 ? 403 : 429,
-      }
-    }
-    config.waf = waf
-  } else {
-    delete config.waf
-  }
+  const config = applyWafToConfig(site.value.config, form)
 
   saving.value = true
   error.value = ''
@@ -150,6 +138,10 @@ function goBack(): void {
 function openSiteConfig(): void {
   if (!site.value) return
   void navigate('/websites/' + encodeURIComponent(site.value.id))
+}
+
+function openLogs(): void {
+  void navigate('/logs')
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
@@ -303,6 +295,67 @@ onBeforeUnmount(() => {
           <p class="field-note">{{ t('websites.wafCcHint') }}</p>
         </template>
         <p v-else class="muted small-text">{{ t('websites.wafHint') }}</p>
+      </section>
+
+      <section class="card console-card protection-events" data-testid="waf-events">
+        <div class="section-head">
+          <div>
+            <h3>{{ t('protection.eventsTitle') }}</h3>
+            <p class="field-note">{{ t('protection.eventsHint') }}</p>
+          </div>
+          <div class="protection-event-totals">
+            <span class="waf-reason ip">IP {{ stats.ip }}</span>
+            <span class="waf-reason ua">UA {{ stats.ua }}</span>
+            <span class="waf-reason cc">CC {{ stats.cc }}</span>
+          </div>
+        </div>
+
+        <div v-if="blockedLoading && blockedLogs.length === 0" class="muted small-text">
+          {{ t('common.loading') }}…
+        </div>
+        <div v-else-if="blockedLogs.length === 0" class="muted small-text">
+          {{ t('protection.eventsEmpty') }}
+        </div>
+        <div v-else class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('protection.time') }}</th>
+                <th>{{ t('protection.statusCode') }}</th>
+                <th>{{ t('protection.reason') }}</th>
+                <th>{{ t('protection.client') }}</th>
+                <th>{{ t('protection.request') }}</th>
+                <th>{{ t('protection.userAgent') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="log in blockedLogs" :key="log.id">
+                <td class="muted small-text nowrap">{{ formatDateTime(log.requested_at) }}</td>
+                <td><StatusBadge :status="log.status" /></td>
+                <td>
+                  <span class="waf-reason" :class="log.waf_reason || 'none'">
+                    {{ wafReasonLabel(log.waf_reason) }}
+                  </span>
+                </td>
+                <td class="mono small-text">{{ log.remote_addr }}</td>
+                <td>
+                  <span class="method">{{ log.method }}</span>
+                  <span class="mono small-text">{{ log.host }}{{ log.path }}</span>
+                </td>
+                <td class="small-text">{{ userAgent(log) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="protection-events-foot">
+          <span class="muted small-text">
+            {{ t('protection.eventsTotal', { total: blockedTotal }) }}
+          </span>
+          <button class="btn small" type="button" @click="openLogs">
+            {{ t('protection.viewLogs') }}
+          </button>
+        </div>
       </section>
     </template>
 

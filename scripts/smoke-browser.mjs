@@ -192,6 +192,7 @@ try {
     if (protectionRows[0]) {
       await protectionRows[0].click()
       await waitFor(page, '[data-testid="waf-editor"]', 'protection editor')
+      await waitFor(page, '[data-testid="waf-events"]', 'protection events')
       await shot(page, '04-protection-editor')
     }
   }
@@ -231,7 +232,10 @@ try {
   console.log('[logs]')
   await page.goto(BASE + '/logs', { waitUntil: 'networkidle2', timeout: TIMEOUT })
   await waitFor(page, '.log-filters', 'log filters')
-  check((await page.$$eval('.log-filter-grid .field', (nodes) => nodes.length)) >= 7, 'log filters render')
+  check((await page.$$eval('.log-filter-grid .field', (nodes) => nodes.length)) >= 8, 'log filters render')
+  if (EXPECT_NEW_PANEL) {
+    check((await page.$$('[data-testid="log-waf-filter"]')).length === 1, 'WAF log filter is present')
+  }
   await shot(page, '07-logs')
 
   console.log('[settings]')

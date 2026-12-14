@@ -135,6 +135,26 @@ jobs:
       - name: Type-check and build
         run: pnpm build
 
+  frontend-test:
+    name: Frontend unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dashboard/frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js and pnpm
+        uses: ./.github/actions/setup-frontend
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run unit tests
+        run: pnpm test:unit
+
   dependency-audit:
     name: Dependency audit
     needs: detect
@@ -239,6 +259,7 @@ jobs:
       - rust-db-e2e
       - frontend-lint
       - frontend-build
+      - frontend-test
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

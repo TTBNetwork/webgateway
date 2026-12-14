@@ -1339,3 +1339,18 @@
   `webgateway:0.1.0-preview.20-release`，备份
   `release-0.1.0-preview.20-20261213T185156Z`；面板 `index-EY9a53cg.js`；
   生产浏览器 smoke 覆盖「网站防护」列表与编辑页。
+
+## 2026-12-14
+
+### WAF 拦截可见性 + 前端单测/CI（P1-10 部分）
+- 网站防护列表显示每个站点近 24 小时的 IP/UA/CC 拦截数；编辑页显示汇总与最近 20 条
+  拒绝记录（时间、状态码、原因、客户端、请求、User-Agent）。
+- 新增 `GET /api/waf/summary?days=1`：按站点与原因聚合 `X-WebGateway-WAF` 拒绝。
+- `/api/logs` 新增 `blocked=true` 与 `waf=ip|ua|cc` 过滤，每条记录返回 `waf_reason`。
+- 访问日志页新增 WAF 筛选（全部/仅拦截/IP/UA/CC）、状态原因徽标、详情原因/UA。
+- 原因说明：`ip`=IP/CIDR 名单、`ua`=User-Agent 名单、`cc`=每 IP 限流；当前不含 SQLi/XSS 漏洞特征检测。
+- 前端逻辑抽到 `src/lib/files.ts`、`src/lib/waf.ts`；新增 Vitest 单测 13 个；
+  CI 增加 `frontend-test` job（加入 `ci-success`）。
+- 浏览器 smoke 增加网站防护列表/编辑页/拒绝记录与日志 WAF 筛选检查。
+- 测试：gateway 135、dashboard 62、前端 Vitest 13；fmt/clippy、prettier/oxlint/eslint/
+  vue-tsc/vite build 通过。

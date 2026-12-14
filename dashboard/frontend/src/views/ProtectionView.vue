@@ -3,57 +3,28 @@ import { computed, onMounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import SelectField from '../components/SelectField.vue'
-import { api, type Website } from '../api'
+import { api, type WafSummary, type Website } from '../api'
 import { errorMessage } from '../format'
 import { t } from '../i18n'
+import { wafSummary } from '../lib/waf'
 import { navigate } from '../router'
 
 type StatusFilter = 'all' | 'on' | 'off'
-
-interface WafSummary {
-  enabled: boolean
-  ipMode: string
-  ipCount: number
-  uaMode: string
-  uaCount: number
-  ccLimit: number
-  ccWindow: number
-}
 
 const sites = ref<Website[]>([])
 const loading = ref(true)
 const error = ref('')
 const search = ref('')
 const status = ref<StatusFilter>('all')
-
+const stats = ref<WafSummary | null>(null)
 const statusOptions = computed(() => [
   { value: 'all' as const, label: t('protection.statusAll') },
   { value: 'on' as const, label: t('protection.statusOn') },
   { value: 'off' as const, label: t('protection.statusOff') },
 ])
 
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
-}
-
-function wafInfo(site: Website): WafSummary {
-  const config = objectValue(site.config)
-  const waf = objectValue(config.waf)
-  const ip = objectValue(waf.ip)
-  const ua = objectValue(waf.ua)
-  const cc = objectValue(waf.cc)
-  const count = (rules: unknown): number => (Array.isArray(rules) ? rules.length : 0)
-  return {
-    enabled: Boolean(waf.enabled),
-    ipMode: ip.mode === 'allow' ? 'allow' : 'deny',
-    ipCount: count(ip.rules),
-    uaMode: ua.mode === 'allow' ? 'allow' : 'deny',
-    uaCount: count(ua.rules),
-    ccLimit: Number(cc.limit ?? 0) || 0,
-    ccWindow: Number(cc.window_secs ?? 60) || 60,
-  }
+function wafInfo(site: Website) {
+  return wafSummary(site.config)
 }
 
 const enabledCount = computed(() => sites.value.filter((site) => wafInfo(site).enabled).length)
@@ -70,6 +41,10 @@ const filtered = computed(() => {
     .sort((left, right) => (left.name ?? left.id).localeCompare(right.name ?? right.id))
 })
 
+function siteBlocked(site: Website) {
+  return stats.value?.sites[site.id] ?? { ip: 0, ua: 0, cc: 0, total: 0 }
+}
+
 function openSite(site: Website): void {
   navigate('/protection/' + encodeURIComponent(site.id))
 }
@@ -78,7 +53,9 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    sites.value = await api.websites()
+    const [list, summary] = await Promise.all([api.websites(), api.wafSummary(1).catch(() => null)])
+    sites.value = list
+    stats.value = summary
   } catch (reason) {
     error.value = errorMessage(reason)
   } finally {
@@ -99,6 +76,8 @@ onMounted(load)
       <div class="page-actions">
         <span class="muted small-text">
           {{ t('protection.enabledCount', { enabled: enabledCount, total: sites.length }) }}
+          ·
+          {{ t('protection.blockedCount', { total: stats?.totals.total ?? 0 }) }}
         </span>
       </div>
     </header>
@@ -128,6 +107,7 @@ onMounted(load)
               <th>{{ t('protection.site') }}</th>
               <th>{{ t('protection.hosts') }}</th>
               <th>{{ t('protection.status') }}</th>
+              <th>{{ t('protection.blocked24h') }}</th>
               <th>{{ t('protection.ip') }}</th>
               <th>{{ t('protection.ua') }}</th>
               <th>{{ t('protection.cc') }}</th>
@@ -152,6 +132,20 @@ onMounted(load)
                 <span class="protection-status" :class="{ on: wafInfo(site).enabled }">
                   {{ wafInfo(site).enabled ? t('protection.statusOn') : t('protection.statusOff') }}
                 </span>
+              </td>
+              <td class="small-text">
+                <template v-if="siteBlocked(site).total > 0">
+                  <span v-if="siteBlocked(site).ip" class="waf-reason ip">
+                    IP {{ siteBlocked(site).ip }}
+                  </span>
+                  <span v-if="siteBlocked(site).ua" class="waf-reason ua">
+                    UA {{ siteBlocked(site).ua }}
+                  </span>
+                  <span v-if="siteBlocked(site).cc" class="waf-reason cc">
+                    CC {{ siteBlocked(site).cc }}
+                  </span>
+                </template>
+                <span v-else class="muted">—</span>
               </td>
               <td class="small-text">
                 <template v-if="wafInfo(site).ipCount > 0">

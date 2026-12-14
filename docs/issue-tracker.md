@@ -778,3 +778,13 @@
   仅宿主机回环请求显示 `172.18.0.1`；IP 规则可直接用 raw，前置 CDN/反代再用 `get_request_ip`。
 - **独立页发布**：commit `fa13b32`，tag `v0.1.0-preview.20`；生产面板 `index-EY9a53cg.js`；
   浏览器 smoke 覆盖「网站防护」列表与编辑页。
+
+## 15. 2026-12-14 WAF 可见性 / 前端单测
+
+- **防护列表/编辑页**：每站点近 24 小时 IP/UA/CC 拦截数；编辑页最近 20 条拒绝记录
+  （时间、状态码、原因、客户端、请求、UA）。
+- **接口**：`GET /api/waf/summary?days=1`；`/api/logs` 支持 `blocked`/`waf` 过滤并返回 `waf_reason`。
+- **访问日志页**：WAF 下拉筛选、原因徽标、详情 WAF 原因/UA。
+- **原因**：ip/ua/cc 三类规则；不包含 SQLi/XSS 漏洞特征检测。
+- **测试**：前端新增 Vitest 13 个单测（`src/lib/files.test.ts`、`src/lib/waf.test.ts`）；
+  CI 增加 `frontend-test` job。

@@ -80,6 +80,7 @@ pub fn router(
         .route("/api/geo", get(geo))
         .route("/api/qps", get(qps))
         .route("/api/logs", get(logs))
+        .route("/api/waf/summary", get(waf_summary))
         .route("/api/auth/me", get(me))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/totp/status", get(totp_status))
@@ -2061,6 +2062,11 @@ struct LogQuery {
     invalid_host: Option<bool>,
     /// Request header name; keeps rows where the JSONB object has that key.
     header: Option<String>,
+    /// true: only WAF-rejected rows; false: only rows without a WAF marker.
+    #[serde(default, deserialize_with = "deserialize_optional_bool")]
+    blocked: Option<bool>,
+    /// WAF reason filter: ip, ua or cc (implies a WAF-rejected row).
+    waf: Option<String>,
     /// RFC 3339 lower/upper bounds on requested_at.
     from: Option<String>,
     to: Option<String>,
@@ -2096,6 +2102,7 @@ async fn logs(
                 to_char(r.requested_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_at,
                 s.status::int AS status,
                 s.headers::text AS response_headers,
+                s.headers->>'x-webgateway-waf' AS waf_reason,
                 s.body_length::text AS response_size,
                 count(*) OVER () AS total_count
            FROM access_request_logs r
@@ -2142,6 +2149,25 @@ async fn logs(
         sql.push(" AND r.headers ? ")
             .push_bind(header.to_ascii_lowercase());
     }
+    if let Some(reason) = trimmed(query.waf.as_deref()) {
+        if !matches!(reason, "ip" | "ua" | "cc") {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "waf must be ip, ua or cc" })),
+            ));
+        }
+        sql.push(" AND s.headers->>'x-webgateway-waf' = ")
+            .push_bind(reason.to_string());
+    }
+    match query.blocked {
+        Some(true) => {
+            sql.push(" AND s.headers ? 'x-webgateway-waf'");
+        }
+        Some(false) => {
+            sql.push(" AND NOT (s.headers ? 'x-webgateway-waf')");
+        }
+        None => {}
+    }
     if let Some(from) = from {
         sql.push(" AND r.requested_at >= ")
             .push_bind(from)
@@ -2187,6 +2213,7 @@ async fn logs(
             "path": row.try_get::<String, _>("path").map_err(internal)?,
             "remote_addr": remote_addr,
             "geo": geo,
+            "waf_reason": row.try_get::<Option<String>, _>("waf_reason").map_err(internal)?,
             "http_version": row.try_get::<String, _>("http_version").map_err(internal)?,
             "website_id": row.try_get::<Option<String>, _>("website_id").map_err(internal)?,
             "request_headers": row
@@ -2215,6 +2242,78 @@ async fn logs(
         "geo_configured": geo_status.configured,
         "geo_source": geo_status.source,
         "geo_database_date": geo_status.database_date,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct WafSummaryQuery {
+    days: Option<i64>,
+}
+
+/// WAF/CC rejection counts per reason and per site for the requested window.
+/// Driven by the X-WebGateway-WAF response marker written by the gateway.
+async fn waf_summary(
+    State(state): State<AppState>,
+    Query(query): Query<WafSummaryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let days = normalize_days(query.days);
+    let rows = sqlx::query(
+        "SELECT r.website_id,
+                s.headers->>'x-webgateway-waf' AS reason,
+                count(*)::bigint AS count
+           FROM access_request_logs r
+           JOIN access_response_logs s ON s.id = r.id
+          WHERE r.requested_at >= now() - make_interval(days => $1)
+            AND s.responsed_at >= now() - make_interval(days => $1)
+            AND r.website_id IS NOT NULL
+            AND s.headers ? 'x-webgateway-waf'
+          GROUP BY 1, 2",
+    )
+    .bind(days)
+    .fetch_all(state.database.pool())
+    .await
+    .map_err(internal)?;
+
+    let mut totals = [0_i64; 3];
+    let mut sites: std::collections::BTreeMap<String, [i64; 3]> = std::collections::BTreeMap::new();
+    for row in rows {
+        let website_id: String = row.try_get("website_id").map_err(internal)?;
+        let reason: Option<String> = row.try_get("reason").map_err(internal)?;
+        let count: i64 = row.try_get("count").map_err(internal)?;
+        let index = match reason.as_deref() {
+            Some("ip") => 0,
+            Some("ua") => 1,
+            Some("cc") => 2,
+            _ => continue,
+        };
+        totals[index] = totals[index].saturating_add(count);
+        let entry = sites.entry(website_id).or_insert([0; 3]);
+        entry[index] = entry[index].saturating_add(count);
+    }
+
+    let totals_json = json!({
+        "ip": totals[0],
+        "ua": totals[1],
+        "cc": totals[2],
+        "total": totals.iter().sum::<i64>(),
+    });
+    let mut sites_json = serde_json::Map::new();
+    for (id, counts) in sites {
+        sites_json.insert(
+            id,
+            json!({
+                "ip": counts[0],
+                "ua": counts[1],
+                "cc": counts[2],
+                "total": counts.iter().sum::<i64>(),
+            }),
+        );
+    }
+
+    Ok(Json(json!({
+        "days": days,
+        "totals": totals_json,
+        "sites": sites_json,
     })))
 }
 
@@ -2451,6 +2550,8 @@ mod tests {
             );
         }
         assert!(document["paths"]["/api/openapi.json"]["get"].is_object());
+        assert!(document["paths"]["/api/waf/summary"]["get"].is_object());
+        assert!(document["components"]["schemas"]["WafSummary"].is_object());
         // Access-log geolocation is part of the contract, not an opaque object.
         for name in [
             "GeoLocation",

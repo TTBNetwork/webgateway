@@ -73,7 +73,20 @@
 伪装为 `172.18.0.1`，不能代表外部客户端。若前面还有 CDN/反代，则按
 `get_request_ip`（`xForwardedFor`/`xRealIP`）或 PROXY protocol 取真实 IP。
 
-## 3. 指标
+## 3. 查看拦截情况
+
+- **网站防护列表**：每站点显示近 24 小时 IP / UA / CC 拦截数与总计（来自
+  `GET /api/waf/summary?days=1`）。
+- **网站防护编辑页**：显示 24 小时汇总与最近 20 条拒绝记录（时间、状态码、原因、
+  客户端 IP、请求、User-Agent）。
+- **访问日志页**：新增 WAF 下拉筛选（全部 / 仅 WAF 拦截 / IP 名单 / UA 名单 / CC 限流）；
+  状态列显示原因徽标；日志详情显示 WAF 原因与 User-Agent。
+- **接口**：`/api/logs` 新增 `blocked=true` 与 `waf=ip|ua|cc` 过滤，每条记录返回
+  `waf_reason`；`/api/waf/summary` 返回顶层 `totals` 与按 `website_id` 的计数。
+- **原因含义**：`ip` = IP/CIDR 名单拒绝，`ua` = User-Agent 名单拒绝，`cc` = 每 IP 频率限速。
+  当前**不包含 SQLi/XSS 等漏洞特征检测**，只区分这三类规则。
+
+## 4. 指标
 
 `/metrics`（默认回环）新增：
 
@@ -83,13 +96,13 @@ webgateway_waf_blocked_ua_total
 webgateway_waf_blocked_cc_total
 ```
 
-## 4. 审计与回滚
+## 5. 审计与回滚
 
 - 配置保存/回滚本身进入 `audit_logs`（已有 POST/PUT 审计），并保留站点历史版本；
 - 误杀时把 `enabled` 设为 false、删除对应规则或回滚站点历史即可；网关 10 秒内同步；
 - CC 计数在网关进程内，按站点保存；重启或配置变更会清零。
 
-## 5. 验证建议
+## 6. 验证建议
 
 1. 在测试站点配置 `ua.deny=["BadBot"]`，用该 UA 请求应 403，响应头含 `X-WebGateway-WAF: ua`；
 2. 配置 `ip.deny=["<测试出口 IP>/32"]`，请求应 403；
@@ -97,7 +110,7 @@ webgateway_waf_blocked_cc_total
 4. 查看访问日志响应头/状态码与上述 metrics；
 5. 关闭 `enabled` 后请求恢复。
 
-## 6. 非目标
+## 7. 非目标
 
 完整规则引擎、JS challenge/CAPTCHA、全局配额、复杂 CC 画像、WebSocket/CONNECT 覆盖、
 按路径/方法匹配、规则热重载（依赖站点配置同步）。

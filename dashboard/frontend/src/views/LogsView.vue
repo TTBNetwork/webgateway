@@ -33,6 +33,7 @@ const draft = reactive({
   from: '',
   to: '',
   invalid_host: false,
+  waf: 'all',
 })
 const applied = ref<LogFilters>({})
 const appliedCount = computed(
@@ -48,6 +49,27 @@ const limitOptions = [
   { value: 100, label: '100' },
   { value: 200, label: '200' },
 ]
+
+const wafOptions = computed(() => [
+  { value: 'all', label: t('logs.wafAll') },
+  { value: 'blocked', label: t('logs.wafBlockedOnly') },
+  { value: 'ip', label: t('logs.wafIp') },
+  { value: 'ua', label: t('logs.wafUa') },
+  { value: 'cc', label: t('logs.wafCc') },
+])
+
+function wafReasonLabel(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'ip':
+      return t('logs.wafIp')
+    case 'ua':
+      return t('logs.wafUa')
+    case 'cc':
+      return t('logs.wafCc')
+    default:
+      return t('logs.wafNone')
+  }
+}
 
 function geoLabel(geo: GeoLocation | null, includeIsp = false): string {
   if (!geo) return t('logs.geoUnknown')
@@ -90,6 +112,8 @@ function buildFilters(): LogFilters {
   if (draft.from) filters.from = iso(draft.from)
   if (draft.to) filters.to = iso(draft.to)
   if (draft.invalid_host) filters.invalid_host = true
+  if (draft.waf === 'blocked') filters.blocked = true
+  else if (['ip', 'ua', 'cc'].includes(draft.waf)) filters.waf = draft.waf
   return filters
 }
 
@@ -144,6 +168,7 @@ function resetFilters(): void {
   draft.from = ''
   draft.to = ''
   draft.invalid_host = false
+  draft.waf = 'all'
   applied.value = {}
   if (page.value === 1) {
     void load()
@@ -241,6 +266,10 @@ function resetFilters(): void {
           <span class="field-label">{{ t('logs.filterTo') }}</span>
           <input v-model="draft.to" class="input" type="datetime-local" />
         </label>
+        <label class="field" data-testid="log-waf-filter">
+          <span class="field-label">{{ t('logs.filterWaf') }}</span>
+          <SelectField v-model="draft.waf" :options="wafOptions" />
+        </label>
         <div class="field log-filter-toggle">
           <ToggleSwitch v-model="draft.invalid_host" :label="t('logs.filterInvalidHost')" />
         </div>
@@ -298,6 +327,11 @@ function resetFilters(): void {
               </td>
               <td>
                 <StatusBadge :status="item.status" />
+                <div v-if="item.waf_reason" class="waf-reason-row">
+                  <span class="waf-reason" :class="item.waf_reason">
+                    {{ wafReasonLabel(item.waf_reason) }}
+                  </span>
+                </div>
                 <div class="muted small-text">{{ item.http_version }}</div>
               </td>
               <td>
@@ -338,6 +372,19 @@ function resetFilters(): void {
         <div>
           <dt>{{ t('logs.geo') }}</dt>
           <dd>{{ geoLabel(selected.geo, true) }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('logs.waf') }}</dt>
+          <dd>
+            <span v-if="selected.waf_reason" class="waf-reason" :class="selected.waf_reason">
+              {{ wafReasonLabel(selected.waf_reason) }}
+            </span>
+            <span v-else>{{ t('logs.wafNone') }}</span>
+          </dd>
+        </div>
+        <div v-if="selected.request_headers?.['user-agent']">
+          <dt>{{ t('logs.userAgent') }}</dt>
+          <dd class="mono small-text">{{ selected.request_headers['user-agent'] }}</dd>
         </div>
         <div>
           <dt>{{ t('logs.version') }}</dt>

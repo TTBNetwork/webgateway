@@ -2147,6 +2147,75 @@
               "type": "integer"
             },
             "description": "Page size"
+          },
+          {
+            "name": "blocked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Only WAF-rejected rows when true"
+          },
+          {
+            "name": "waf",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["ip", "ua", "cc"]
+            },
+            "description": "WAF reason filter"
+          }
+        ]
+      }
+    },
+    "/api/waf/summary": {
+      "get": {
+        "summary": "WAF/CC rejection counts per reason and site",
+        "tags": [
+          "logs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WafSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Lookback days"
           }
         ]
       }
@@ -3327,6 +3396,10 @@
               }
             ]
           },
+          "waf_reason": {
+            "type": ["string", "null"],
+            "description": "X-WebGateway-WAF marker: ip, ua or cc"
+          },
           "http_version": {
             "type": "string"
           },
@@ -3481,6 +3554,51 @@
           "provinces",
           "unknown",
           "nodes"
+        ]
+      },
+      "WafSummary": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/WafCount"
+          },
+          "sites": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WafCount"
+            }
+          }
+        },
+        "required": [
+          "days",
+          "totals",
+          "sites"
+        ]
+      },
+      "WafCount": {
+        "type": "object",
+        "properties": {
+          "ip": {
+            "type": "integer"
+          },
+          "ua": {
+            "type": "integer"
+          },
+          "cc": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ip",
+          "ua",
+          "cc",
+          "total"
         ]
       }
     }
