@@ -80,4 +80,4 @@
 13. **WAF/CC 试点**：配置放 `websites.config.waf`（`enabled`/`ip`/`ua`/`cc`），不新增表；
     管理入口是独立一级「网站防护」页，列表展示启用状态/规则数，详情页编辑并复用站点 PUT；
     IP/UA 命中返回 403，CC 超限返回 403/429；拒绝写入访问日志并带 `X-WebGateway-WAF`。
-    暂不做 JS challenge/CAPTCHA/全局配额，WebSocket/CONNECT 暂不覆盖；详见 `docs/waf.md`。
+    暂不做 JS challenge/CAPTCHA/全局配额；WebSocket/CONNECT 已覆盖；详见 `docs/waf.md`。

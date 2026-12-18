@@ -65,7 +65,9 @@
 - CC 额外带 `Retry-After: <window_secs>`；
 - 访问日志正常落库（状态码 + 响应头），可按 `X-WebGateway-WAF` 过滤审计。
 
-当前覆盖 HTTP/1.1、HTTP/2 与 HTTP/3。WebSocket/CONNECT 升级在站点解析前分流，**暂不经过 WAF**（试点边界，后续可补）。
+当前覆盖 HTTP/1.1、HTTP/2、HTTP/3 以及 WebSocket/CONNECT 升级；升级请求在站点解析后、
+限流与上游之前执行 WAF。上游自带响应头里的 `X-WebGateway-WAF` 会被剥离，只有网关本地拒绝
+才能写入该标记，避免后端伪造拦截记录。
 
 生产由宿主机 nftables 把 80/443 DNAT 到 gateway 容器（`172.18.0.4`）。DNAT 只改目标地址，
 保留源地址；实测外部请求的 `remote_addr` 是真实来源（例如 `10.240.0.3`），因此 IP 规则可直接
@@ -108,9 +110,10 @@ webgateway_waf_blocked_cc_total
 2. 配置 `ip.deny=["<测试出口 IP>/32"]`，请求应 403；
 3. 配置 `cc.limit=2, window_secs=60`，连续第 3 个请求应 429（或 403）；
 4. 查看访问日志响应头/状态码与上述 metrics；
-5. 关闭 `enabled` 后请求恢复。
+5. 关闭 `enabled` 后请求恢复；
+6. 开启 `ua.deny` 后，带 `Upgrade: websocket` 的握手与 `CONNECT` 请求同样应 403。
 
 ## 7. 非目标
 
-完整规则引擎、JS challenge/CAPTCHA、全局配额、复杂 CC 画像、WebSocket/CONNECT 覆盖、
-按路径/方法匹配、规则热重载（依赖站点配置同步）。
+完整规则引擎、JS challenge/CAPTCHA、全局配额、复杂 CC 画像、按路径/方法匹配、
+规则热重载（依赖站点配置同步）。

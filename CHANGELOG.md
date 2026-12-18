@@ -1361,3 +1361,14 @@
   `release-0.1.0-preview.22-20261214T175334Z`；面板 `index-Ck3sdd92.js`；
   生产浏览器 smoke 通过，`/api/waf/summary` 与 `/api/logs?blocked=true` 返回 IP/UA/CC 明细。
 - 中间 tag `v0.1.0-preview.21` 因 ecdsa advisory 的 CI 失败未部署，已删除该 tag 与 GitHub Release。
+
+## 2026-12-18
+
+### WAF 覆盖升级请求 + 标记防伪造
+- WebSocket 握手与 CONNECT 隧道现在在站点解析后、限流/上游之前执行站点 WAF；
+  拒绝时同样返回 `X-WebGateway-WAF`，并写访问日志与 `webgateway_waf_blocked_*`。
+- 上游响应中的 `X-WebGateway-WAF` 会被剥离，避免后端伪造拦截结果或污染
+  `/api/waf/summary` 与访问日志筛选。
+- `/api/waf/summary` 仅统计仍存在的站点，避免已删除站点的历史拦截混入总数。
+- 测试：gateway **136**、dashboard **62**；测试环境验证 WS/CONNECT 均 403 `ua`、
+  日志方法/原因正确、汇总排除已删除站点。

@@ -2266,6 +2266,7 @@ async fn waf_summary(
           WHERE r.requested_at >= now() - make_interval(days => $1)
             AND s.responsed_at >= now() - make_interval(days => $1)
             AND r.website_id IS NOT NULL
+            AND EXISTS (SELECT 1 FROM websites w WHERE w.id = r.website_id)
             AND s.headers ? 'x-webgateway-waf'
           GROUP BY 1, 2",
     )

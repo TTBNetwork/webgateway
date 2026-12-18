@@ -103,6 +103,18 @@ pub async fn handle_websocket(
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
 
+    if let Some(response) = proxy::waf_response(
+        &state,
+        &site,
+        &request_log,
+        client_ip,
+        user_agent.as_deref(),
+        version,
+        error_presentation,
+    ) {
+        return response;
+    }
+
     if let Some(response) =
         proxy::rate_limit_response(&state, &request_log, client_ip, version, error_presentation)
     {
@@ -305,6 +317,7 @@ pub async fn handle_websocket(
 
     if status != StatusCode::SWITCHING_PROTOCOLS {
         let mut response_headers = upstream_response.headers().clone();
+        proxy::strip_internal_headers(&mut response_headers);
         proxy::log_event(
             &state,
             &request_log,
@@ -331,6 +344,7 @@ pub async fn handle_websocket(
 
     let upstream_upgrade = hyper::upgrade::on(&mut upstream_response);
     let mut response_headers = upstream_response.headers().clone();
+    proxy::strip_internal_headers(&mut response_headers);
     response_headers.insert(header::SERVER, HeaderValue::from_static("WebGateway"));
     if let Ok(value) = HeaderValue::from_str(&state.node.header_label()) {
         response_headers.insert(HeaderName::from_static("x-webgateway-node"), value);
@@ -368,6 +382,11 @@ pub async fn handle_connect(
 ) -> Response<ProxyBody> {
     crate::metrics::record_connect_request();
     let error_presentation = Presentation::from_headers(request.headers());
+    let user_agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let authority = request
         .uri()
         .authority()
@@ -478,6 +497,18 @@ pub async fn handle_connect(
         .resolve(peer, proxy_source, request.headers());
     request_log.remote_addr = client_ip.to_string();
     request_log.website_id = Some(site.id.clone());
+
+    if let Some(response) = proxy::waf_response(
+        &state,
+        &site,
+        &request_log,
+        client_ip,
+        user_agent.as_deref(),
+        request.version(),
+        error_presentation,
+    ) {
+        return response;
+    }
 
     if let Some(response) = proxy::rate_limit_response(
         &state,
