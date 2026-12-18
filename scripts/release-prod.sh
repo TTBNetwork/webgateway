@@ -237,7 +237,7 @@ fi
 
 github_api() {
   local path=$1
-  local args=(-fsSL --retry 3 --retry-delay 2)
+  local args=(-fsSL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 30)
   if [[ -n "$GITHUB_TOKEN" ]]; then
     args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi

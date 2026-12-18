@@ -781,6 +781,8 @@
   仅宿主机回环请求显示 `172.18.0.1`；IP 规则可直接用 raw，前置 CDN/反代再用 `get_request_ip`。
 - **独立页发布**：commit `fa13b32`，tag `v0.1.0-preview.20`；生产面板 `index-EY9a53cg.js`；
   浏览器 smoke 覆盖「网站防护」列表与编辑页。
+- **2026-12-18 发布**：commit `321cc44`，tag `v0.1.0-preview.23`；生产已部署，WS/CONNECT
+  403 `ua` 与 `/api/waf/summary` 排除已删除站点均已实测。
 
 ## 15. 2026-12-14 WAF 可见性 / 前端单测
 

@@ -1372,3 +1372,9 @@
 - `/api/waf/summary` 仅统计仍存在的站点，避免已删除站点的历史拦截混入总数。
 - 测试：gateway **136**、dashboard **62**；测试环境验证 WS/CONNECT 均 403 `ua`、
   日志方法/原因正确、汇总排除已删除站点。
+- **发布**：commit `321cc44`，tag `v0.1.0-preview.23`；生产 image
+  `webgateway:0.1.0-preview.23-release`，备份
+  `release-0.1.0-preview.23-20261218T141559Z`；面板 `index-Ck3sdd92.js`；
+  生产浏览器 smoke 通过，WS/CONNECT 实测 403 `ua`，summary 已排除已删除站点。
+- **发布脚本修复**：`release-prod.sh` 的 GitHub API 调用增加 `--connect-timeout 10` /
+  `--max-time 30`，避免轮询 API 挂住；本次轮询挂住后改用 `--deploy-only` 完成部署。

@@ -1,7 +1,7 @@
 # RECOVER-WORKSPACE
 
-> 工作区恢复摘要。最后更新：2026-12-14（UTC），代码基线 `master` 的 `1cc7c8b`（tag `v0.1.0-preview.22`）。
-> 生产已部署 `v0.1.0-preview.22`（网站防护页 + WAF 拦截可见性/日志筛选 + 前端单测/CI + ecdsa 修复）；测试环境同版本工作树。
+> 工作区恢复摘要。最后更新：2026-12-18（UTC），代码基线 `master` 的 `321cc44`（tag `v0.1.0-preview.23`）。
+> 生产已部署 `v0.1.0-preview.23`（WAF 覆盖 WS/CONNECT + 标记防伪造 + summary 排除删除站点）；测试环境同版本工作树。
 > 目标：让新会话在几分钟内恢复上下文、构建/测试环境、测试环境和剩余工作。
 
 ## 1. 工作区 / 仓库
@@ -55,7 +55,7 @@ cb64632 chore: ignore the local deployment scratch directory
 ```
 
 - `origin/master` 与本地同步（以 `git log` 为准；仅 `CURRENT_SUMMARY.md` 未跟踪）。
-- 生产环境已部署 `v0.1.0-preview.22`（`1cc7c8b`），网站防护页 + WAF 拦截可见性/日志筛选 + ecdsa 安全修复。
+- 生产环境已部署 `v0.1.0-preview.23`（`321cc44`），WAF 覆盖 WS/CONNECT、上游标记剥离、summary 排除已删除站点。
 - feature 分支已收敛：仅保留 `master`、`v1` 与 `archive/feat/dashboard-map-qps-site`
   tag；规则见 `docs/branch-strategy.md`（U-33）。
 
@@ -100,7 +100,10 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
   backends 指向 `https://shenjack.top:10003`；SPA 路由、assets、`/api/market_info`、
   `/api/changelog`、SSE `/api/sync_status/stream` 均正常。**不要自动还原或改写该配置**
   （备份 `/root/hmos-{config,backends}.json`、`/root/hmos-restore.sql` 仅作应急，不要主动使用）。
-- **2026-12-14 部署**（工作树 `c9b60aa` + 日志可见性/前端单测，备份
+- **2026-12-18 部署**（工作树 `321cc44` + WAF 升级覆盖/防伪造，备份
+  `/opt/webgateway/backup/20261218T140016Z/`）：面板 asset `index-Ck3sdd92.js`；
+  WS/CONNECT 403 `ua` 与 summary 排除删除站点已实测。
+- 2026-12-14 部署（工作树 `c9b60aa` + 日志可见性/前端单测，备份
   `/opt/webgateway/backup/20261214T174000Z/`）：面板 asset `index-Ck3sdd92.js`；
   新增 `/api/waf/summary`、`/api/logs` WAF 过滤；浏览器 smoke 通过。
 - 2026-12-13 部署（工作树 `fa13b32` + 网站防护页，备份
@@ -144,7 +147,13 @@ ssh -i ~/.ssh/id_personal -o BatchMode=yes -o StrictHostKeyChecking=no \
 - 发布脚本：`scripts/release-prod.sh <version>`（打 tag + 等 Release + 下载归档 + 生产镜像 +
   dashboard 重建 + gateway 热更新）；已有 release 时用 `--deploy-only`；
   资源下载不可达时用 `--asset release/webgateway-linux-amd64.tar.gz` 复用本地归档。
-- **2026-12-14 已部署 `v0.1.0-preview.22`（tag `1cc7c8b`）**：
+- **2026-12-18 已部署 `v0.1.0-preview.23`（tag `321cc44`）**：
+  - image `webgateway:0.1.0-preview.23-release`；备份
+    `/opt/webgateway/backup/release-0.1.0-preview.23-20261218T141559Z`
+  - dashboard/gateway healthy、`/health` 200、schema 12；面板 `assets/index-Ck3sdd92.js`；
+    WS/CONNECT 纳入 WAF，上游 `X-WebGateway-WAF` 剥离，summary 排除已删除站点；
+  - 生产浏览器 smoke 与 WS/CONNECT 403 实测通过。
+- 2026-12-14 已部署 `v0.1.0-preview.22`（tag `1cc7c8b`）：
   - image `webgateway:0.1.0-preview.22-release`；备份
     `/opt/webgateway/backup/release-0.1.0-preview.22-20261214T175334Z`
   - dashboard/gateway healthy、`/health` 200、schema 12；面板 `assets/index-Ck3sdd92.js`；
@@ -472,7 +481,7 @@ cargo test --workspace
 curl -sS http://192.168.2.8:3000/health
 ```
 
-4. 测试环境已部署 2026-12-14 工作树（`index-Ck3sdd92.js`，备份
-   `20261214T174000Z`）；部署时同时更新 dashboard 二进制与面板，并保留 `gateway.env` 密钥。
+4. 测试环境已部署 2026-12-18 工作树（`index-Ck3sdd92.js`，备份
+   `20261218T140016Z`）；部署时同时更新 dashboard 二进制与面板，并保留 `gateway.env` 密钥。
 5. WAF/CC 试点已上线；下一步优先 **U-29 前端单测/Playwright CI**，再按发布节奏做
    U-28/U-02/U-08/U-09/U-34 与协议 E2E；协议增强不着急。
